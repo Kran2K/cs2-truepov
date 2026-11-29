@@ -3263,8 +3263,10 @@ class TruePovOverlay(QWidget):
         dot_r = (7.2 * icon_mul) / ref_zoom
 
         teammates = {p[0] for p in p_states if p[5] == pov_team}
+        dead_clamps: list[tuple[float, float, QColor]] = []
+        fading_clamps: list[tuple[float, float, QColor]] = []
         player_clamps: list[tuple[float, float, QColor]] = []
-        c4_clamps: list[tuple[float, float, QColor]] = []
+        c4_clamps: list[tuple[float, float, str, QColor | None, float, bool]] = []
 
         def is_outside_circle(mx_v: float, my_v: float) -> tuple[bool, float, float]:
             if self.cfg["square"]:
@@ -3377,8 +3379,14 @@ class TruePovOverlay(QWidget):
                     continue
                 if not is_teammate and self.pov_mode and not is_spotted and p_id not in self.was_spotted_before_death:
                     continue
-                outside, _, _ = is_outside_circle(mx, my)
-                if not outside:
+                age_s = max(0.0, (fade_tick - dtick) / self.tickrate)
+                x_alpha = int(240 * max(0.0, 1.0 - age_s / DEATH_X_DECAY_SEC))
+                if x_alpha <= 0:
+                    continue
+                outside, sx_c, sy_c = is_outside_circle(mx, my)
+                if outside:
+                    dead_clamps.append((sx_c, sy_c, QColor(color.red(), color.green(), color.blue(), x_alpha)))
+                else:
                     dead_list.append((mx, my, color, dtick))
                 continue
 
@@ -3396,14 +3404,19 @@ class TruePovOverlay(QWidget):
                         alpha = int(255 * max(0.0, 1.0 - age / Q_DECAY_SEC))
                         if alpha > 0:
                             ex, ey = self._world_to_map_px(info["x"], info["y"])
-                            unspotted_q_list.append((ex, ey, alpha))
+                            outside, sx_c, sy_c = is_outside_circle(ex, ey)
+                            if outside:
+                                fading_clamps.append((sx_c, sy_c, QColor(242, 48, 48, alpha)))
+                            else:
+                                unspotted_q_list.append((ex, ey, alpha))
                 continue
 
             is_carrier = c4_state == "carried" and p_id == c4_carrier_id
             outside, sx_c, sy_c = is_outside_circle(mx, my)
             if outside:
                 if is_carrier:
-                    c4_clamps.append((sx_c, sy_c, color))
+                    c4_style = "carried_t" if is_teammate else "carried_enemy"
+                    c4_clamps.append((sx_c, sy_c, c4_style, color if is_teammate else None, 1.0, False))
                 else:
                     player_clamps.append((sx_c, sy_c, color))
                 continue
@@ -3553,8 +3566,8 @@ class TruePovOverlay(QWidget):
                 bx, by = self._world_to_map_px(c4_x, c4_y)
                 outside, sx_c, sy_c = is_outside_circle(bx, by)
                 if outside:
-                    c4_rim_col = QColor(245, 52, 42) if (c4_state == "planted" or pov_team == 3) else QColor(248, 248, 248)
-                    c4_clamps.append((sx_c, sy_c, c4_rim_col))
+                    c4_style = "planted" if c4_state == "planted" else ("dropped_ct" if pov_team == 3 else "dropped_t")
+                    c4_clamps.append((sx_c, sy_c, c4_style, None, 1.0, True))
                 else:
                     painter.save()
                     painter.translate(bx, by)
@@ -3568,7 +3581,7 @@ class TruePovOverlay(QWidget):
             bx, by = self._world_to_map_px(c4_rec["x"], c4_rec["y"])
             outside, sx_c, sy_c = is_outside_circle(bx, by)
             if outside:
-                c4_clamps.append((sx_c, sy_c, QColor(245, 52, 42, int(255 * c4_alpha))))
+                c4_clamps.append((sx_c, sy_c, c4_rec["style"], None, c4_alpha, False))
             else:
                 painter.save()
                 painter.translate(bx, by)
@@ -3599,7 +3612,20 @@ class TruePovOverlay(QWidget):
         for site_label, sx_pos, sy_pos in clamped_sites:
             self._draw_site_label(painter, sx_pos, sy_pos, site_label, out_pt, True)
 
-        for sx_c, sy_c, c_color in player_clamps + c4_clamps:
+        rim_x_s = max(4.0, dot_r * 0.88 * zoom)
+        rim_x_pen = max(2.0, (3.2 / ref_zoom) * zoom)
+        for sx_c, sy_c, x_color in dead_clamps:
+            ang = math.atan2(sy_c, sx_c)
+            ex = W / 2 + math.cos(ang) * (radius * 0.98)
+            ey = H / 2 + math.sin(ang) * (radius * 0.98)
+            painter.save()
+            painter.translate(ex, ey)
+            painter.setPen(QPen(x_color, rim_x_pen, Qt.SolidLine, Qt.FlatCap))
+            painter.drawLine(QPointF(-rim_x_s, -rim_x_s), QPointF(rim_x_s, rim_x_s))
+            painter.drawLine(QPointF(rim_x_s, -rim_x_s), QPointF(-rim_x_s, rim_x_s))
+            painter.restore()
+
+        for sx_c, sy_c, c_color in fading_clamps + player_clamps:
             ang = math.atan2(sy_c, sx_c)
             ex = W / 2 + math.cos(ang) * (radius * 0.98)
             ey = H / 2 + math.sin(ang) * (radius * 0.98)
@@ -3611,6 +3637,23 @@ class TruePovOverlay(QWidget):
             painter.setPen(QPen(QColor(15, 18, 22, int(220 * c_color.alpha() / 255)), 1.1))
             painter.drawPolygon(tri)
             painter.restore()
+
+        rim_c4_size = max(6.5, dot_r * 1.45 * zoom)
+        for sx_c, sy_c, c4_style, c4_col, c4_a, c4_pulse in c4_clamps:
+            ang = math.atan2(sy_c, sx_c)
+            ex = W / 2 + math.cos(ang) * (radius * 0.96)
+            ey = H / 2 + math.sin(ang) * (radius * 0.96)
+            self._draw_c4_pack(
+                painter,
+                ex,
+                ey,
+                rim_c4_size,
+                c4_style,
+                tick,
+                carrier_color=c4_col,
+                alpha=c4_a,
+                show_pulse=c4_pulse,
+            )
 
         if not self.cfg["square"]:
             north_rad = math.radians(rot_deg - 90.0)
