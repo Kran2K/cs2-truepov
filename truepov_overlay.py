@@ -1645,6 +1645,7 @@ class TruePovOverlay(QWidget):
         self._lock_last_kill_idx: int | None = None
         self._lock_jump_cooldown_until: float = 0.0
         self._lock_pending_target_tick: int | None = None
+        self._lock_jump_sent_ts: float = 0.0
         self._lock_last_enforce_ts: float = 0.0
         self._lock_last_mode_ts: float = 0.0
         self._lock_spec_attempt: int = 0
@@ -1705,6 +1706,7 @@ class TruePovOverlay(QWidget):
         self._lock_last_kill_idx = None
         self._lock_jump_cooldown_until = 0.0
         self._lock_pending_target_tick = None
+        self._lock_jump_sent_ts = 0.0
         self._lock_spec_attempt = 0
         self._lock_target_idx = self.sid_to_idx.get(self._lock_target_sid) if self._lock_target_sid else None
         if self._lock_target_idx is None:
@@ -1773,11 +1775,64 @@ class TruePovOverlay(QWidget):
             cmds.append("spec_mode 2")
         self.netcon.send_cmd("; ".join(cmds))
         self._lock_pending_target_tick = target_tick
+        self._lock_jump_sent_ts = now
         self._lock_jump_cooldown_until = now + 2.5
         self._lock_last_enforce_ts = 0.0
 
     def locked_kill_count(self) -> int:
         return len(self._lock_kills) if (self._lock_enabled and self._lock_target_idx is not None) else 0
+
+    def _effective_display_tick(self, now: float | None = None) -> int:
+        if now is None:
+            now = time.monotonic()
+        cur_tick = int(round(self._exact_tick))
+        pending = self._lock_pending_target_tick
+        if pending is not None and now < self._lock_jump_cooldown_until:
+            arrived = self._pos_match_ts > self._lock_jump_sent_ts and abs(cur_tick - pending) <= 450
+            if not arrived:
+                return pending
+        return cur_tick
+
+    def current_round_info(self) -> tuple[int, int] | None:
+        if not self.rounds:
+            return None
+        n_rounds = len(self.rounds)
+        base_tick = self._effective_display_tick()
+        post_round_ticks = int(round(5.0 * self.tickrate))
+        cur_ri = 0
+        for i in range(1, n_rounds):
+            prev_end = int(self.rounds[i - 1]["end_tick"])
+            entry_i = self._round_entry_tick(i)
+            boundary = max(prev_end + 1, min(entry_i - 64, prev_end + post_round_ticks))
+            if base_tick >= boundary:
+                cur_ri = i
+            else:
+                break
+        return (cur_ri + 1, n_rounds)
+
+    def current_locked_kill_info(self) -> tuple[int, int] | None:
+        if not self._lock_enabled or self._lock_target_idx is None:
+            return None
+        kills = self._lock_kills
+        total = len(kills)
+        if total == 0:
+            return (0, 0)
+        now = time.monotonic()
+        base_tick = self._effective_display_tick(now)
+        lead_ticks = int(round(self._lock_skip_delay * self.tickrate))
+        ki = self._lock_last_kill_idx
+        ki_in_lead = (
+            ki is not None
+            and 0 <= ki < total
+            and base_tick < kills[ki]
+            and (
+                (self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until)
+                or (kills[ki] - lead_ticks - 96 <= base_tick)
+            )
+        )
+        if ki_in_lead:
+            return (ki + 1, total)
+        return (bisect.bisect_right(kills, base_tick), total)
 
     def jump_locked_round(self, delta: int) -> tuple[int, int] | None:
         if not self.rounds:
@@ -1956,6 +2011,7 @@ class TruePovOverlay(QWidget):
                     jump_target = next_entry
 
         if jump_target is not None:
+            self._lock_last_kill_idx = None
             self._jump_locked_to(jump_target, now, obs_slots, p_names)
 
     def _init_demo_state(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
@@ -2513,6 +2569,69 @@ class TruePovOverlay(QWidget):
                 elif p_id in self.last_seen and i == f_idx:
                     self.last_seen[p_id]["active"] = False
 
+    def _sync_tick_from_gsi(
+        self,
+        now: float,
+        gsi_live: dict,
+        pos_seq: int,
+        timer_seq: int,
+        timer_delta_sec: float,
+        timer_wall_dt: float,
+    ):
+        pos_updated = False
+        if pos_seq != self._last_pos_seq:
+            self._last_pos_seq = pos_seq
+            matched, _ = self._match_tick_from_gsi(gsi_live)
+            if matched is not None:
+                new_tick = self._frame_to_tick(matched)
+                dt_wall = (now - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
+                tick_diff = new_tick - self._anchor_tick
+                if 0.0 < tick_diff <= 32.0:
+                    self._is_playing = True
+                    if 0.02 <= dt_wall <= 0.5:
+                        est_rate = max(0.15, min(4.0, tick_diff / (self.tickrate * dt_wall)))
+                        self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
+                elif tick_diff < -16.0 or tick_diff > 64.0:
+                    self._is_playing = False
+                if abs(tick_diff) > 32.0:
+                    self._last_run_noise_tick = -10**9
+                self.exact_frame = matched
+                self._anchor_tick = new_tick
+                self._anchor_ts = now
+                self._pos_match_ts = now
+                pos_updated = True
+
+        if timer_seq != self._last_timer_seq:
+            self._last_timer_seq = timer_seq
+            self._timer_alive_ts = now
+            if 0.03 <= timer_wall_dt <= 1.0 and timer_delta_sec > 0.0:
+                est_rate = max(0.15, min(4.0, timer_delta_sec / timer_wall_dt))
+                self._playback_rate = 0.75 * self._playback_rate + 0.25 * est_rate
+            if not pos_updated and (now - self._pos_match_ts) >= 0.08:
+                max_tick = float(self._frame_ticks[-1]) if self._frame_ticks else self._anchor_tick
+                self._anchor_tick = min(max_tick, self._anchor_tick + min(32.0, timer_delta_sec * self.tickrate))
+                self._anchor_ts = now
+                self._is_playing = True
+                self.exact_frame = self._tick_to_frame(self._anchor_tick)
+
+        pause_timeout = max(0.32, 0.22 / max(0.25, self._playback_rate))
+        pos_active = (now - self._pos_match_ts) < 0.20
+        timer_active = (now - self._timer_alive_ts) < pause_timeout
+        if self._is_playing and (pos_active or timer_active):
+            max_extrap = 2.5 if pos_active else max(10.0, 0.18 * self.tickrate * self._playback_rate)
+            self._exact_tick = self._anchor_tick + min(
+                max_extrap, (now - self._anchor_ts) * self.tickrate * self._playback_rate
+            )
+            if self._frame_ticks:
+                self._exact_tick = min(float(self._frame_ticks[-1]), self._exact_tick)
+            if not pos_active:
+                self.exact_frame = self._tick_to_frame(self._exact_tick)
+        elif pos_updated:
+            self._exact_tick = self._anchor_tick
+        elif self._is_playing:
+            self._anchor_tick = self._exact_tick
+            self._is_playing = False
+
     def _on_tick(self):
         now = time.monotonic()
 
@@ -2552,6 +2671,8 @@ class TruePovOverlay(QWidget):
                     self.strafe_overlay.hide()
                 if self.flash_overlay.isVisible():
                     self.flash_overlay.hide()
+                if gsi_ok and not in_menu and gsi_live:
+                    self._sync_tick_from_gsi(now, gsi_live, pos_seq, timer_seq, timer_delta_sec, timer_wall_dt)
                 return
 
             cx, cy, cw, ch, _ = cs_rect
@@ -2598,59 +2719,7 @@ class TruePovOverlay(QWidget):
                 self._last_frame_floor = -1
 
         if gsi_ok and gsi_live:
-            pos_updated = False
-            if pos_seq != self._last_pos_seq:
-                self._last_pos_seq = pos_seq
-                matched, _ = self._match_tick_from_gsi(gsi_live)
-                if matched is not None:
-                    new_tick = self._frame_to_tick(matched)
-                    dt_wall = (now - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
-                    tick_diff = new_tick - self._anchor_tick
-                    if 0.0 < tick_diff <= 32.0:
-                        self._is_playing = True
-                        if 0.02 <= dt_wall <= 0.5:
-                            est_rate = max(0.15, min(4.0, tick_diff / (self.tickrate * dt_wall)))
-                            self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
-                    elif tick_diff < -16.0 or tick_diff > 64.0:
-                        self._is_playing = False
-                    if abs(tick_diff) > 32.0:
-                        self._last_run_noise_tick = -10**9
-                    self.exact_frame = matched
-                    self._anchor_tick = new_tick
-                    self._anchor_ts = now
-                    self._pos_match_ts = now
-                    pos_updated = True
-
-            if timer_seq != self._last_timer_seq:
-                self._last_timer_seq = timer_seq
-                self._timer_alive_ts = now
-                if 0.03 <= timer_wall_dt <= 1.0 and timer_delta_sec > 0.0:
-                    est_rate = max(0.15, min(4.0, timer_delta_sec / timer_wall_dt))
-                    self._playback_rate = 0.75 * self._playback_rate + 0.25 * est_rate
-                if not pos_updated and (now - self._pos_match_ts) >= 0.08:
-                    max_tick = float(self._frame_ticks[-1]) if self._frame_ticks else self._anchor_tick
-                    self._anchor_tick = min(max_tick, self._anchor_tick + min(32.0, timer_delta_sec * self.tickrate))
-                    self._anchor_ts = now
-                    self._is_playing = True
-                    self.exact_frame = self._tick_to_frame(self._anchor_tick)
-
-            pause_timeout = max(0.32, 0.22 / max(0.25, self._playback_rate))
-            pos_active = (now - self._pos_match_ts) < 0.20
-            timer_active = (now - self._timer_alive_ts) < pause_timeout
-            if self._is_playing and (pos_active or timer_active):
-                max_extrap = 2.5 if pos_active else max(10.0, 0.18 * self.tickrate * self._playback_rate)
-                self._exact_tick = self._anchor_tick + min(
-                    max_extrap, (now - self._anchor_ts) * self.tickrate * self._playback_rate
-                )
-                if self._frame_ticks:
-                    self._exact_tick = min(float(self._frame_ticks[-1]), self._exact_tick)
-                if not pos_active:
-                    self.exact_frame = self._tick_to_frame(self._exact_tick)
-            elif pos_updated:
-                self._exact_tick = self._anchor_tick
-            elif self._is_playing:
-                self._anchor_tick = self._exact_tick
-                self._is_playing = False
+            self._sync_tick_from_gsi(now, gsi_live, pos_seq, timer_seq, timer_delta_sec, timer_wall_dt)
 
             interval = max(0.005, min(0.10, curr_ts - prev_ts)) if prev_ts > 0.0 else 0.01
             t = max(0.0, min(1.0, (now - curr_ts) / interval))

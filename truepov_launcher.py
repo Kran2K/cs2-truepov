@@ -412,6 +412,7 @@ class LauncherWindow(QWidget):
         self._ready_raw_dem: Path | None = None
         self._watch_state = "idle"
         self._last_status_pair: tuple[str, str] | None = None
+        self._last_demo_info: str = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -497,9 +498,21 @@ class LauncherWindow(QWidget):
         opt_row.addWidget(self.args_edit, 1)
         root.addLayout(opt_row)
 
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(8)
+
+        self.demo_info_lbl = QLabel("")
+        self.demo_info_lbl.setStyleSheet("color: #9aa4b2; font-size: 11px;")
+        self.demo_info_lbl.setVisible(False)
+        status_row.addWidget(self.demo_info_lbl)
+
         self.status_lbl = QLabel("Ready")
+        self.status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.status_lbl.setStyleSheet("color: #7c8490; font-size: 11px;")
-        root.addWidget(self.status_lbl)
+        status_row.addWidget(self.status_lbl, 1)
+
+        root.addLayout(status_row)
 
         self.demo_parsed.connect(self._on_demo_ready)
         self.parse_progress.connect(self._on_parse_progress)
@@ -507,7 +520,7 @@ class LauncherWindow(QWidget):
 
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._poll_cs2_status)
-        self._status_timer.start(500)
+        self._status_timer.start(250)
 
         ensure_gsi_installed()
         if initial_demo is not None:
@@ -524,6 +537,22 @@ class LauncherWindow(QWidget):
         self._last_status_pair = pair
         self.status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.status_lbl.setText(text)
+
+    def _update_demo_info(self):
+        text = ""
+        if self._watch_state == "watching" and self.overlay is not None and not self.drop_banner._parsing:
+            parts: list[str] = []
+            round_info = self.overlay.current_round_info()
+            if round_info is not None:
+                parts.append(f"Round {round_info[0]} / {round_info[1]}")
+            kill_info = self.overlay.current_locked_kill_info()
+            if kill_info is not None:
+                parts.append(f"Kill {kill_info[0]} / {kill_info[1]}")
+            text = "  ·  ".join(parts)
+        if text != self._last_demo_info:
+            self._last_demo_info = text
+            self.demo_info_lbl.setText(text)
+            self.demo_info_lbl.setVisible(bool(text))
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -558,6 +587,7 @@ class LauncherWindow(QWidget):
         self._ready_raw_dem = None
         self.watch_btn.setEnabled(False)
         self.drop_banner.set_parsing(dem_input.name, 0)
+        self._update_demo_info()
         self._set_status("Parsing... 0%")
 
         max_pct = [0]
@@ -662,20 +692,21 @@ class LauncherWindow(QWidget):
             delay_sec = int(self.cmb_lock_delay.currentData() or 3)
             self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec))
         self._update_remote_buttons()
+        self._update_demo_info()
 
     def _on_remote_round(self, delta: int):
         if self.overlay is None:
             return
         res = self.overlay.jump_locked_round(delta)
         if res is not None:
-            self._set_status(f"Round {res[0]} / {res[1]}")
+            self._update_demo_info()
 
     def _on_remote_kill(self, delta: int):
         if self.overlay is None:
             return
         res = self.overlay.jump_locked_kill(delta)
         if res is not None:
-            self._set_status(f"Kill {res[0]} / {res[1]}")
+            self._update_demo_info()
         else:
             self._set_status("No next kill" if delta > 0 else "No previous kill")
 
@@ -710,6 +741,7 @@ class LauncherWindow(QWidget):
                 f"cl_demo_predict 1; playdemo {rel_demo}; cl_drawhud_force_radar -1; spec_show_xray 0; cl_spec_show_bindings 0"
             )
             self._watch_state = "launching"
+            self._update_demo_info()
             self._set_status("Switching demo...")
         elif _is_cs2_running():
             self._set_status(
@@ -732,10 +764,12 @@ class LauncherWindow(QWidget):
                 cs2_exe = cs2_dir / "game" / "bin" / "win64" / "cs2.exe"
                 subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
             self._watch_state = "launching"
+            self._update_demo_info()
             self._set_status("Launching CS2...")
 
     def _poll_cs2_status(self):
         if self._watch_state == "idle" or self.drop_banner._parsing:
+            self._update_demo_info()
             return
 
         now = time.monotonic()
@@ -754,6 +788,7 @@ class LauncherWindow(QWidget):
         elif self._watch_state in ("connected", "watching") and not _is_cs2_running():
             self._watch_state = "idle"
             self._set_status("CS2 Closed")
+        self._update_demo_info()
 
     def _toggle_overlay_calib(self):
         if self.overlay:
