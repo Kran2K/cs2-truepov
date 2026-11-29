@@ -970,7 +970,7 @@ class StrafeOverlay(_DraggableHudOverlay):
     REL_Y_KEY = "strafe_rel_y"
     SCALE_KEY = "strafe_scale"
     ENABLED_KEY = "strafe_enabled"
-    HUD_TITLE = "Speed / Strafe"
+    HUD_TITLE = "Velocity / Strafe"
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__(overlay)
@@ -1360,7 +1360,7 @@ class RadarSettingsWindow(QWidget):
         root.addWidget(sec_hud)
 
         self.chk_keys = QCheckBox("Keystrokes")
-        self.chk_strafe = QCheckBox("Speed / Strafe")
+        self.chk_strafe = QCheckBox("Velocity / Strafe")
         self.chk_flash = QCheckBox("Flash Hit")
         hud_row = QHBoxLayout()
         hud_row.addWidget(self.chk_keys, 1)
@@ -3308,6 +3308,19 @@ def main():
         sys.exit(1)
     arg = Path(sys.argv[1])
     app = QApplication(sys.argv)
+    roots = [BASE_DIR, *((Path(sys._MEIPASS),) if getattr(sys, "_MEIPASS", None) else ())]
+    for root in roots:
+        found = False
+        for name in ("icon.ico", "icon.png"):
+            candidate = root / name
+            if candidate.exists():
+                icon = QIcon(str(candidate))
+                if not icon.isNull():
+                    app.setWindowIcon(icon)
+                    found = True
+                    break
+        if found:
+            break
     if arg.suffix.lower() in (".dem", ".zst", ".zip"):
         from tools.extract_poc_data import parse_demo
 

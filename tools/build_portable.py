@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 APP_OUT = DIST_DIR / "TruePOV"
 ZIP_OUT = DIST_DIR / "TruePOV_Portable.zip"
+ICON_ICO = ROOT / "icon.ico"
+ICON_PNG = ROOT / "icon.png"
 
 EXCLUDES = [
     "PIL",
@@ -224,6 +226,8 @@ def main():
     if APP_OUT.exists():
         shutil.rmtree(APP_OUT)
 
+    icon_asset = ICON_ICO if ICON_ICO.exists() else (ICON_PNG if ICON_PNG.exists() else None)
+
     cmd = [
         sys.executable,
         "-m",
@@ -237,6 +241,10 @@ def main():
         "--clean",
         "--noconfirm",
     ]
+    if ICON_ICO.exists():
+        cmd.extend(["--icon", str(ICON_ICO)])
+    if icon_asset is not None:
+        cmd.extend(["--add-data", f"{icon_asset};."])
     for mod in EXCLUDES:
         cmd.extend(["--exclude-module", mod])
     for mod in HIDDEN_IMPORTS:

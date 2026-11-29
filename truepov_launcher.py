@@ -17,6 +17,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QIcon,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -59,6 +60,45 @@ from truepov_overlay import (
 APP_DIR = get_app_dir()
 MAPS_DIR = APP_DIR / "maps"
 LAUNCHER_CFG_PATH = APP_DIR / "launcher_config.json"
+
+
+def _find_icon_path() -> Path | None:
+    roots = [APP_DIR]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    for root in roots:
+        for name in ("icon.ico", "icon.png"):
+            p = root / name
+            if p.exists():
+                return p
+    return None
+
+
+def _load_app_icon() -> QIcon:
+    icon_path = _find_icon_path()
+    if icon_path is None:
+        return QIcon()
+    if icon_path.suffix.lower() == ".ico":
+        return QIcon(str(icon_path))
+    pm = QPixmap(str(icon_path))
+    if pm.isNull():
+        return QIcon()
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 48, 64):
+        if pm.width() == size and pm.height() == size:
+            icon.addPixmap(pm)
+        else:
+            icon.addPixmap(pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    return icon
+
+
+def _set_windows_app_id():
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("cs2.truepov")
+        except Exception:
+            pass
 
 GSI_CFG_CONTENT = """"CS2 TruePOV Radar Integration"
 {
@@ -320,6 +360,9 @@ class LauncherWindow(QWidget):
 
         self.setAcceptDrops(True)
         self.setWindowTitle("TruePOV")
+        icon = app.windowIcon() if app is not None and not app.windowIcon().isNull() else _load_app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.setMinimumWidth(420)
         self.setStyleSheet(
             """
@@ -703,10 +746,7 @@ class LauncherWindow(QWidget):
 
         if gsi_ok and activity != "menu":
             self._watch_state = "watching"
-            if self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData():
-                self._set_status(f"Watching — Player Lock: {self.cmb_lock_player.currentText()}")
-            else:
-                self._set_status("Watching demo...")
+            self._set_status("Watching demo...")
         elif netcon_ok or gsi_ok:
             if self._watch_state == "launching" or (self._watch_state == "watching" and activity == "menu"):
                 self._watch_state = "connected"
@@ -765,7 +805,11 @@ def main():
     init_demo = Path(sys.argv[1]) if len(sys.argv) > 1 and Path(sys.argv[1]).exists() else None
     if _forward_to_running_instance(init_demo):
         return
+    _set_windows_app_id()
     app = QApplication(sys.argv)
+    app_icon = _load_app_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
     app.setStyle(_FastTooltipStyle(app.style()))
     win = LauncherWindow(init_demo)
     win.show()
