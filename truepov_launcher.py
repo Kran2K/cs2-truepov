@@ -1,0 +1,776 @@
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wintypes
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProxyStyle,
+    QPushButton,
+    QStyle,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tools.extract_poc_data import (
+    find_cs2_dir,
+    find_steam_exe,
+    get_app_dir,
+    parse_demo,
+    resolve_demo_file,
+)
+from truepov_overlay import (
+    GSI_PORT,
+    NETCON_HOST,
+    NETCON_PORT,
+    NetconWorker,
+    SyncState,
+    TruePovOverlay,
+    load_overlay_assets,
+    start_gsi_server,
+)
+
+APP_DIR = get_app_dir()
+MAPS_DIR = APP_DIR / "maps"
+LAUNCHER_CFG_PATH = APP_DIR / "launcher_config.json"
+
+GSI_CFG_CONTENT = """"CS2 TruePOV Radar Integration"
+{
+    "uri" "http://127.0.0.1:8766"
+    "timeout" "5.0"
+    "buffer" "0.0"
+    "throttle" "0.01"
+    "heartbeat" "10.0"
+    "data"
+    {
+        "provider"                  "1"
+        "map"                       "1"
+        "round"                     "1"
+        "player_id"                 "1"
+        "player_state"              "1"
+        "player_weapons"            "1"
+        "allplayers_id"             "1"
+        "allplayers_state"          "1"
+        "allplayers_position"       "1"
+        "allplayers_weapons"        "1"
+        "bomb"                      "1"
+        "phase_countdowns"          "1"
+    }
+}
+"""
+
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def _is_cs2_running() -> bool:
+    kernel32 = ctypes.windll.kernel32
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == INVALID_HANDLE_VALUE:
+        return False
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return False
+        while True:
+            if entry.szExeFile.lower() == "cs2.exe":
+                return True
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                break
+        return False
+    finally:
+        kernel32.CloseHandle(snap)
+
+
+def ensure_gsi_installed(cs2_dir: Path | None = None):
+    target_dir = cs2_dir or find_cs2_dir()
+    if target_dir is None:
+        return
+    gsi_path = target_dir / "game" / "csgo" / "cfg" / "gamestate_integration_truepov.cfg"
+    if gsi_path.parent.exists():
+        txt = gsi_path.read_text(encoding="utf-8", errors="ignore") if gsi_path.exists() else ""
+        if (
+            '"throttle" "0.01"' not in txt
+            or '"bomb"' not in txt
+            or '"allplayers_weapons"' not in txt
+            or '"player_weapons"' not in txt
+            or '"phase_countdowns"' not in txt
+        ):
+            gsi_path.write_text(GSI_CFG_CONTENT, encoding="utf-8")
+
+
+def is_netcon_alive() -> bool:
+    try:
+        with socket.create_connection((NETCON_HOST, NETCON_PORT), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def stage_demo_for_cs2(raw_dem: Path, cs2_dir: Path) -> str:
+    replays_dir = cs2_dir / "game" / "csgo" / "replays"
+    replays_dir.mkdir(parents=True, exist_ok=True)
+    dst = replays_dir / "truepov_active.dem"
+    if raw_dem.resolve() != dst.resolve():
+        shutil.copy2(raw_dem, dst)
+    return "replays/truepov_active.dem"
+
+
+class _FastTooltipStyle(QProxyStyle):
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.SH_ToolTip_WakeUpDelay:
+            return 100
+        return super().styleHint(hint, option, widget, returnData)
+
+
+class DemoDropBanner(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedHeight(96)
+        self._title = "Drop .dem file here"
+        self._subtitle = ""
+        self._match_line = ""
+        self._bg_pixmap: QPixmap | None = None
+        self._drag_active = False
+        self._parsing = False
+        self._progress = 0
+
+    def set_drag_active(self, active: bool):
+        if self._drag_active != active:
+            self._drag_active = active
+            self.update()
+
+    def set_parsing(self, filename: str, pct: int = 0):
+        self._title = filename
+        self._subtitle = ""
+        self._match_line = ""
+        self._bg_pixmap = None
+        self._parsing = True
+        self._progress = max(0, min(100, int(pct)))
+        self.update()
+
+    def set_progress(self, pct: int):
+        clamped = max(0, min(100, int(pct)))
+        if self._parsing and clamped != self._progress:
+            self._progress = clamped
+            self.update()
+
+    def set_state(self, title: str, subtitle: str = "", bg_path: Path | None = None, match_line: str = ""):
+        self._parsing = False
+        self._progress = 0
+        self._title = title
+        self._subtitle = subtitle
+        self._match_line = match_line
+        if bg_path is not None and bg_path.exists():
+            pm = QPixmap(str(bg_path))
+            self._bg_pixmap = pm if not pm.isNull() else None
+        else:
+            self._bg_pixmap = None
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        w, h = float(self.width()), float(self.height())
+        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 6.0, 6.0)
+        painter.setClipPath(clip)
+
+        if self._bg_pixmap is not None and not self._bg_pixmap.isNull():
+            pw, ph = float(self._bg_pixmap.width()), float(self._bg_pixmap.height())
+            scale = max(w / max(1.0, pw), h / max(1.0, ph))
+            sw, sh = w / scale, h / scale
+            sx, sy = (pw - sw) * 0.5, (ph - sh) * 0.5
+            painter.drawPixmap(QRectF(0.0, 0.0, w, h), self._bg_pixmap, QRectF(sx, sy, sw, sh))
+
+            grad = QLinearGradient(0.0, 0.0, 0.0, h)
+            grad.setColorAt(0.0, QColor(10, 12, 16, 165))
+            grad.setColorAt(1.0, QColor(10, 12, 16, 210))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
+        else:
+            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor("#1a1d22"))
+            if self._parsing and self._progress > 0:
+                fill_w = w * (self._progress / 100.0)
+                painter.fillRect(QRectF(0.0, 0.0, fill_w, h), QColor(51, 93, 138, 65))
+                painter.fillRect(QRectF(0.0, h - 2.0, fill_w, 2.0), QColor(72, 123, 176, 210))
+
+        painter.setClipping(False)
+        border_col = QColor("#487bb0") if self._drag_active else QColor("#2e333c")
+        painter.setPen(QPen(border_col, 1.5 if self._drag_active else 1.0))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(rect, 6.0, 6.0)
+
+        text_w = max(40, int(w - 28))
+
+        if self._parsing:
+            title_font = QFont("Segoe UI", 12)
+            title_font.setPixelSize(13)
+            title_font.setWeight(QFont.DemiBold)
+            painter.setFont(title_font)
+            elided_title = QFontMetrics(title_font).elidedText(self._title, Qt.ElideMiddle, text_w)
+            painter.setPen(QColor("#f0f4f8"))
+            painter.drawText(QRectF(14.0, h * 0.5 - 22.0, float(text_w), 22.0), Qt.AlignCenter, elided_title)
+
+            sub_font = QFont("Segoe UI", 11)
+            sub_font.setPixelSize(11)
+            painter.setFont(sub_font)
+            painter.setPen(QColor("#b8c6d8"))
+            painter.drawText(QRectF(14.0, h * 0.5 + 2.0, float(text_w), 20.0), Qt.AlignCenter, f"Parsing... {self._progress}%")
+            return
+
+        if self._match_line:
+            f_name = QFont("Segoe UI", 11)
+            f_name.setPixelSize(11)
+            painter.setFont(f_name)
+            painter.setPen(QColor("#9aa4b2"))
+            elided_name = QFontMetrics(f_name).elidedText(self._title, Qt.ElideMiddle, text_w)
+            painter.drawText(QRectF(14.0, h * 0.5 - 30.0, float(text_w), 18.0), Qt.AlignCenter, elided_name)
+
+            f_match = QFont("Segoe UI", 14)
+            f_match.setPixelSize(14)
+            f_match.setWeight(QFont.DemiBold)
+            painter.setFont(f_match)
+            painter.setPen(QColor("#f4f7fb"))
+            elided_match = QFontMetrics(f_match).elidedText(self._match_line, Qt.ElideMiddle, text_w)
+            painter.drawText(QRectF(14.0, h * 0.5 - 10.0, float(text_w), 22.0), Qt.AlignCenter, elided_match)
+
+            f_map = QFont("Segoe UI", 11)
+            f_map.setPixelSize(11)
+            painter.setFont(f_map)
+            painter.setPen(QColor("#b8c6d8"))
+            painter.drawText(QRectF(14.0, h * 0.5 + 14.0, float(text_w), 18.0), Qt.AlignCenter, self._subtitle)
+            return
+
+        has_sub = bool(self._subtitle)
+        is_idle = self._title == "Drop .dem file here" and not has_sub
+        title_font = QFont("Segoe UI", 12)
+        title_font.setPixelSize(13 if has_sub else 12)
+        title_font.setWeight(QFont.DemiBold if not is_idle else QFont.Normal)
+        painter.setFont(title_font)
+        elided_title = QFontMetrics(title_font).elidedText(self._title, Qt.ElideMiddle, text_w)
+        painter.setPen(QColor("#9aa2ae") if is_idle else QColor("#f0f4f8"))
+
+        if has_sub:
+            painter.drawText(QRectF(14.0, h * 0.5 - 22.0, float(text_w), 22.0), Qt.AlignCenter, elided_title)
+            sub_font = QFont("Segoe UI", 11)
+            sub_font.setPixelSize(11)
+            painter.setFont(sub_font)
+            painter.setPen(QColor("#b8c2d0"))
+            painter.drawText(QRectF(14.0, h * 0.5 + 2.0, float(text_w), 20.0), Qt.AlignCenter, self._subtitle)
+        else:
+            painter.drawText(QRectF(14.0, 0.0, float(text_w), h), Qt.AlignCenter, elided_title)
+
+
+class LauncherWindow(QWidget):
+    demo_parsed = Signal(int, object, str)
+    parse_progress = Signal(int, int)
+    parse_error = Signal(int, str)
+    remote_control = Signal(dict)
+
+    def __init__(self, initial_demo: Path | None = None):
+        super().__init__()
+        app = QApplication.instance()
+        if app is not None and not isinstance(app.style(), _FastTooltipStyle):
+            app.setStyle(_FastTooltipStyle(app.style()))
+
+        self.setAcceptDrops(True)
+        self.setWindowTitle("TruePOV")
+        self.setMinimumWidth(420)
+        self.setStyleSheet(
+            """
+            QWidget { background: #15171a; color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px; }
+            QPushButton {
+                background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
+                padding: 6px 12px; font-weight: 600; color: #f0f4f8;
+            }
+            QPushButton:hover { background: #3d6da1; }
+            QPushButton:disabled { background: #1f2a36; border-color: #293644; color: #5f6c7a; }
+            QPushButton.sec { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: normal; }
+            QPushButton.sec:hover { background: #282d35; }
+            QPushButton.sec:disabled { background: #1a1d22; color: #5b626e; border-color: #262a31; }
+            QLineEdit { background: #1a1d22; border: 1px solid #2e333c; border-radius: 4px; padding: 4px 8px; }
+            QComboBox {
+                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                color: #dcdfe4; padding: 4px 8px;
+            }
+            QComboBox:hover { border-color: #487bb0; }
+            QComboBox:disabled { background: #1a1d22; color: #5b626e; border-color: #262a31; }
+            QComboBox::drop-down { border: none; width: 18px; }
+            QComboBox QAbstractItemView {
+                background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
+                selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
+            }
+            """
+        )
+
+        self.cfg = {"insecure": True, "extra_args": "", "player_lock_delay": 3}
+        if LAUNCHER_CFG_PATH.exists():
+            try:
+                loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
+                self.cfg["insecure"] = bool(loaded.get("insecure", True))
+                self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
+                self.cfg["player_lock_delay"] = max(2, min(5, int(loaded.get("player_lock_delay", 3))))
+            except Exception:
+                pass
+
+        self.sync_state = SyncState()
+        self.remote_control.connect(self._on_remote_control)
+        self.gsi_server = start_gsi_server(self.sync_state, control_callback=lambda p: self.remote_control.emit(p))
+        self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
+        self.netcon.start()
+        self.overlay: TruePovOverlay | None = None
+        self._load_gen = 0
+        self._ready_assets: tuple[dict, QPixmap, QPixmap | None] | None = None
+        self._ready_raw_dem: Path | None = None
+        self._watch_state = "idle"
+        self._last_status_pair: tuple[str, str] | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(8)
+
+        self.drop_banner = DemoDropBanner(self)
+        root.addWidget(self.drop_banner)
+
+        btn_row = QHBoxLayout()
+        pick_btn = QPushButton("Open...")
+        pick_btn.setProperty("class", "sec")
+        pick_btn.clicked.connect(self._pick_file)
+        btn_row.addWidget(pick_btn)
+
+        self.watch_btn = QPushButton("Watch")
+        self.watch_btn.setEnabled(False)
+        self.watch_btn.clicked.connect(self._on_watch_clicked)
+        btn_row.addWidget(self.watch_btn)
+
+        self.calib_btn = QPushButton("Settings")
+        self.calib_btn.setProperty("class", "sec")
+        self.calib_btn.setEnabled(False)
+        self.calib_btn.clicked.connect(self._toggle_overlay_calib)
+        btn_row.addWidget(self.calib_btn)
+        root.addLayout(btn_row)
+
+        lock_row = QHBoxLayout()
+        self.chk_player_lock = QCheckBox("Player Lock")
+        self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
+        self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
+        lock_row.addWidget(self.chk_player_lock)
+
+        self.cmb_lock_player = QComboBox()
+        self.cmb_lock_player.addItem("Load a demo first", "")
+        self.cmb_lock_player.setEnabled(False)
+        self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
+        lock_row.addWidget(self.cmb_lock_player, 1)
+
+        self.cmb_lock_delay = QComboBox()
+        self.cmb_lock_delay.setFixedWidth(58)
+        self.cmb_lock_delay.setToolTip("Seconds used for death skip and round/kill lead-in.")
+        for sec in (2, 3, 4, 5):
+            self.cmb_lock_delay.addItem(f"{sec}s", sec)
+        d_idx = self.cmb_lock_delay.findData(int(self.cfg.get("player_lock_delay", 3)))
+        if d_idx >= 0:
+            self.cmb_lock_delay.setCurrentIndex(d_idx)
+        self.cmb_lock_delay.currentIndexChanged.connect(self._on_player_lock_changed)
+        lock_row.addWidget(self.cmb_lock_delay)
+        root.addLayout(lock_row)
+
+        remote_row = QHBoxLayout()
+        self.btn_prev_round = QPushButton("◀ Round")
+        self.btn_next_round = QPushButton("Round ▶")
+        self.btn_prev_kill = QPushButton("◀ Kill")
+        self.btn_next_kill = QPushButton("Kill ▶")
+        for btn, handler in (
+            (self.btn_prev_round, lambda: self._on_remote_round(-1)),
+            (self.btn_next_round, lambda: self._on_remote_round(1)),
+            (self.btn_prev_kill, lambda: self._on_remote_kill(-1)),
+            (self.btn_next_kill, lambda: self._on_remote_kill(1)),
+        ):
+            btn.setProperty("class", "sec")
+            btn.setEnabled(False)
+            btn.clicked.connect(handler)
+            remote_row.addWidget(btn, 1)
+        root.addLayout(remote_row)
+
+        opt_row = QHBoxLayout()
+        self.chk_insecure = QCheckBox("-insecure")
+        self.chk_insecure.setChecked(bool(self.cfg["insecure"]))
+        self.chk_insecure.setToolTip(
+            "Keep enabled for safety. Close any anti-cheat before watching demos. Uncheck at your own risk."
+        )
+        self.chk_insecure.toggled.connect(lambda v: self._save_launcher_cfg("insecure", bool(v)))
+        opt_row.addWidget(self.chk_insecure)
+
+        opt_row.addWidget(QLabel("Args:"))
+        self.args_edit = QLineEdit(self.cfg["extra_args"])
+        self.args_edit.setPlaceholderText("e.g. -novid +exec autoexec")
+        self.args_edit.editingFinished.connect(
+            lambda: self._save_launcher_cfg("extra_args", self.args_edit.text().strip())
+        )
+        opt_row.addWidget(self.args_edit, 1)
+        root.addLayout(opt_row)
+
+        self.status_lbl = QLabel("Ready")
+        self.status_lbl.setStyleSheet("color: #7c8490; font-size: 11px;")
+        root.addWidget(self.status_lbl)
+
+        self.demo_parsed.connect(self._on_demo_ready)
+        self.parse_progress.connect(self._on_parse_progress)
+        self.parse_error.connect(self._on_parse_error)
+
+        self._status_timer = QTimer(self)
+        self._status_timer.timeout.connect(self._poll_cs2_status)
+        self._status_timer.start(500)
+
+        ensure_gsi_installed()
+        if initial_demo is not None:
+            self.load_demo(initial_demo)
+
+    def _save_launcher_cfg(self, key: str, val):
+        self.cfg[key] = val
+        LAUNCHER_CFG_PATH.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+
+    def _set_status(self, text: str, color: str = "#7c8490"):
+        pair = (text, color)
+        if self._last_status_pair == pair:
+            return
+        self._last_status_pair = pair
+        self.status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
+        self.status_lbl.setText(text)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for u in event.mimeData().urls():
+                if u.toLocalFile().lower().endswith((".dem", ".zst", ".zip")):
+                    self.drop_banner.set_drag_active(True)
+                    event.acceptProposedAction()
+                    return
+
+    def dragLeaveEvent(self, event):
+        self.drop_banner.set_drag_active(False)
+
+    def dropEvent(self, event):
+        self.drop_banner.set_drag_active(False)
+        for u in event.mimeData().urls():
+            p = Path(u.toLocalFile())
+            if p.exists() and p.name.lower().endswith((".dem", ".zst", ".zip")):
+                self.load_demo(p)
+                break
+
+    def _pick_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open Demo", str(APP_DIR), "CS2 Demo (*.dem *.dem.zst *.zip)"
+        )
+        if path:
+            self.load_demo(Path(path))
+
+    def load_demo(self, dem_input: Path):
+        self._load_gen += 1
+        gen = self._load_gen
+        self._ready_assets = None
+        self._ready_raw_dem = None
+        self.watch_btn.setEnabled(False)
+        self.drop_banner.set_parsing(dem_input.name, 0)
+        self._set_status("Parsing... 0%")
+
+        max_pct = [0]
+
+        def on_prog(pct: int):
+            if pct > max_pct[0]:
+                max_pct[0] = pct
+                self.parse_progress.emit(gen, pct)
+
+        def worker():
+            try:
+                raw_dem = resolve_demo_file(dem_input, progress_cb=on_prog)
+                data, _ = parse_demo(raw_dem, progress_cb=on_prog, async_cache=True)
+                self.demo_parsed.emit(gen, data, str(raw_dem))
+            except Exception as e:
+                self.parse_error.emit(gen, str(e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_parse_progress(self, gen: int, pct: int):
+        if gen != self._load_gen:
+            return
+        self.drop_banner.set_progress(pct)
+        self._set_status(f"Parsing... {pct}%")
+
+    def _on_parse_error(self, gen: int, err: str):
+        if gen != self._load_gen:
+            return
+        self._ready_assets = None
+        self._ready_raw_dem = None
+        self.watch_btn.setEnabled(False)
+        self.drop_banner.set_state(f"Error: {err}", "", None)
+        self._set_status("Parse failed", "#d87070")
+
+    def _on_demo_ready(self, gen: int, parsed_data: object, raw_dem_str: str):
+        if gen != self._load_gen:
+            return
+        try:
+            data, pixmap, lower_pixmap = load_overlay_assets(parsed_data)
+        except Exception as e:
+            self._on_parse_error(gen, str(e))
+            return
+
+        self._ready_assets = (data, pixmap, lower_pixmap)
+        self._ready_raw_dem = Path(raw_dem_str)
+
+        map_name = data["overview"].get("map_name", "?")
+        bg_path = MAPS_DIR / f"{map_name}_bg.jpg"
+        mi = data.get("match_info")
+        match_line = ""
+        if isinstance(mi, dict) and "team1" in mi and "team2" in mi:
+            match_line = f"{mi['team1']}  {mi['score1']} : {mi['score2']}  {mi['team2']}"
+
+        self.drop_banner.set_state(
+            data["demo"],
+            map_name,
+            bg_path if bg_path.exists() else None,
+            match_line=match_line,
+        )
+        self._populate_lock_players(data.get("players") or [])
+        self.watch_btn.setEnabled(True)
+        self._set_status("Ready — click Watch to launch CS2")
+
+    def _populate_lock_players(self, players: list[dict]):
+        prev_sid = str(self.cmb_lock_player.currentData() or "")
+        self.cmb_lock_player.blockSignals(True)
+        self.cmb_lock_player.clear()
+        if not players:
+            self.cmb_lock_player.addItem("No players found", "")
+            self.cmb_lock_player.setEnabled(False)
+            self.cmb_lock_player.blockSignals(False)
+            self._sync_player_lock()
+            return
+        ordered = sorted(
+            players,
+            key=lambda p: str(p.get("name", "")).lower(),
+        )
+        for p in ordered:
+            name = str(p.get("name", "Player"))
+            self.cmb_lock_player.addItem(name, str(p.get("steamid", "")))
+        if prev_sid:
+            idx = self.cmb_lock_player.findData(prev_sid)
+            if idx >= 0:
+                self.cmb_lock_player.setCurrentIndex(idx)
+        self.cmb_lock_player.setEnabled(True)
+        self.cmb_lock_player.blockSignals(False)
+        self._sync_player_lock()
+
+    def _update_remote_buttons(self):
+        has_rounds = self.overlay is not None and bool(self.overlay.rounds)
+        self.btn_prev_round.setEnabled(has_rounds)
+        self.btn_next_round.setEnabled(has_rounds)
+        lock_active = bool(self.overlay is not None and self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
+        has_kills = lock_active and self.overlay.locked_kill_count() > 0
+        self.btn_prev_kill.setEnabled(has_kills)
+        self.btn_next_kill.setEnabled(has_kills)
+
+    def _sync_player_lock(self):
+        if self.overlay is not None:
+            enabled = self.chk_player_lock.isChecked()
+            sid = str(self.cmb_lock_player.currentData() or "")
+            delay_sec = int(self.cmb_lock_delay.currentData() or 3)
+            self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec))
+        self._update_remote_buttons()
+
+    def _on_remote_round(self, delta: int):
+        if self.overlay is None:
+            return
+        res = self.overlay.jump_locked_round(delta)
+        if res is not None:
+            self._set_status(f"Round {res[0]} / {res[1]}")
+
+    def _on_remote_kill(self, delta: int):
+        if self.overlay is None:
+            return
+        res = self.overlay.jump_locked_kill(delta)
+        if res is not None:
+            self._set_status(f"Kill {res[0]} / {res[1]}")
+        else:
+            self._set_status("No next kill" if delta > 0 else "No previous kill")
+
+    def _on_player_lock_changed(self):
+        delay_val = self.cmb_lock_delay.currentData()
+        if delay_val is not None:
+            self._save_launcher_cfg("player_lock_delay", int(delay_val))
+        self._sync_player_lock()
+
+    def _on_watch_clicked(self):
+        if self._ready_assets is None or self._ready_raw_dem is None:
+            return
+
+        cs2_dir = find_cs2_dir()
+        if cs2_dir is None:
+            self._set_status("CS2 installation not found", "#e5a95c")
+            return
+
+        ensure_gsi_installed(cs2_dir)
+        rel_demo = stage_demo_for_cs2(self._ready_raw_dem, cs2_dir)
+
+        data, pixmap, lower_pixmap = self._ready_assets
+        if self.overlay is None:
+            self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
+        else:
+            self.overlay.reload_demo(data, pixmap, lower_pixmap)
+        self._sync_player_lock()
+        self.calib_btn.setEnabled(True)
+
+        if is_netcon_alive():
+            self.netcon.send_cmd(
+                f"cl_demo_predict 1; playdemo {rel_demo}; cl_drawhud_force_radar -1; spec_show_xray 0; cl_spec_show_bindings 0"
+            )
+            self._watch_state = "launching"
+            self._set_status("Switching demo...")
+        elif _is_cs2_running():
+            self._set_status(
+                "CS2 is already running without TruePOV. Close CS2 first, then click Watch.",
+                "#e5a95c",
+            )
+        else:
+            args = ["-applaunch", "730", "-netconport", str(NETCON_PORT)]
+            if self.chk_insecure.isChecked():
+                args.append("-insecure")
+            extra = self.args_edit.text().strip()
+            if extra:
+                args.extend(extra.split())
+            args.extend(["+cl_demo_predict", "1", "+playdemo", rel_demo])
+
+            steam_exe = find_steam_exe()
+            if steam_exe is not None:
+                subprocess.Popen([str(steam_exe), *args])
+            else:
+                cs2_exe = cs2_dir / "game" / "bin" / "win64" / "cs2.exe"
+                subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
+            self._watch_state = "launching"
+            self._set_status("Launching CS2...")
+
+    def _poll_cs2_status(self):
+        if self._watch_state == "idle" or self.drop_banner._parsing:
+            return
+
+        now = time.monotonic()
+        with self.sync_state.lock:
+            gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
+            netcon_ok = self.sync_state.netcon_connected
+            activity = self.sync_state.activity
+
+        if gsi_ok and activity != "menu":
+            self._watch_state = "watching"
+            if self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData():
+                self._set_status(f"Watching — Player Lock: {self.cmb_lock_player.currentText()}")
+            else:
+                self._set_status("Watching demo...")
+        elif netcon_ok or gsi_ok:
+            if self._watch_state == "launching" or (self._watch_state == "watching" and activity == "menu"):
+                self._watch_state = "connected"
+                self._set_status("CS2 Connected")
+        elif self._watch_state in ("connected", "watching") and not _is_cs2_running():
+            self._watch_state = "idle"
+            self._set_status("CS2 Closed")
+
+    def _toggle_overlay_calib(self):
+        if self.overlay:
+            self.overlay._toggle_calib_mode()
+
+    def _on_remote_control(self, payload: dict):
+        action = payload.get("action")
+        if action == "load" and payload.get("demo"):
+            p = Path(payload["demo"])
+            if p.exists():
+                self.load_demo(p)
+                self.showNormal()
+                self.raise_()
+                self.activateWindow()
+        elif action == "focus":
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def closeEvent(self, event):
+        self._status_timer.stop()
+        if self.chk_player_lock.isChecked():
+            self.netcon.send_cmd("spec_lock_to_accountid 0")
+        self.netcon.stop_flag = True
+        if self.gsi_server is not None:
+            threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
+        if self.overlay is not None:
+            self.overlay.quit_overlay()
+        QApplication.quit()
+        super().closeEvent(event)
+
+
+def _forward_to_running_instance(init_demo: Path | None) -> bool:
+    payload = {"action": "load", "demo": str(init_demo.resolve())} if init_demo else {"action": "focus"}
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{GSI_PORT}/control",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def main():
+    init_demo = Path(sys.argv[1]) if len(sys.argv) > 1 and Path(sys.argv[1]).exists() else None
+    if _forward_to_running_instance(init_demo):
+        return
+    app = QApplication(sys.argv)
+    app.setStyle(_FastTooltipStyle(app.style()))
+    win = LauncherWindow(init_demo)
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

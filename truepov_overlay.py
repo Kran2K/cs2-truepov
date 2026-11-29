@@ -1,0 +1,3353 @@
+from __future__ import annotations
+
+import bisect
+import ctypes
+import ctypes.wintypes as wintypes
+import http.server
+import json
+import math
+import socket
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tools.extract_poc_data import (
+    ACCURATE_SPEED_RATIO,
+    KEY_A,
+    KEY_CTRL,
+    KEY_D,
+    KEY_LMB,
+    KEY_RMB,
+    KEY_S,
+    KEY_SHIFT,
+    KEY_SPACE,
+    KEY_W,
+    get_app_dir,
+)
+
+BASE_DIR = get_app_dir()
+MAPS_DIR = BASE_DIR / "maps"
+GSI_PORT = 8766
+NETCON_HOST = "127.0.0.1"
+NETCON_PORT = 2121
+CONFIG_PATH = BASE_DIR / "overlay_config.json"
+Q_DECAY_SEC = 5.0
+ELEV_ARROW_THRESHOLD = 180.0
+STEAMID64_BASE = 76561197960265728
+
+CS_COLORS = {
+    "green": QColor(14, 158, 118),
+    "blue": QColor(108, 198, 250),
+    "yellow": QColor(242, 232, 68),
+    "purple": QColor(186, 48, 154),
+    "orange": QColor(238, 132, 42),
+    "gray": QColor(154, 164, 178),
+}
+
+HUD_COLOR_PRESETS: list[tuple[int, str, QColor | None]] = [
+    (0, "Team Color", None),
+    (12, "Player Color", None),
+    (1, "White", QColor(232, 232, 232)),
+    (2, "Bright White", QColor(255, 255, 255)),
+    (3, "Light Blue", QColor(150, 200, 255)),
+    (4, "Blue", QColor(36, 120, 255)),
+    (5, "Purple", QColor(200, 100, 255)),
+    (6, "Red", QColor(255, 41, 36)),
+    (7, "Orange", QColor(255, 113, 36)),
+    (8, "Yellow", QColor(255, 247, 36)),
+    (9, "Green", QColor(62, 255, 36)),
+    (10, "Aqua", QColor(112, 255, 219)),
+    (11, "Pink", QColor(255, 156, 205)),
+]
+HUD_COLOR_BY_ID: dict[int, QColor | None] = {cid: col for cid, _, col in HUD_COLOR_PRESETS}
+HUD_TEAM_COLORS: dict[int, QColor] = {
+    3: QColor(150, 200, 250),
+    2: QColor(234, 190, 84),
+}
+HUD_PLAYER_COLORS: dict[str, QColor] = {
+    "yellow": QColor(248, 246, 45),
+    "purple": QColor(192, 54, 153),
+    "green": QColor(29, 162, 132),
+    "blue": QColor(136, 206, 245),
+    "orange": QColor(255, 155, 37),
+}
+
+
+def _make_hud_swatch_icon(color_id: int, color: QColor | None) -> QIcon:
+    pm = QPixmap(10, 10)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    if color is not None:
+        p.setBrush(color)
+        p.setPen(QPen(QColor(0, 0, 0, 90), 0.8))
+        p.drawRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+    elif color_id == 0:
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+        p.setClipPath(clip)
+        p.fillRect(QRectF(0.5, 0.5, 4.5, 9.0), HUD_TEAM_COLORS[3])
+        p.fillRect(QRectF(5.0, 0.5, 4.5, 9.0), HUD_TEAM_COLORS[2])
+        p.setClipping(False)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 90), 0.8))
+        p.drawRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+    else:
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+        p.setClipPath(clip)
+        p.fillRect(QRectF(0.5, 0.5, 4.5, 4.5), HUD_PLAYER_COLORS["yellow"])
+        p.fillRect(QRectF(5.0, 0.5, 4.5, 4.5), HUD_PLAYER_COLORS["purple"])
+        p.fillRect(QRectF(0.5, 5.0, 4.5, 4.5), HUD_PLAYER_COLORS["green"])
+        p.fillRect(QRectF(5.0, 5.0, 4.5, 4.5), HUD_PLAYER_COLORS["blue"])
+        p.setClipping(False)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 90), 0.8))
+        p.drawRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+    p.end()
+    return QIcon(pm)
+
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOPMOST = 0x00000008
+WS_EX_NOACTIVATE = 0x08000000
+WM_HOTKEY = 0x0312
+HOTKEY_SETTINGS = 101
+HOTKEY_ENEMIES = 103
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_NOREPEAT = 0x4000
+VK_F7 = 0x76
+VK_F8 = 0x77
+VK_TAB = 0x09
+
+_VK_TO_NAME: dict[int, str] = {
+    **{0x70 + i: f"F{i + 1}" for i in range(24)},
+    **{0x41 + i: chr(65 + i) for i in range(26)},
+    **{0x30 + i: str(i) for i in range(10)},
+    **{0x60 + i: f"Numpad{i}" for i in range(10)},
+    0x2D: "Insert",
+    0x2E: "Delete",
+    0x24: "Home",
+    0x23: "End",
+    0x21: "PageUp",
+    0x22: "PageDown",
+    0x13: "Pause",
+    0x20: "Space",
+    0x08: "Backspace",
+    0x0D: "Enter",
+    0x26: "Up",
+    0x28: "Down",
+    0x25: "Left",
+    0x27: "Right",
+    0x14: "CapsLock",
+    0x91: "ScrollLock",
+    0xC0: "`",
+    0xBD: "-",
+    0xBB: "=",
+    0xDB: "[",
+    0xDD: "]",
+    0xDC: "\\",
+    0xBA: ";",
+    0xDE: "'",
+    0xBC: ",",
+    0xBE: ".",
+    0xBF: "/",
+}
+_NAME_TO_VK: dict[str, int] = {name.lower(): vk for vk, name in _VK_TO_NAME.items()}
+
+_QT_KEY_TO_VK: dict[int, int] = {
+    **{int(Qt.Key_F1) + i: 0x70 + i for i in range(24)},
+    **{int(Qt.Key_A) + i: 0x41 + i for i in range(26)},
+    **{int(Qt.Key_0) + i: 0x30 + i for i in range(10)},
+    int(Qt.Key_Insert): 0x2D,
+    int(Qt.Key_Delete): 0x2E,
+    int(Qt.Key_Home): 0x24,
+    int(Qt.Key_End): 0x23,
+    int(Qt.Key_PageUp): 0x21,
+    int(Qt.Key_PageDown): 0x22,
+    int(Qt.Key_Pause): 0x13,
+    int(Qt.Key_Space): 0x20,
+    int(Qt.Key_Backspace): 0x08,
+    int(Qt.Key_Return): 0x0D,
+    int(Qt.Key_Enter): 0x0D,
+    int(Qt.Key_Up): 0x26,
+    int(Qt.Key_Down): 0x28,
+    int(Qt.Key_Left): 0x25,
+    int(Qt.Key_Right): 0x27,
+    int(Qt.Key_CapsLock): 0x14,
+    int(Qt.Key_ScrollLock): 0x91,
+    int(Qt.Key_QuoteLeft): 0xC0,
+    int(Qt.Key_Minus): 0xBD,
+    int(Qt.Key_Equal): 0xBB,
+    int(Qt.Key_BracketLeft): 0xDB,
+    int(Qt.Key_BracketRight): 0xDD,
+    int(Qt.Key_Backslash): 0xDC,
+    int(Qt.Key_Semicolon): 0xBA,
+    int(Qt.Key_Apostrophe): 0xDE,
+    int(Qt.Key_Comma): 0xBC,
+    int(Qt.Key_Period): 0xBE,
+    int(Qt.Key_Slash): 0xBF,
+}
+
+
+def parse_hotkey(spec: str) -> tuple[int, int] | None:
+    if not isinstance(spec, str):
+        return None
+    parts = [p.strip() for p in spec.split("+") if p.strip()]
+    if not parts:
+        return None
+    mods = 0
+    for mod_part in parts[:-1]:
+        low = mod_part.lower()
+        if low in ("ctrl", "control"):
+            mods |= MOD_CONTROL
+        elif low == "alt":
+            mods |= MOD_ALT
+        elif low == "shift":
+            mods |= MOD_SHIFT
+        else:
+            return None
+    vk = _NAME_TO_VK.get(parts[-1].lower())
+    return (mods, vk) if vk is not None else None
+
+
+def format_hotkey(mods: int, vk: int) -> str | None:
+    key_name = _VK_TO_NAME.get(vk)
+    if key_name is None:
+        return None
+    parts: list[str] = []
+    if mods & MOD_CONTROL:
+        parts.append("Ctrl")
+    if mods & MOD_ALT:
+        parts.append("Alt")
+    if mods & MOD_SHIFT:
+        parts.append("Shift")
+    parts.append(key_name)
+    return "+".join(parts)
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _apply_win32_overlay_styles(hwnd: int, click_through: bool):
+    ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    ex |= WS_EX_LAYERED | WS_EX_TOPMOST
+    if click_through:
+        ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+    else:
+        ex &= ~WS_EX_TRANSPARENT
+        ex &= ~WS_EX_NOACTIVATE
+    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
+
+
+def _is_cs2_pid(pid: int) -> bool:
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return False
+    try:
+        buf = ctypes.create_unicode_buffer(512)
+        sz = wintypes.DWORD(512)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz)):
+            return buf.value.lower().endswith("\\cs2.exe")
+        return False
+    finally:
+        kernel32.CloseHandle(h)
+
+
+@dataclass
+class SyncState:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    gsi_connected: bool = False
+    gsi_last_ts: float = 0.0
+    activity: str = ""
+    observed_steamid: str = ""
+    round_num: int = 0
+    gsi_prev_poses: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    gsi_live_poses: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    gsi_prev_ts: float = 0.0
+    gsi_pos_seq: int = 0
+    gsi_last_change_ts: float = 0.0
+    gsi_bomb: tuple[str, float, float, float, str] | None = None
+    gsi_has_weapons: bool = False
+    gsi_phase: str = ""
+    gsi_phase_ends_in: float = -1.0
+    gsi_timer_seq: int = 0
+    gsi_timer_delta_sec: float = 0.0
+    gsi_timer_wall_dt: float = 0.0
+    gsi_timer_ts: float = 0.0
+    netcon_connected: bool = False
+    gsi_observer_slots: dict[str, int] = field(default_factory=dict)
+    gsi_player_names: dict[str, str] = field(default_factory=dict)
+
+
+_cached_cs2_hwnd: int | None = None
+_last_hwnd_enum_ts: float = 0.0
+
+
+def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
+    global _cached_cs2_hwnd, _last_hwnd_enum_ts
+
+    hwnd = _cached_cs2_hwnd
+    if hwnd:
+        if user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+            rect = wintypes.RECT()
+            if user32.GetClientRect(hwnd, ctypes.byref(rect)) and (rect.right - rect.left >= 320 and rect.bottom - rect.top >= 240):
+                pt = wintypes.POINT(rect.left, rect.top)
+                user32.ClientToScreen(hwnd, ctypes.byref(pt))
+                fg = user32.GetForegroundWindow()
+                return (pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top, fg == hwnd)
+        _cached_cs2_hwnd = None
+
+    now = time.monotonic()
+    if now - _last_hwnd_enum_ts < 0.5:
+        return None
+    _last_hwnd_enum_ts = now
+
+    target_hwnd = None
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def enum_cb(cur_hwnd, lparam):
+        nonlocal target_hwnd
+        if not user32.IsWindowVisible(cur_hwnd) or user32.IsIconic(cur_hwnd):
+            return True
+        rect = wintypes.RECT()
+        user32.GetClientRect(cur_hwnd, ctypes.byref(rect))
+        if rect.right - rect.left < 320 or rect.bottom - rect.top < 240:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(cur_hwnd, ctypes.byref(pid))
+        if _is_cs2_pid(pid.value):
+            target_hwnd = cur_hwnd
+            return False
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(cur_hwnd, buf, 256)
+        if "Counter-Strike 2" in buf.value or "카운터-스트라이크 2" in buf.value:
+            target_hwnd = cur_hwnd
+            return False
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    if not target_hwnd:
+        return None
+
+    _cached_cs2_hwnd = target_hwnd
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(target_hwnd, ctypes.byref(rect)):
+        return None
+    pt = wintypes.POINT(rect.left, rect.top)
+    user32.ClientToScreen(target_hwnd, ctypes.byref(pt))
+    fg = user32.GetForegroundWindow()
+    return (pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top, fg == target_hwnd)
+
+
+class GSIHandler(http.server.BaseHTTPRequestHandler):
+    sync_state: SyncState = None
+    control_callback = None
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        self.send_response(200)
+        self.end_headers()
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except Exception:
+            return
+
+        if self.path == "/control" and self.control_callback is not None:
+            self.control_callback(payload)
+            return
+
+        now = time.monotonic()
+        with self.sync_state.lock:
+            self.sync_state.gsi_connected = True
+            self.sync_state.gsi_last_ts = now
+            player = payload.get("player") or {}
+            self.sync_state.activity = str(player.get("activity", ""))
+            sid = player.get("steamid")
+            if sid:
+                self.sync_state.observed_steamid = str(sid)
+            mp = payload.get("map") or {}
+            if "round" in mp:
+                self.sync_state.round_num = int(mp["round"])
+
+            pose_map: dict[str, tuple[float, float, float, float]] = {}
+
+            def _extract_pose(p_obj: dict, prev_yaw: float) -> tuple[float, float, float, float] | None:
+                pos_str = p_obj.get("position")
+                if not pos_str:
+                    return None
+                parts = pos_str.split(",")
+                if len(parts) < 2:
+                    return None
+                try:
+                    gx = round(float(parts[0]), 1)
+                    gy = round(float(parts[1]), 1)
+                    gz = round(float(parts[2]), 1) if len(parts) >= 3 else 0.0
+                except ValueError:
+                    return None
+                yaw = prev_yaw
+                fwd_str = p_obj.get("forward")
+                if fwd_str:
+                    fparts = fwd_str.split(",")
+                    if len(fparts) >= 2:
+                        try:
+                            fx, fy = float(fparts[0]), float(fparts[1])
+                            if abs(fx) > 1e-6 or abs(fy) > 1e-6:
+                                yaw = round(math.degrees(math.atan2(fy, fx)), 1)
+                        except ValueError:
+                            pass
+                return (gx, gy, gz, yaw)
+
+            def _has_c4_weapon(p_obj: dict) -> bool:
+                weapons = p_obj.get("weapons")
+                if not isinstance(weapons, dict):
+                    return False
+                for w in weapons.values():
+                    if not isinstance(w, dict):
+                        continue
+                    if str(w.get("name", "")).lower() == "weapon_c4" or str(w.get("type", "")).lower() == "c4":
+                        return True
+                return False
+
+            prev_poses = self.sync_state.gsi_live_poses
+            allp = payload.get("allplayers") or {}
+            has_weapons_data = False
+            c4_weapon_sid = ""
+            obs_slots: dict[str, int] = {}
+            p_names: dict[str, str] = {}
+            for p_sid, p_obj in allp.items():
+                if not isinstance(p_obj, dict):
+                    continue
+                sid_s = str(p_sid)
+                slot_raw = p_obj.get("observer_slot")
+                if slot_raw is not None:
+                    try:
+                        obs_slots[sid_s] = int(slot_raw)
+                    except (TypeError, ValueError):
+                        pass
+                pname_raw = p_obj.get("name")
+                if pname_raw:
+                    p_names[sid_s] = str(pname_raw)
+                if isinstance(p_obj.get("weapons"), dict):
+                    has_weapons_data = True
+                st = p_obj.get("state") or {}
+                if st.get("health", 1) <= 0:
+                    continue
+                if not c4_weapon_sid and _has_c4_weapon(p_obj):
+                    c4_weapon_sid = sid_s
+                prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
+                pose = _extract_pose(p_obj, prev_yaw)
+                if pose is not None:
+                    pose_map[sid_s] = pose
+
+            if sid:
+                sid_s = str(sid)
+                slot_raw = player.get("observer_slot")
+                if slot_raw is not None and sid_s not in obs_slots:
+                    try:
+                        obs_slots[sid_s] = int(slot_raw)
+                    except (TypeError, ValueError):
+                        pass
+                pname_raw = player.get("name")
+                if pname_raw and sid_s not in p_names:
+                    p_names[sid_s] = str(pname_raw)
+                if isinstance(player.get("weapons"), dict):
+                    has_weapons_data = True
+                st_p = player.get("state") or {}
+                if st_p.get("health", 1) > 0:
+                    if not c4_weapon_sid and _has_c4_weapon(player):
+                        c4_weapon_sid = sid_s
+                    if sid_s not in pose_map:
+                        prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
+                        pose = _extract_pose(player, prev_yaw)
+                        if pose is not None:
+                            pose_map[sid_s] = pose
+
+            if obs_slots:
+                self.sync_state.gsi_observer_slots = obs_slots
+            if p_names:
+                self.sync_state.gsi_player_names = p_names
+
+            if pose_map and pose_map != prev_poses:
+                self.sync_state.gsi_prev_poses = prev_poses
+                self.sync_state.gsi_prev_ts = self.sync_state.gsi_last_change_ts
+                self.sync_state.gsi_live_poses = pose_map
+                self.sync_state.gsi_last_change_ts = now
+                self.sync_state.gsi_pos_seq += 1
+
+            bomb_obj = payload.get("bomb")
+            parsed_bomb = None
+            if isinstance(bomb_obj, dict):
+                raw_st = str(bomb_obj.get("state", "")).lower()
+                if raw_st in ("carried", "planting"):
+                    b_state = "carried"
+                elif raw_st == "dropped":
+                    b_state = "dropped"
+                elif raw_st in ("planted", "defusing"):
+                    b_state = "planted"
+                else:
+                    b_state = "none"
+                b_sid = str(bomb_obj.get("player", "") or "")
+                if b_state == "dropped" and c4_weapon_sid:
+                    b_state = "carried"
+                    b_sid = c4_weapon_sid
+                elif b_state == "carried" and c4_weapon_sid:
+                    b_sid = c4_weapon_sid
+                b_pos_str = bomb_obj.get("position")
+                if b_state != "none" and b_pos_str:
+                    b_parts = str(b_pos_str).split(",")
+                    if len(b_parts) >= 2:
+                        try:
+                            bx = round(float(b_parts[0]), 1)
+                            by = round(float(b_parts[1]), 1)
+                            bz = round(float(b_parts[2]), 1) if len(b_parts) >= 3 else 0.0
+                            parsed_bomb = (b_state, bx, by, bz, b_sid)
+                        except ValueError:
+                            pass
+            elif c4_weapon_sid and c4_weapon_sid in pose_map:
+                cx, cy, cz, _ = pose_map[c4_weapon_sid]
+                parsed_bomb = ("carried", cx, cy, cz, c4_weapon_sid)
+            self.sync_state.gsi_bomb = parsed_bomb
+            self.sync_state.gsi_has_weapons = has_weapons_data
+
+            pc = payload.get("phase_countdowns")
+            cur_phase = str(pc.get("phase", "")) if isinstance(pc, dict) else ""
+            ends_raw = pc.get("phase_ends_in") if isinstance(pc, dict) else None
+            if ends_raw is None and isinstance(bomb_obj, dict) and bomb_obj.get("countdown") is not None:
+                cur_phase = f"bomb:{bomb_obj.get('state', '')}"
+                ends_raw = bomb_obj.get("countdown")
+            if ends_raw is not None:
+                try:
+                    ends_f = float(ends_raw)
+                except (TypeError, ValueError):
+                    ends_f = None
+                if ends_f is not None:
+                    prev_phase = self.sync_state.gsi_phase
+                    prev_ends = self.sync_state.gsi_phase_ends_in
+                    if cur_phase == prev_phase and 0.0 < (prev_ends - ends_f) <= 2.0:
+                        wall_dt = (now - self.sync_state.gsi_timer_ts) if self.sync_state.gsi_timer_ts > 0.0 else 0.0
+                        self.sync_state.gsi_timer_seq += 1
+                        self.sync_state.gsi_timer_delta_sec = prev_ends - ends_f
+                        self.sync_state.gsi_timer_wall_dt = wall_dt
+                        self.sync_state.gsi_timer_ts = now
+                    elif cur_phase != prev_phase or self.sync_state.gsi_timer_ts == 0.0:
+                        self.sync_state.gsi_timer_ts = now
+                    self.sync_state.gsi_phase = cur_phase
+                    self.sync_state.gsi_phase_ends_in = ends_f
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_gsi_server(sync_state: SyncState, control_callback=None, port: int = GSI_PORT):
+    class BoundHandler(GSIHandler):
+        pass
+
+    class ExclusiveHTTPServer(http.server.ThreadingHTTPServer):
+        allow_reuse_address = False
+
+    BoundHandler.sync_state = sync_state
+    BoundHandler.control_callback = staticmethod(control_callback) if control_callback else None
+    server = ExclusiveHTTPServer(("127.0.0.1", port), BoundHandler)
+    server.daemon_threads = True
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server
+
+
+class NetconWorker(threading.Thread):
+    def __init__(self, sync_state: SyncState, auto_cvars: bool = True):
+        super().__init__(daemon=True)
+        self.sync_state = sync_state
+        self.auto_cvars = auto_cvars
+        self.stop_flag = False
+        self._sock: socket.socket | None = None
+        self._send_lock = threading.Lock()
+
+    def send_cmd(self, cmd: str):
+        with self._send_lock:
+            if self._sock:
+                try:
+                    self._sock.sendall((cmd.strip() + "\n").encode("utf-8"))
+                except OSError:
+                    pass
+
+    def run(self):
+        while not self.stop_flag:
+            sock = None
+            try:
+                sock = socket.create_connection((NETCON_HOST, NETCON_PORT), timeout=1.5)
+                sock.settimeout(0.5)
+                with self._send_lock:
+                    self._sock = sock
+                with self.sync_state.lock:
+                    self.sync_state.netcon_connected = True
+
+                if self.auto_cvars:
+                    self.send_cmd(
+                        "cl_drawhud_force_radar -1; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
+                    )
+
+                while not self.stop_flag:
+                    try:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                    except socket.timeout:
+                        continue
+            except OSError:
+                with self.sync_state.lock:
+                    self.sync_state.netcon_connected = False
+                with self._send_lock:
+                    self._sock = None
+                time.sleep(1.5)
+            finally:
+                if sock:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+
+def lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def lerp_angle(a: float, b: float, t: float) -> float:
+    diff = ((b - a + 540.0) % 360.0) - 180.0
+    return a + diff * t
+
+
+class _HotkeyButton(QPushButton):
+    def __init__(self, settings_win: "RadarSettingsWindow", cfg_key: str):
+        super().__init__()
+        self.settings_win = settings_win
+        self.cfg_key = cfg_key
+        self._capturing = False
+        self.setProperty("class", "keybtn")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.clicked.connect(self._begin_capture)
+
+    def _begin_capture(self):
+        if self._capturing:
+            return
+        self._capturing = True
+        self.settings_win.overlay._unregister_hotkeys()
+        self.setText("Press key...")
+        self.settings_win.activateWindow()
+        self.setFocus(Qt.MouseFocusReason)
+
+    def _end_capture(self):
+        if not self._capturing:
+            return
+        self._capturing = False
+        self.settings_win.overlay._register_hotkeys()
+        self.settings_win.refresh_labels()
+
+    def keyPressEvent(self, event):
+        if not self._capturing:
+            super().keyPressEvent(event)
+            return
+        qt_key = event.key()
+        if qt_key in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr):
+            return
+        if qt_key == Qt.Key_Escape:
+            self._end_capture()
+            return
+        vk = int(event.nativeVirtualKey()) or _QT_KEY_TO_VK.get(int(qt_key), 0)
+        qmods = event.modifiers()
+        mods = 0
+        if qmods & Qt.ControlModifier:
+            mods |= MOD_CONTROL
+        if qmods & Qt.AltModifier:
+            mods |= MOD_ALT
+        if qmods & Qt.ShiftModifier:
+            mods |= MOD_SHIFT
+        spec = format_hotkey(mods, vk)
+        self._capturing = False
+        if spec is not None:
+            self.settings_win.overlay.set_hotkey(self.cfg_key, spec)
+        else:
+            self.settings_win.overlay._register_hotkeys()
+            self.settings_win.refresh_labels()
+
+    def focusOutEvent(self, event):
+        self._end_capture()
+        super().focusOutEvent(event)
+
+
+class _DraggableHudOverlay(QWidget):
+    BASE_W = 240
+    BASE_H = 120
+    REL_X_KEY = ""
+    REL_Y_KEY = ""
+    SCALE_KEY = ""
+    ENABLED_KEY = ""
+    HUD_TITLE = ""
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__()
+        self.overlay = overlay
+        self._drag_mode: str | None = None
+        self._drag_origin = None
+        self._resize_start_pos = None
+        self._resize_start_w = self.BASE_W
+
+        self.setWindowFlags(
+            Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint
+            | Qt.Tool
+            | Qt.WindowTransparentForInput
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.apply_scale()
+
+    def is_enabled(self) -> bool:
+        return bool(self.overlay.cfg.get(self.ENABLED_KEY, True))
+
+    def _scale(self) -> float:
+        return max(0.50, min(1.80, float(self.overlay.cfg.get(self.SCALE_KEY, 1.0))))
+
+    def apply_scale(self):
+        s = self._scale()
+        w = max(80, int(round(self.BASE_W * s)))
+        h = max(40, int(round(self.BASE_H * s)))
+        if self.width() != w or self.height() != h:
+            self.resize(w, h)
+
+    def _ref_rect(self) -> tuple[int, int, int, int]:
+        cs_rect = find_cs2_client_rect()
+        if cs_rect:
+            return cs_rect[:4]
+        sg = QApplication.primaryScreen().availableGeometry()
+        return (sg.left(), sg.top(), sg.width(), sg.height())
+
+    def update_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
+        cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
+        self.apply_scale()
+        px = int(round(cx + cw * float(self.overlay.cfg[self.REL_X_KEY])))
+        py = int(round(cy + ch * float(self.overlay.cfg[self.REL_Y_KEY])))
+        if self.x() != px or self.y() != py:
+            self.move(px, py)
+
+    def sync_calib_mode(self, calib: bool):
+        self.setWindowFlag(Qt.WindowTransparentForInput, not calib)
+        if not self.is_enabled():
+            self.hide()
+            return
+        if calib:
+            self.update_placement(find_cs2_client_rect())
+            self.show()
+            _apply_win32_overlay_styles(int(self.winId()), click_through=False)
+            self.update()
+        elif self.isVisible():
+            self.show()
+            _apply_win32_overlay_styles(int(self.winId()), click_through=True)
+            self.update()
+
+    def _is_in_resize_zone(self, pos: QPointF) -> bool:
+        return pos.x() >= self.width() - 24 and pos.y() >= self.height() - 24
+
+    def mousePressEvent(self, event):
+        if self.overlay.calib_mode and event.button() == Qt.LeftButton:
+            if self._is_in_resize_zone(event.position()):
+                self._drag_mode = "resize"
+                self._resize_start_pos = event.globalPosition().toPoint()
+                self._resize_start_w = self.width()
+            else:
+                self._drag_mode = "move"
+                self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if not self.overlay.calib_mode:
+            return
+        if self._drag_mode == "move" and self._drag_origin is not None:
+            new_pos = event.globalPosition().toPoint() - self._drag_origin
+            self.move(new_pos)
+            cx, cy, cw, ch = self._ref_rect()
+            self.overlay.cfg[self.REL_X_KEY] = (new_pos.x() - cx) / max(1, cw)
+            self.overlay.cfg[self.REL_Y_KEY] = (new_pos.y() - cy) / max(1, ch)
+        elif self._drag_mode == "resize" and self._resize_start_pos is not None:
+            gp = event.globalPosition().toPoint()
+            delta = max(gp.x() - self._resize_start_pos.x(), gp.y() - self._resize_start_pos.y())
+            new_scale = max(0.50, min(1.80, round((self._resize_start_w + delta) / float(self.BASE_W), 2)))
+            self.overlay.cfg[self.SCALE_KEY] = new_scale
+            self.apply_scale()
+            self.overlay.settings_win.refresh_labels()
+            self.update()
+        else:
+            self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(event.position()) else Qt.SizeAllCursor)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_mode = None
+        self._drag_origin = None
+        self._resize_start_pos = None
+
+    def wheelEvent(self, event):
+        if not self.overlay.calib_mode:
+            return
+        delta = 0.08 if event.angleDelta().y() > 0 else -0.08
+        new_scale = max(0.50, min(1.80, round(self._scale() + delta, 2)))
+        self.overlay.cfg[self.SCALE_KEY] = new_scale
+        self.apply_scale()
+        self.overlay.settings_win.refresh_labels()
+        self.update()
+
+    def _draw_calib_chrome(
+        self,
+        painter: QPainter,
+        s: float,
+        title_rect: QRectF | None = None,
+        title_align: Qt.AlignmentFlag = Qt.AlignHCenter | Qt.AlignTop,
+    ):
+        if not self.overlay.calib_mode:
+            return
+        painter.save()
+        painter.setPen(QPen(QColor(72, 123, 176, 200), 1.2 / s))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, self.BASE_W - 1.0, self.BASE_H - 1.0), 4.0, 4.0)
+
+        if self.HUD_TITLE:
+            tag_f = QFont("Segoe UI", 9, QFont.DemiBold)
+            tag_f.setPixelSize(9)
+            painter.setFont(tag_f)
+            painter.setPen(QColor("#b8c6d8"))
+            t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(self.BASE_W), 12.0)
+            painter.drawText(t_rect, title_align, self.HUD_TITLE)
+
+        grip = QRectF(self.BASE_W - 18.0, self.BASE_H - 18.0, 16.0, 16.0)
+        painter.setBrush(QColor(31, 35, 41, 230))
+        painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0 / s))
+        painter.drawRoundedRect(grip, 4.0, 4.0)
+        gf = QFont("Segoe UI", 9, QFont.Bold)
+        gf.setPixelSize(10)
+        painter.setFont(gf)
+        painter.setPen(QColor("#dcdfe4"))
+        painter.drawText(grip, Qt.AlignCenter, "↘")
+        painter.restore()
+
+
+class KeystrokeOverlay(_DraggableHudOverlay):
+    BASE_W = 248
+    BASE_H = 108
+    REL_X_KEY = "keys_rel_x"
+    REL_Y_KEY = "keys_rel_y"
+    SCALE_KEY = "keys_scale"
+    ENABLED_KEY = "keys_enabled"
+    HUD_TITLE = "Keystrokes"
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__(overlay)
+        self.display_mask = 0
+
+    def _draw_keycap(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        label: str,
+        active: bool,
+        overlap_alert: bool,
+        bg_alpha: int,
+        font_px: int = 13,
+    ):
+        if overlap_alert:
+            fill = QColor(178, 72, 74, 235)
+            border = QColor(216, 112, 112, 240)
+            text_col = QColor("#f4f7fb")
+        elif active:
+            fill = QColor(55, 102, 152, 238)
+            border = QColor(92, 146, 204, 240)
+            text_col = QColor("#f4f7fb")
+        else:
+            fill = QColor(21, 23, 26, bg_alpha)
+            border = QColor(54, 60, 71, min(230, bg_alpha + 45))
+            text_col = QColor("#b8c2d0")
+
+        painter.setBrush(fill)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(rect, 4.0, 4.0)
+
+        if not active and not overlap_alert:
+            painter.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
+            painter.drawLine(
+                QPointF(rect.left() + 3.0, rect.top() + 1.5),
+                QPointF(rect.right() - 3.0, rect.top() + 1.5),
+            )
+
+        f = QFont("Segoe UI", font_px, QFont.DemiBold)
+        f.setPixelSize(font_px)
+        fm = QFontMetricsF(f)
+        tb = fm.tightBoundingRect(label)
+        v_off = -tb.center().y() - (fm.ascent() - fm.descent()) / 2.0
+        painter.setFont(f)
+        painter.setPen(text_col)
+        painter.drawText(rect.translated(0.0, v_off), Qt.AlignCenter, label)
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        s = self.width() / float(self.BASE_W)
+        painter.scale(s, s)
+
+        mask = self.display_mask
+        hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
+        bg_alpha = max(30, min(240, int(round(255 * hud_alpha))))
+        ad_overlap = bool(self.overlay.cfg.get("strafe_enabled", True)) and (
+            (mask & (KEY_A | KEY_D)) == (KEY_A | KEY_D)
+        )
+
+        # Balanced real-keyboard cluster (WASD + Shift/Ctrl on left + full-width Space)
+        self._draw_keycap(painter, QRectF(90.0, 4.0, 34.0, 34.0), "W", bool(mask & KEY_W), False, bg_alpha, 13)
+
+        self._draw_keycap(painter, QRectF(4.0, 42.0, 44.0, 34.0), "SHIFT", bool(mask & KEY_SHIFT), False, bg_alpha, 9)
+        self._draw_keycap(painter, QRectF(52.0, 42.0, 34.0, 34.0), "A", bool(mask & KEY_A), ad_overlap, bg_alpha, 13)
+        self._draw_keycap(painter, QRectF(90.0, 42.0, 34.0, 34.0), "S", bool(mask & KEY_S), False, bg_alpha, 13)
+        self._draw_keycap(painter, QRectF(128.0, 42.0, 34.0, 34.0), "D", bool(mask & KEY_D), ad_overlap, bg_alpha, 13)
+
+        self._draw_keycap(painter, QRectF(4.0, 80.0, 44.0, 24.0), "CTRL", bool(mask & KEY_CTRL), False, bg_alpha, 9)
+        self._draw_keycap(painter, QRectF(52.0, 80.0, 110.0, 24.0), "SPACE", bool(mask & KEY_SPACE), False, bg_alpha, 9)
+
+        # Right mouse buttons (bottom-aligned with Space/Ctrl row)
+        self._draw_keycap(painter, QRectF(168.0, 62.0, 36.0, 42.0), "LMB", bool(mask & KEY_LMB), False, bg_alpha, 9)
+        self._draw_keycap(painter, QRectF(208.0, 62.0, 36.0, 42.0), "RMB", bool(mask & KEY_RMB), False, bg_alpha, 9)
+
+        if self.overlay.calib_mode and not self.overlay.has_keystrokes:
+            hf = QFont("Segoe UI", 9)
+            hf.setPixelSize(9)
+            painter.setFont(hf)
+            painter.setPen(QColor("#e5a95c"))
+            painter.drawText(QRectF(168.0, 22.0, 76.0, 16.0), Qt.AlignRight | Qt.AlignVCenter, "No key data")
+
+        self._draw_calib_chrome(
+            painter,
+            s,
+            title_rect=QRectF(168.0, 4.0, 76.0, 14.0),
+            title_align=Qt.AlignRight | Qt.AlignTop,
+        )
+
+
+class StrafeOverlay(_DraggableHudOverlay):
+    BASE_W = 248
+    BASE_H = 58
+    REL_X_KEY = "strafe_rel_x"
+    REL_Y_KEY = "strafe_rel_y"
+    SCALE_KEY = "strafe_scale"
+    ENABLED_KEY = "strafe_enabled"
+    HUD_TITLE = "Speed / Strafe"
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__(overlay)
+        self.display_speed = 0.0
+        self.weapon_max_speed = 250
+        self.is_airborne = False
+        self.spans: list[tuple[float, float, int]] = []
+        self.recent_shots: list[tuple[float, int, int, int, int]] = []
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        s = self.width() / float(self.BASE_W)
+        painter.scale(s, s)
+
+        hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
+        bg_alpha = max(30, min(240, int(round(255 * hud_alpha))))
+
+        card = QRectF(1.0, 1.0, self.BASE_W - 2.0, self.BASE_H - 2.0)
+        painter.setBrush(QColor(21, 23, 26, bg_alpha))
+        painter.setPen(QPen(QColor(54, 60, 71, min(230, bg_alpha + 45)), 1.0))
+        painter.drawRoundedRect(card, 4.0, 4.0)
+
+        thresh_spd = self.weapon_max_speed * ACCURATE_SPEED_RATIO
+
+        # Top row: horizontal speed (left), shot accuracy / weapon cutoff (middle), A/D/window legend (right)
+        speed_int = max(0, int(round(self.display_speed)))
+        spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
+
+        f_spd = QFont("Segoe UI", 15, QFont.DemiBold)
+        f_spd.setPixelSize(15)
+        painter.setFont(f_spd)
+        painter.setPen(spd_col)
+        painter.drawText(QRectF(8.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int))
+
+        f_unit = QFont("Segoe UI", 10)
+        f_unit.setPixelSize(10)
+        painter.setFont(f_unit)
+        painter.setPen(QColor("#9aa4b2"))
+        painter.drawText(QRectF(37.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s")
+
+        if not self.overlay.calib_mode:
+            f_cut = QFont("Segoe UI", 10)
+            f_cut.setPixelSize(10)
+            painter.setFont(f_cut)
+            painter.setPen(QColor("#7c8490"))
+            painter.drawText(
+                QRectF(66.0, 7.0, 52.0, 16.0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                f"≤{int(round(thresh_spd))}",
+            )
+
+        f_leg = QFont("Segoe UI", 9)
+        f_leg.setPixelSize(9)
+        painter.setFont(f_leg)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#487bb0"))
+        painter.drawRoundedRect(QRectF(200.0, 12.0, 6.0, 6.0), 1.5, 1.5)
+        painter.setBrush(QColor(196, 158, 92, 225))
+        painter.drawRoundedRect(QRectF(222.0, 12.0, 6.0, 6.0), 1.5, 1.5)
+
+        painter.setPen(QColor("#9aa4b2"))
+        painter.drawText(QRectF(208.0, 7.0, 10.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A")
+        painter.drawText(QRectF(230.0, 7.0, 10.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D")
+
+        # Middle: slim velocity bar (0..250 u/s) with dynamic weapon 34% accuracy tick & max-speed ceiling
+        bar_x, bar_y, bar_w, bar_h = 8.0, 27.0, 232.0, 4.0
+        painter.setBrush(QColor(42, 46, 53, 200))
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2.0, 2.0)
+
+        frac = min(1.0, max(0.0, self.display_speed / 250.0))
+        if frac > 0.005:
+            if self.is_airborne:
+                bar_col = QColor(194, 82, 84, 215)
+            elif self.display_speed <= thresh_spd:
+                bar_col = QColor(95, 179, 139, 230)
+            else:
+                bar_col = QColor(72, 123, 176, 235)
+            painter.setBrush(bar_col)
+            painter.drawRoundedRect(QRectF(bar_x, bar_y, max(2.0, bar_w * frac), bar_h), 2.0, 2.0)
+
+        if self.weapon_max_speed < 250:
+            ceil_x = bar_x + bar_w * min(1.0, self.weapon_max_speed / 250.0)
+            painter.setPen(QPen(QColor(154, 164, 178, 120), 1.0))
+            painter.drawLine(QPointF(ceil_x, bar_y), QPointF(ceil_x, bar_y + bar_h))
+
+        thresh_x = bar_x + bar_w * min(1.0, thresh_spd / 250.0)
+        painter.setPen(QPen(QColor(224, 230, 238, 210), 1.2))
+        painter.drawLine(QPointF(thresh_x, bar_y - 1.5), QPointF(thresh_x, bar_y + bar_h + 1.5))
+
+        # Bottom: 2.0s (128-tick) A/D strafe gap graph + shot accuracy markers
+        tl_x, tl_y, tl_w, tl_h = 8.0, 36.0, 232.0, 14.0
+        tl_rect = QRectF(tl_x, tl_y, tl_w, tl_h)
+        painter.setBrush(QColor(26, 29, 34, 210))
+        painter.setPen(QPen(QColor(46, 51, 60, 180), 1.0))
+        painter.drawRoundedRect(tl_rect, 2.0, 2.0)
+
+        if self.spans:
+            painter.save()
+            clip_tl = QPainterPath()
+            clip_tl.addRoundedRect(tl_rect, 2.0, 2.0)
+            painter.setClipPath(clip_tl)
+            for u0, u1, lat in self.spans:
+                if lat == 0:
+                    continue
+                if lat == KEY_A:
+                    col = QColor(72, 123, 176, 230)
+                elif lat == KEY_D:
+                    col = QColor(196, 158, 92, 225)
+                else:
+                    col = QColor(194, 82, 84, 235)
+                sx = tl_x + u0 * tl_w
+                sw = max(1.0, (u1 - u0) * tl_w)
+                painter.fillRect(QRectF(sx, tl_y, sw, tl_h), col)
+            painter.restore()
+
+        painter.setPen(QPen(QColor(255, 255, 255, 22), 1.0))
+        for frac_g in (0.25, 0.50, 0.75):
+            gx = tl_x + tl_w * frac_g
+            painter.drawLine(QPointF(gx, tl_y), QPointF(gx, tl_y + tl_h))
+
+        for u_s, _, _, s_acc, s_air in self.recent_shots:
+            sx = tl_x + max(0.0, min(1.0, u_s)) * tl_w
+            s_col = QColor(110, 200, 156, 245) if (not s_air and s_acc >= 100) else QColor(220, 102, 104, 245)
+            painter.setPen(QPen(s_col, 1.8))
+            painter.drawLine(QPointF(sx, tl_y - 1.5), QPointF(sx, tl_y + tl_h + 1.5))
+
+        self._draw_calib_chrome(
+            painter,
+            s,
+            title_rect=QRectF(72.0, 2.0, 96.0, 12.0),
+            title_align=Qt.AlignHCenter | Qt.AlignTop,
+        )
+
+
+class FlashOverlay(_DraggableHudOverlay):
+    BASE_W = 178
+    BASE_H = 40
+    REL_X_KEY = "flash_rel_x"
+    REL_Y_KEY = "flash_rel_y"
+    SCALE_KEY = "flash_scale"
+    ENABLED_KEY = "flash_enabled"
+    HUD_TITLE = ""
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__(overlay)
+        self.active_flash: tuple[int, float, float, float] | None = None
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        info = self.active_flash
+        if info is None:
+            if not self.overlay.calib_mode:
+                return
+            info = (1, 3.2, 2.1, 1.0)
+
+        count, total_dur, rem_sec, fade_alpha = info
+        if fade_alpha <= 0.01:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        s = self.width() / float(self.BASE_W)
+        painter.scale(s, s)
+
+        hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
+        bg_alpha = max(15, min(240, int(round(255 * hud_alpha * fade_alpha))))
+        bd_alpha = max(15, min(230, int(round((bg_alpha + 45) * fade_alpha))))
+        fg_a = max(20, min(255, int(round(255 * fade_alpha))))
+
+        card = QRectF(1.0, 1.0, self.BASE_W - 2.0, self.BASE_H - 2.0)
+        painter.setBrush(QColor(21, 23, 26, bg_alpha))
+        painter.setPen(QPen(QColor(54, 60, 71, bd_alpha), 1.0))
+        painter.drawRoundedRect(card, 4.0, 4.0)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(229, 201, 122, fg_a))
+        painter.drawRoundedRect(QRectF(9.0, 13.0, 6.0, 6.0), 1.5, 1.5)
+
+        f_lbl = QFont("Segoe UI", 11, QFont.DemiBold)
+        f_lbl.setPixelSize(11)
+        painter.setFont(f_lbl)
+        painter.setPen(QColor(240, 244, 248, fg_a))
+        painter.drawText(QRectF(20.0, 6.0, 58.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, "Flash Hit")
+
+        f_cnt = QFont("Segoe UI", 10, QFont.DemiBold)
+        f_cnt.setPixelSize(10)
+        painter.setFont(f_cnt)
+        painter.setPen(QColor(184, 198, 216, fg_a))
+        painter.drawText(QRectF(79.0, 7.0, 28.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, f"×{count}")
+
+        painter.setFont(f_lbl)
+        painter.setPen(QColor(240, 244, 248, fg_a))
+        painter.drawText(QRectF(122.0, 6.0, 48.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, f"{total_dur:.1f}s")
+
+        bar_x, bar_y, bar_w, bar_h = 8.0, 29.0, 162.0, 3.5
+        painter.setBrush(QColor(42, 46, 53, max(15, int(round(200 * fade_alpha)))))
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 1.5, 1.5)
+
+        frac = max(0.0, min(1.0, rem_sec / max(0.1, total_dur)))
+        if frac > 0.005:
+            painter.setBrush(QColor(224, 197, 120, max(20, int(round(230 * fade_alpha)))))
+            painter.drawRoundedRect(QRectF(bar_x, bar_y, max(2.0, bar_w * frac), bar_h), 1.5, 1.5)
+
+        self._draw_calib_chrome(painter, s)
+
+
+class RadarSettingsWindow(QWidget):
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__()
+        self.overlay = overlay
+        self._positioned_once = False
+        self._drag_origin = None
+        self.setObjectName("settingsRoot")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setStyleSheet(
+            """
+            QWidget#settingsRoot {
+                background-color: #15171a;
+                border: 1px solid #2c313a;
+            }
+            QLabel, QCheckBox {
+                background: transparent;
+                color: #dcdfe4;
+                font-family: "Segoe UI", sans-serif;
+                font-size: 12px;
+            }
+            QLabel.title { font-size: 12px; font-weight: 600; color: #e4e8ee; }
+            QLabel.sec { font-size: 11px; font-weight: 600; color: #8c96a6; }
+            QSlider::groove:horizontal { height: 4px; background: #2a2e35; border-radius: 2px; }
+            QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; background: #cfd5de; }
+            QPushButton {
+                background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
+                padding: 5px 10px; font-weight: 600; color: #f0f4f8;
+            }
+            QPushButton:hover { background: #3d6da1; }
+            QPushButton[class="keybtn"] {
+                background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: 600;
+                padding: 3px 8px; min-width: 82px;
+            }
+            QPushButton[class="keybtn"]:hover { background: #282d35; border-color: #487bb0; }
+            QCheckBox { spacing: 5px; }
+            QComboBox {
+                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
+                padding: 3px 8px; min-height: 18px;
+            }
+            QComboBox:hover { border-color: #487bb0; }
+            QComboBox:disabled { background: #181b20; color: #7c8594; border-color: #252932; }
+            QComboBox::drop-down { border: none; width: 18px; }
+            QComboBox QAbstractItemView {
+                background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
+                selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
+            }
+            """
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(6)
+
+        hdr = QLabel("TruePOV Settings")
+        hdr.setProperty("class", "title")
+        hdr.setCursor(Qt.SizeAllCursor)
+        root.addWidget(hdr)
+
+        self.mode_btn = QPushButton()
+        self.mode_btn.clicked.connect(self._toggle_mode)
+        root.addWidget(self.mode_btn)
+
+        sec_radar = QLabel("Radar")
+        sec_radar.setProperty("class", "sec")
+        root.addWidget(sec_radar)
+
+        self.chk_rotate = QCheckBox("Rotate")
+        self.chk_centered = QCheckBox("Always Centered")
+        self.chk_square = QCheckBox("Square")
+        self.chk_stretch = QCheckBox("4:3 Stretch")
+        self.chk_utility = QCheckBox("Smokes / Fire")
+
+        r_row1 = QHBoxLayout()
+        r_row1.addWidget(self.chk_rotate, 1)
+        r_row1.addWidget(self.chk_centered, 1)
+        root.addLayout(r_row1)
+
+        r_row2 = QHBoxLayout()
+        r_row2.addWidget(self.chk_square, 1)
+        r_row2.addWidget(self.chk_stretch, 1)
+        root.addLayout(r_row2)
+
+        r_row3 = QHBoxLayout()
+        r_row3.addWidget(self.chk_utility, 1)
+        root.addLayout(r_row3)
+
+        for chk, key in (
+            (self.chk_rotate, "rotate"),
+            (self.chk_centered, "always_centered"),
+            (self.chk_square, "square"),
+            (self.chk_stretch, "stretch_43"),
+            (self.chk_utility, "radar_utility"),
+        ):
+            chk.setChecked(bool(self.overlay.cfg[key]))
+            chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
+
+        theme_row = QHBoxLayout()
+        lbl_theme = QLabel("HUD Color")
+        lbl_theme.setMinimumWidth(68)
+        self.cmb_hud_color = QComboBox()
+        for cid, label, col in HUD_COLOR_PRESETS:
+            self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), label, cid)
+        self.cmb_hud_color.currentIndexChanged.connect(self._on_hud_color_changed)
+        theme_row.addWidget(lbl_theme)
+        theme_row.addWidget(self.cmb_hud_color, 1)
+        root.addLayout(theme_row)
+
+        def add_slider(label: str, min_v: int, max_v: int, init_v: int, fmt, on_change):
+            row = QHBoxLayout()
+            lbl = QLabel(label)
+            lbl.setMinimumWidth(68)
+            val_lbl = QLabel(fmt(init_v))
+            val_lbl.setMinimumWidth(42)
+            val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            sld = QSlider(Qt.Horizontal)
+            sld.setRange(min_v, max_v)
+            sld.setValue(init_v)
+
+            def _changed(v):
+                val_lbl.setText(fmt(v))
+                on_change(v)
+
+            sld.valueChanged.connect(_changed)
+            row.addWidget(lbl)
+            row.addWidget(sld, 1)
+            row.addWidget(val_lbl)
+            root.addLayout(row)
+            return sld, val_lbl
+
+        self.sld_size, self.lbl_size_val = add_slider(
+            "Size",
+            160,
+            720,
+            self.overlay.height(),
+            lambda v: f"{v}px",
+            self._on_size_slider,
+        )
+        add_slider(
+            "Zoom",
+            25,
+            100,
+            int(round(self.overlay.cfg["radar_scale"] * 100)),
+            lambda v: f"{v / 100:.2f}",
+            lambda v: self._set_cfg("radar_scale", round(v / 100.0, 2)),
+        )
+        add_slider(
+            "Icons",
+            40,
+            140,
+            int(round(self.overlay.cfg["icon_scale"] * 100)),
+            lambda v: f"{v / 100:.2f}",
+            lambda v: self._set_cfg("icon_scale", round(v / 100.0, 2)),
+        )
+        add_slider(
+            "Opacity",
+            10,
+            95,
+            int(round(self.overlay.cfg["bg_alpha"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._set_cfg("bg_alpha", round(v / 100.0, 2)),
+        )
+
+        sep = QWidget()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background-color: #2a2f38;")
+        root.addWidget(sep)
+
+        sec_hud = QLabel("POV HUD")
+        sec_hud.setProperty("class", "sec")
+        root.addWidget(sec_hud)
+
+        self.chk_keys = QCheckBox("Keystrokes")
+        self.chk_strafe = QCheckBox("Speed / Strafe")
+        self.chk_flash = QCheckBox("Flash Hit")
+        hud_row = QHBoxLayout()
+        hud_row.addWidget(self.chk_keys, 1)
+        hud_row.addWidget(self.chk_strafe, 1)
+        root.addLayout(hud_row)
+
+        hud_row2 = QHBoxLayout()
+        hud_row2.addWidget(self.chk_flash, 1)
+        root.addLayout(hud_row2)
+
+        for chk, key in (
+            (self.chk_keys, "keys_enabled"),
+            (self.chk_strafe, "strafe_enabled"),
+            (self.chk_flash, "flash_enabled"),
+        ):
+            chk.setChecked(bool(self.overlay.cfg[key]))
+            chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
+
+        self.sld_keys_scale, self.lbl_keys_scale_val = add_slider(
+            "Key Size",
+            50,
+            180,
+            int(round(self.overlay.cfg["keys_scale"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._on_hud_scale("keys_scale", v),
+        )
+        self.sld_strafe_scale, self.lbl_strafe_scale_val = add_slider(
+            "Strafe Size",
+            50,
+            180,
+            int(round(self.overlay.cfg["strafe_scale"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._on_hud_scale("strafe_scale", v),
+        )
+        self.sld_hud_alpha, self.lbl_hud_alpha_val = add_slider(
+            "HUD Opacity",
+            15,
+            95,
+            int(round(self.overlay.cfg["hud_alpha"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._set_hud_cfg("hud_alpha", round(v / 100.0, 2)),
+        )
+        self.sld_strafe_time, self.lbl_strafe_time_val = add_slider(
+            "Strafe Time",
+            5,
+            40,
+            int(round(self.overlay.cfg["strafe_window_sec"] * 10)),
+            lambda v: f"{v / 10:.1f}s",
+            lambda v: self._set_hud_cfg("strafe_window_sec", round(v / 10.0, 1)),
+        )
+
+        self.btn_key_enemies = _HotkeyButton(self, "key_enemies")
+        self.btn_key_settings = _HotkeyButton(self, "key_settings")
+        for label_txt, key_btn in (("Enemies Key", self.btn_key_enemies), ("Settings Key", self.btn_key_settings)):
+            k_row = QHBoxLayout()
+            k_row.addWidget(QLabel(label_txt), 1)
+            k_row.addWidget(key_btn)
+            root.addLayout(k_row)
+
+        btn_row = QHBoxLayout()
+        self.done_btn = QPushButton()
+        self.done_btn.clicked.connect(self.overlay._toggle_calib_mode)
+        btn_row.addWidget(self.done_btn, 1)
+
+        quit_btn = QPushButton("Exit")
+        quit_btn.setStyleSheet(
+            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: normal; }"
+            "QPushButton:hover { background: #3a2326; border-color: #64383d; color: #f4d8da; }"
+        )
+        quit_btn.clicked.connect(self.overlay.quit_overlay)
+        btn_row.addWidget(quit_btn)
+        root.addLayout(btn_row)
+
+        self.setFixedWidth(284)
+        self.refresh_labels()
+
+    def _toggle_mode(self):
+        self.overlay.pov_mode = not self.overlay.pov_mode
+        self.refresh_labels()
+        self.overlay.update()
+
+    def refresh_labels(self):
+        k_enemies = str(self.overlay.cfg.get("key_enemies", "F7"))
+        k_settings = str(self.overlay.cfg.get("key_settings", "F8"))
+        if self.overlay.pov_mode:
+            self.mode_btn.setText(f"Show Enemies: OFF ({k_enemies})")
+            self.mode_btn.setStyleSheet(
+                "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: normal; }"
+                "QPushButton:hover { background: #282d35; }"
+            )
+        else:
+            self.mode_btn.setText(f"Show Enemies: ON ({k_enemies})")
+            self.mode_btn.setStyleSheet(
+                "QPushButton { background: #335d8a; border: 1px solid #487bb0; color: #f0f4f8; font-weight: 600; }"
+                "QPushButton:hover { background: #3d6da1; }"
+            )
+        self.done_btn.setText(f"Lock ({k_settings})")
+        if not self.btn_key_enemies._capturing:
+            self.btn_key_enemies.setText(k_enemies)
+        if not self.btn_key_settings._capturing:
+            self.btn_key_settings.setText(k_settings)
+
+        for chk, key in (
+            (self.chk_stretch, "stretch_43"),
+            (self.chk_utility, "radar_utility"),
+            (self.chk_keys, "keys_enabled"),
+            (self.chk_strafe, "strafe_enabled"),
+            (self.chk_flash, "flash_enabled"),
+        ):
+            chk.blockSignals(True)
+            chk.setChecked(bool(self.overlay.cfg.get(key, False)))
+            chk.blockSignals(False)
+
+        active_cid = self.overlay._active_hud_color_id()
+        cmb_idx = self.cmb_hud_color.findData(active_cid)
+        if cmb_idx >= 0:
+            self.cmb_hud_color.blockSignals(True)
+            self.cmb_hud_color.setCurrentIndex(cmb_idx)
+            self.cmb_hud_color.blockSignals(False)
+
+        h = self.overlay.height()
+        self.sld_size.blockSignals(True)
+        self.sld_size.setValue(h)
+        self.sld_size.blockSignals(False)
+        self.lbl_size_val.setText(f"{h}px")
+
+        ks_pct = int(round(float(self.overlay.cfg.get("keys_scale", 1.0)) * 100))
+        self.sld_keys_scale.blockSignals(True)
+        self.sld_keys_scale.setValue(ks_pct)
+        self.sld_keys_scale.blockSignals(False)
+        self.lbl_keys_scale_val.setText(f"{ks_pct}%")
+
+        ss_pct = int(round(float(self.overlay.cfg.get("strafe_scale", 1.0)) * 100))
+        self.sld_strafe_scale.blockSignals(True)
+        self.sld_strafe_scale.setValue(ss_pct)
+        self.sld_strafe_scale.blockSignals(False)
+        self.lbl_strafe_scale_val.setText(f"{ss_pct}%")
+
+        ha_pct = int(round(float(self.overlay.cfg.get("hud_alpha", 0.60)) * 100))
+        self.sld_hud_alpha.blockSignals(True)
+        self.sld_hud_alpha.setValue(ha_pct)
+        self.sld_hud_alpha.blockSignals(False)
+        self.lbl_hud_alpha_val.setText(f"{ha_pct}%")
+
+        st_ds = int(round(float(self.overlay.cfg.get("strafe_window_sec", 2.0)) * 10))
+        self.sld_strafe_time.blockSignals(True)
+        self.sld_strafe_time.setValue(st_ds)
+        self.sld_strafe_time.blockSignals(False)
+        self.lbl_strafe_time_val.setText(f"{st_ds / 10:.1f}s")
+
+    def _on_toggle(self, key: str, val: bool):
+        self.overlay.cfg[key] = val
+        if key == "stretch_43":
+            self.overlay._resize_by_height(self.overlay.height())
+            self.overlay.update()
+        elif key == "keys_enabled":
+            self.overlay.keystroke_overlay.sync_calib_mode(self.overlay.calib_mode)
+        elif key == "strafe_enabled":
+            self.overlay.strafe_overlay.sync_calib_mode(self.overlay.calib_mode)
+            self.overlay.keystroke_overlay.update()
+        elif key == "flash_enabled":
+            self.overlay.flash_overlay.sync_calib_mode(self.overlay.calib_mode)
+        else:
+            self.overlay.update()
+
+    def _on_hud_color_changed(self, idx: int):
+        cid = self.cmb_hud_color.itemData(idx)
+        if cid is not None:
+            self.overlay.cfg["hud_color"] = int(cid)
+            self.overlay.update()
+
+    def _set_cfg(self, key: str, val):
+        self.overlay.cfg[key] = val
+        self.overlay.update()
+
+    def _on_hud_scale(self, key: str, pct: int):
+        self.overlay.cfg[key] = round(pct / 100.0, 2)
+        if key == "keys_scale":
+            self.overlay.keystroke_overlay.apply_scale()
+            self.overlay.keystroke_overlay.update()
+        elif key == "strafe_scale":
+            self.overlay.strafe_overlay.apply_scale()
+            self.overlay.strafe_overlay.update()
+
+    def _set_hud_cfg(self, key: str, val):
+        self.overlay.cfg[key] = val
+        self.overlay._refresh_hud_overlays()
+
+    def _on_size_slider(self, px: int):
+        self.overlay._resize_by_height(px)
+        cs_rect = find_cs2_client_rect()
+        if cs_rect:
+            _, _, _, ch, _ = cs_rect
+            self.overlay.cfg["rel_size"] = self.overlay.height() / max(1, ch)
+        self.overlay.update()
+
+    def position_center(self):
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.adjustSize()
+        x = screen.left() + (screen.width() - self.width()) // 2
+        y = screen.top() + (screen.height() - self.height()) // 2
+        self.move(x, y)
+        self._positioned_once = True
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_origin)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_origin = None
+
+
+class TruePovOverlay(QWidget):
+    def __init__(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None, sync_state: SyncState, netcon: NetconWorker):
+        super().__init__()
+        self.sync_state = sync_state
+        self.netcon = netcon
+
+        self.cfg = {
+            "rel_x": 0.022,
+            "rel_y": 0.030,
+            "rel_size": 350.0 / 1080.0,
+            "radar_scale": 0.40,
+            "icon_scale": 1.00,
+            "rotate": True,
+            "always_centered": True,
+            "square": False,
+            "stretch_43": False,
+            "bg_alpha": 0.50,
+            "key_enemies": "F7",
+            "key_settings": "F8",
+            "keys_enabled": True,
+            "keys_rel_x": 0.77,
+            "keys_rel_y": 0.76,
+            "keys_scale": 1.00,
+            "strafe_enabled": True,
+            "strafe_rel_x": 0.43,
+            "strafe_rel_y": 0.81,
+            "strafe_scale": 1.00,
+            "hud_alpha": 0.60,
+            "strafe_window_sec": 2.0,
+            "radar_utility": False,
+            "flash_enabled": True,
+            "flash_rel_x": 0.45,
+            "flash_rel_y": 0.74,
+            "flash_scale": 1.00,
+            "hud_color": 1,
+        }
+        if CONFIG_PATH.exists():
+            try:
+                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                self.cfg.update({k: v for k, v in loaded.items() if k in self.cfg})
+            except Exception:
+                pass
+
+        self.pov_mode = True
+        self.calib_mode = False
+        self.drag_mode = None
+        self.drag_origin = None
+        self.resize_start_pos = None
+        self.resize_start_size = 0
+        self.last_seen: dict[int, dict] = {}
+        self.was_spotted_before_death: set[int] = set()
+        self.death_ticks: dict[int, int] = {}
+        self._last_frame_floor = -1
+        self._last_pos_seq = -1
+        self._menu_clear_streak = 0
+        self._render_live_poses: dict[int, tuple[float, float, float, float]] = {}
+        self._live_bomb: tuple[str, float, float, float, str] | None = None
+        self._lock_enabled: bool = False
+        self._lock_target_sid: str = ""
+        self._lock_target_idx: int | None = None
+        self._lock_target_name: str = ""
+        self._lock_target_accid: int | None = None
+        self._lock_skip_delay: float = 3.0
+        self._lock_rounds: list[tuple[int, int, int | None, bool]] = []
+        self._lock_kills: list[int] = []
+        self._lock_last_kill_idx: int | None = None
+        self._lock_jump_cooldown_until: float = 0.0
+        self._lock_pending_target_tick: int | None = None
+        self._lock_last_enforce_ts: float = 0.0
+        self._lock_last_mode_ts: float = 0.0
+        self._lock_spec_attempt: int = 0
+
+        self._init_demo_state(data, radar_pixmap, lower_pixmap)
+
+        self.setWindowFlags(
+            Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint
+            | Qt.Tool
+            | Qt.WindowTransparentForInput
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+
+        self.setGeometry(20, 20, int(round(350 * self._x_stretch())), 350)
+        self.keystroke_overlay = KeystrokeOverlay(self)
+        self.strafe_overlay = StrafeOverlay(self)
+        self.flash_overlay = FlashOverlay(self)
+        self.settings_win = RadarSettingsWindow(self)
+        self.show()
+        self._apply_win32_styles(click_through=True)
+        self._register_hotkeys()
+
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self._on_tick)
+        self.timer.start(8)
+
+    def _x_stretch(self) -> float:
+        return 1.33 if self.cfg.get("stretch_43", False) else 1.0
+
+    def _active_hud_color_id(self) -> int:
+        cid = int(self.cfg.get("hud_color", 1))
+        return cid if cid in HUD_COLOR_BY_ID else 1
+
+    def _resolve_hud_color(self, pov_team: int, pov_color: str) -> tuple[QColor, bool]:
+        cid = self._active_hud_color_id()
+        if cid == 0:
+            return (HUD_TEAM_COLORS.get(pov_team, QColor(232, 232, 232)), False)
+        if cid == 12:
+            return (HUD_PLAYER_COLORS.get(pov_color, HUD_TEAM_COLORS.get(pov_team, QColor(232, 232, 232))), False)
+        col = HUD_COLOR_BY_ID.get(cid) or QColor(232, 232, 232)
+        return (col, cid in (1, 2))
+
+    def _resize_by_height(self, base_h: int):
+        h = max(160, min(720, int(base_h)))
+        w = int(round(h * self._x_stretch()))
+        self.resize(w, h)
+
+    @staticmethod
+    def _sanitize_spec_name(name: str) -> str:
+        return name.replace('"', "").replace(";", "").replace("\r", "").replace("\n", "").strip()
+
+    def _rebuild_lock_schedule(self):
+        self._lock_rounds = []
+        self._lock_kills = []
+        self._lock_last_kill_idx = None
+        self._lock_jump_cooldown_until = 0.0
+        self._lock_pending_target_tick = None
+        self._lock_spec_attempt = 0
+        self._lock_target_idx = self.sid_to_idx.get(self._lock_target_sid) if self._lock_target_sid else None
+        if self._lock_target_idx is None:
+            self._lock_target_name = ""
+            self._lock_target_accid = None
+            return
+        pl = next((p for p in self.players if p["idx"] == self._lock_target_idx), None)
+        self._lock_target_name = str(pl.get("name", "")) if pl else ""
+        if self._lock_target_sid.isdigit() and int(self._lock_target_sid) > STEAMID64_BASE:
+            self._lock_target_accid = int(self._lock_target_sid) - STEAMID64_BASE
+        else:
+            self._lock_target_accid = None
+
+        t_idx = self._lock_target_idx
+        if 0 <= t_idx < len(self.kills):
+            self._lock_kills = list(self.kills[t_idx])
+        for r in self.rounds:
+            r_start = int(r["start_tick"])
+            r_end = int(r["end_tick"])
+            i0 = bisect.bisect_left(self._frame_ticks, r_start)
+            i1 = bisect.bisect_right(self._frame_ticks, r_end)
+            prev_alive: int | None = None
+            death_tick: int | None = None
+            ever_alive = False
+            for fi in range(i0, min(i1, len(self.frames))):
+                tk = int(self.frames[fi][0])
+                pst = next((p for p in self.frames[fi][2] if p[0] == t_idx), None)
+                al = int(pst[6]) if pst else 0
+                if al == 1:
+                    ever_alive = True
+                if prev_alive == 1 and al == 0 and death_tick is None:
+                    death_tick = tk
+                prev_alive = al
+            self._lock_rounds.append((r_start, r_end, death_tick, ever_alive))
+
+    def _round_entry_tick(self, ri: int) -> int:
+        r = self.rounds[ri]
+        freeze_end = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
+        lead = int(round(self._lock_skip_delay * self.tickrate))
+        entry = max(1, freeze_end - lead)
+        if ri > 0:
+            entry = max(entry, int(self.rounds[ri - 1]["end_tick"]) + 32)
+        return entry
+
+    def _jump_locked_to(
+        self,
+        target_tick: int,
+        now: float | None = None,
+        obs_slots: dict[str, int] | None = None,
+        p_names: dict[str, str] | None = None,
+    ):
+        if now is None:
+            now = time.monotonic()
+        cmds = [f"demo_gototick {target_tick}", "demo_resume"]
+        if self._lock_enabled and self._lock_target_idx is not None:
+            if obs_slots is None or p_names is None:
+                with self.sync_state.lock:
+                    if obs_slots is None:
+                        obs_slots = dict(self.sync_state.gsi_observer_slots)
+                    if p_names is None:
+                        p_names = dict(self.sync_state.gsi_player_names)
+            spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, 0)
+            cmds.append("spec_autodirector 0")
+            if spec_cmd:
+                cmds.append(spec_cmd)
+            cmds.append("spec_mode 2")
+        self.netcon.send_cmd("; ".join(cmds))
+        self._lock_pending_target_tick = target_tick
+        self._lock_jump_cooldown_until = now + 2.5
+        self._lock_last_enforce_ts = 0.0
+
+    def locked_kill_count(self) -> int:
+        return len(self._lock_kills) if (self._lock_enabled and self._lock_target_idx is not None) else 0
+
+    def jump_locked_round(self, delta: int) -> tuple[int, int] | None:
+        if not self.rounds:
+            return None
+        n_rounds = len(self.rounds)
+        now = time.monotonic()
+        if self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until:
+            base_tick = self._lock_pending_target_tick
+        else:
+            base_tick = int(round(self._exact_tick))
+        if base_tick < self._round_entry_tick(0) - 32:
+            cur_ri = -1
+        else:
+            cur_ri = 0
+            for i in range(n_rounds):
+                if self._round_entry_tick(i) <= base_tick + 32:
+                    cur_ri = i
+                else:
+                    break
+        target_ri = min(n_rounds - 1, cur_ri + 1) if delta > 0 else max(0, cur_ri - 1)
+        target_tick = self._round_entry_tick(target_ri)
+        self._lock_last_kill_idx = None
+        self._jump_locked_to(target_tick, now)
+        return (target_ri + 1, n_rounds)
+
+    def jump_locked_kill(self, delta: int) -> tuple[int, int] | None:
+        if not self._lock_enabled or self._lock_target_idx is None or not self._lock_kills:
+            return None
+        now = time.monotonic()
+        kills = self._lock_kills
+        lead_ticks = int(round(self._lock_skip_delay * self.tickrate))
+        cur_tick = int(round(self._exact_tick))
+        ki = self._lock_last_kill_idx
+        ki_active = (
+            ki is not None
+            and 0 <= ki < len(kills)
+            and (
+                (self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until)
+                or (kills[ki] - lead_ticks - 96 <= cur_tick <= kills[ki] + 64)
+            )
+        )
+        if ki_active:
+            target_ki = ki + (1 if delta > 0 else -1)
+            if target_ki < 0 or target_ki >= len(kills):
+                return None
+        elif delta > 0:
+            pos = bisect.bisect_right(kills, cur_tick + 32)
+            if pos >= len(kills):
+                return None
+            target_ki = pos
+        else:
+            pos = bisect.bisect_left(kills, cur_tick - 32) - 1
+            if pos < 0:
+                return None
+            target_ki = pos
+
+        k_tick = kills[target_ki]
+        target_tick = max(1, k_tick - lead_ticks)
+        for ri, r in enumerate(self.rounds):
+            if int(r["start_tick"]) - 320 <= k_tick <= int(r["end_tick"]) + 192:
+                if ri > 0:
+                    target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
+                break
+        self._lock_last_kill_idx = target_ki
+        self._jump_locked_to(target_tick, now)
+        return (target_ki + 1, len(kills))
+
+    def set_player_lock(self, enabled: bool, target_sid: str = "", skip_delay_sec: float = 3.0):
+        was_enabled = self._lock_enabled
+        self._lock_enabled = bool(enabled)
+        self._lock_target_sid = str(target_sid or "")
+        self._lock_skip_delay = max(1.0, min(10.0, float(skip_delay_sec)))
+        self._rebuild_lock_schedule()
+        self._lock_last_enforce_ts = 0.0
+        self._lock_last_mode_ts = 0.0
+        if self._lock_enabled and self._lock_target_idx is not None:
+            self.pov_idx = self._lock_target_idx
+            self._last_frame_floor = -1
+            if self.frames:
+                cur_floor = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+                self._update_last_seen_and_deaths(cur_floor)
+            self._refresh_hud_overlays()
+            self.update()
+            cmds = ["spec_autodirector 0"]
+            if self._lock_target_accid is not None:
+                cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
+            self.netcon.send_cmd("; ".join(cmds))
+        elif was_enabled:
+            self.netcon.send_cmd("spec_lock_to_accountid 0")
+
+    def _build_spec_player_cmd(self, obs_slots: dict[str, int], p_names: dict[str, str], attempt: int) -> str:
+        cname = self._sanitize_spec_name(p_names.get(self._lock_target_sid) or self._lock_target_name)
+        slot = obs_slots.get(self._lock_target_sid)
+        strat = attempt % 3
+        if strat == 0 or slot is None:
+            if cname:
+                return f'spec_player "{cname}"'
+            if slot is not None:
+                return f"spec_player {10 if slot == 0 else slot}"
+            return ""
+        if strat == 1:
+            return f"spec_player {10 if slot == 0 else slot}"
+        return f"spec_player {slot}"
+
+    def _update_player_lock(
+        self,
+        now: float,
+        gsi_ok: bool,
+        activity: str,
+        obs_sid: str,
+        obs_slots: dict[str, int],
+        p_names: dict[str, str],
+    ):
+        if not self._lock_enabled or self._lock_target_idx is None or not gsi_ok or activity == "menu" or not self.frames:
+            return
+        fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+        pst = next((p for p in self.frames[fi][2] if p[0] == self._lock_target_idx), None)
+        target_alive_now = bool(pst and pst[6] == 1)
+
+        if target_alive_now and not self.calib_mode:
+            if obs_sid != self._lock_target_sid:
+                if now - self._lock_last_enforce_ts >= 0.12:
+                    spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, self._lock_spec_attempt)
+                    cmds = ["spec_autodirector 0"]
+                    if self._lock_spec_attempt == 0 and self._lock_target_accid is not None:
+                        cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
+                    if spec_cmd:
+                        cmds.append(spec_cmd)
+                    cmds.append("spec_mode 2")
+                    self.netcon.send_cmd("; ".join(cmds))
+                    self._lock_last_enforce_ts = now
+                    self._lock_last_mode_ts = now
+                    self._lock_spec_attempt += 1
+            else:
+                self._lock_spec_attempt = 0
+                if now - self._lock_last_mode_ts >= 0.25:
+                    self.netcon.send_cmd("spec_mode 2")
+                    self._lock_last_mode_ts = now
+
+        if not self._is_playing or self.calib_mode or not self._lock_rounds:
+            return
+
+        cur_tick = int(round(self._exact_tick))
+        if self._lock_pending_target_tick is not None:
+            if abs(cur_tick - self._lock_pending_target_tick) <= 450:
+                self._lock_pending_target_tick = None
+                self._lock_last_enforce_ts = 0.0
+            elif now < self._lock_jump_cooldown_until + 2.5:
+                return
+            else:
+                self._lock_pending_target_tick = None
+
+        if now < self._lock_jump_cooldown_until:
+            return
+
+        jump_target: int | None = None
+        first_entry = self._round_entry_tick(0)
+        if cur_tick < first_entry - 192:
+            jump_target = first_entry
+        else:
+            ri = 0
+            for idx_r, item in enumerate(self._lock_rounds):
+                if item[0] <= cur_tick:
+                    ri = idx_r
+                else:
+                    break
+            r_start, r_end, death_tick, ever_alive = self._lock_rounds[ri]
+            if ri + 1 < len(self._lock_rounds):
+                next_entry = self._round_entry_tick(ri + 1)
+                delay_ticks = int(round(self._lock_skip_delay * self.tickrate))
+                if not ever_alive and cur_tick >= r_start + 64:
+                    jump_target = next_entry
+                elif death_tick is not None and cur_tick >= death_tick + delay_ticks and (next_entry - cur_tick) > 128:
+                    jump_target = next_entry
+                elif cur_tick >= r_end + 96 and (next_entry - cur_tick) > 256:
+                    jump_target = next_entry
+
+        if jump_target is not None:
+            self._jump_locked_to(jump_target, now, obs_slots, p_names)
+
+    def _init_demo_state(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
+        self.radar_pixmap = radar_pixmap
+        self.lower_pixmap = lower_pixmap
+        self.radar_img = radar_pixmap.toImage()
+        self.lower_img = lower_pixmap.toImage() if lower_pixmap is not None else None
+        self.frames = data["frames"]
+        self.tickrate = float(data.get("tickrate", 64))
+        self.overview = dict(data["overview"])
+        self.players = data["players"]
+        self.sid_to_idx = {str(p["steamid"]): p["idx"] for p in self.players}
+        self.bomb_events = data.get("bomb_events", [])
+        self.rounds = data.get("rounds", [])
+
+        map_meta_path = MAPS_DIR / f"{self.overview.get('map_name', '')}.json"
+        if map_meta_path.exists():
+            try:
+                m_meta = json.loads(map_meta_path.read_text(encoding="utf-8"))
+                for k in ("bombs", "lower_max_z", "lower_image"):
+                    if not self.overview.get(k) and m_meta.get(k) is not None:
+                        self.overview[k] = m_meta[k]
+            except Exception:
+                pass
+
+        self.pov_idx = int(data.get("default_pov_idx", 0))
+        self.keystrokes = data.get("keystrokes") or []
+        self.has_keystrokes = bool(data.get("has_keystrokes", False))
+        self.shots = data.get("shots") or []
+        self._shot_ticks = [[s[0] for s in p_shots] for p_shots in self.shots]
+        self.footsteps = data.get("footsteps") or []
+        self.smokes = data.get("smokes") or []
+        self.fires = data.get("fires") or []
+        self.flashes = data.get("flashes") or []
+        self._flash_ticks = [[fl[0] for fl in p_fl] for p_fl in self.flashes]
+        self.kills = data.get("kills") or []
+        self._noise_circle: tuple[float, float] | None = None
+        self.exact_frame = 0.0
+        self._frame_ticks = [f[0] for f in self.frames]
+        init_tick = float(self.frames[0][0]) if self.frames else 0.0
+        self._exact_tick = init_tick
+        self._anchor_tick = init_tick
+        self._anchor_ts = 0.0
+        self._pos_match_ts = 0.0
+        self._timer_alive_ts = 0.0
+        self._playback_rate = 1.0
+        self._is_playing = False
+        self.last_seen.clear()
+        self.was_spotted_before_death.clear()
+        self.death_ticks.clear()
+        self._last_frame_floor = -1
+        self._last_pos_seq = -1
+        self._last_timer_seq = -1
+        self._render_live_poses.clear()
+        self._live_bomb = None
+        self._live_has_weapons = False
+        self._build_c4_timeline()
+        self._rebuild_lock_schedule()
+        if hasattr(self, "keystroke_overlay"):
+            self._refresh_hud_overlays()
+
+    def _build_c4_timeline(self):
+        self.c4_per_frame: list[tuple[str, float, float, float, int] | None] = [None] * len(self.frames)
+        plant_ticks = {e["tick"]: e["user_sid"] for e in self.bomb_events if e["type"] == "bomb_planted"}
+        last_xyz: tuple[float, float, float] | None = None
+        last_state = "none"
+        last_carrier = -1
+        prev_round_id = -1
+        r_idx = 0
+        n_rounds = len(self.rounds)
+
+        for fi, f in enumerate(self.frames):
+            t, is_planted, p_states = f
+            while r_idx < n_rounds and t > self.rounds[r_idx]["end_tick"]:
+                r_idx += 1
+            rid = self.rounds[r_idx]["id"] if (r_idx < n_rounds and self.rounds[r_idx]["start_tick"] <= t) else -1
+            if rid != prev_round_id and rid != -1:
+                last_xyz = None
+                last_state = "none"
+                last_carrier = -1
+                prev_round_id = rid
+
+            carrier = next((p for p in p_states if p[8] == 1 and p[6] == 1), None)
+            if carrier is not None:
+                last_xyz = (carrier[1], carrier[2], carrier[3])
+                last_state = "carried"
+                last_carrier = carrier[0]
+            elif is_planted:
+                if last_state != "planted":
+                    nearest = min(plant_ticks.keys(), key=lambda pt: abs(pt - t), default=None)
+                    if nearest is not None and abs(nearest - t) <= 128:
+                        p_idx = self.sid_to_idx.get(plant_ticks[nearest], -1)
+                        pl = next((p for p in p_states if p[0] == p_idx), None)
+                        if pl:
+                            last_xyz = (pl[1], pl[2], pl[3])
+                    last_state = "planted"
+                    last_carrier = -1
+            elif last_state == "carried":
+                last_state = "dropped"
+                last_carrier = -1
+
+            if last_xyz is not None and last_state != "none":
+                self.c4_per_frame[fi] = (last_state, last_xyz[0], last_xyz[1], last_xyz[2], last_carrier)
+
+    def _is_point_visible_to_team(self, tx: float, ty: float, tz: float, p_states: list, team: int) -> bool:
+        lower_max_z = self.overview.get("lower_max_z")
+        mx1, my1 = self._world_to_map_px(tx, ty)
+
+        for p in p_states:
+            if p[5] != team or p[6] != 1:
+                continue
+            px, py, pz, pyaw = p[1], p[2], p[3], p[4]
+            if abs(tz - pz) > 180.0:
+                continue
+            dx, dy = tx - px, ty - py
+            dist = math.hypot(dx, dy)
+            if dist <= 160.0:
+                return True
+            if dist > 1350.0:
+                continue
+            aim_to_pt = math.degrees(math.atan2(dy, dx))
+            diff = abs(((aim_to_pt - pyaw + 540.0) % 360.0) - 180.0)
+            if diff > 46.0:
+                continue
+
+            img = self.radar_img
+            if self.lower_img is not None and lower_max_z is not None and pz < float(lower_max_z):
+                img = self.lower_img
+            mx0, my0 = self._world_to_map_px(px, py)
+            blocked = False
+            for step in range(1, 14):
+                u = 0.08 + 0.84 * (step / 14.0)
+                sx = int(round(mx0 + (mx1 - mx0) * u))
+                sy = int(round(my0 + (my1 - my0) * u))
+                if 0 <= sx < img.width() and 0 <= sy < img.height():
+                    if img.pixelColor(sx, sy).alpha() < 28:
+                        blocked = True
+                        break
+            if not blocked:
+                return True
+        return False
+
+    def _register_hotkeys(self):
+        self._unregister_hotkeys()
+        hwnd = int(self.winId())
+        for hk_id, cfg_key, fallback_vk in (
+            (HOTKEY_SETTINGS, "key_settings", VK_F8),
+            (HOTKEY_ENEMIES, "key_enemies", VK_F7),
+        ):
+            parsed = parse_hotkey(str(self.cfg.get(cfg_key, "")))
+            mods, vk = parsed if parsed is not None else (0, fallback_vk)
+            if not user32.RegisterHotKey(hwnd, hk_id, mods | MOD_NOREPEAT, vk):
+                user32.RegisterHotKey(hwnd, hk_id, mods, vk)
+
+    def _unregister_hotkeys(self):
+        hwnd = int(self.winId())
+        for hk_id in (HOTKEY_SETTINGS, HOTKEY_ENEMIES):
+            user32.UnregisterHotKey(hwnd, hk_id)
+
+    def set_hotkey(self, cfg_key: str, new_spec: str):
+        if parse_hotkey(new_spec) is None:
+            return
+        other_key = "key_settings" if cfg_key == "key_enemies" else "key_enemies"
+        old_spec = str(self.cfg.get(cfg_key, "F7" if cfg_key == "key_enemies" else "F8"))
+        if str(self.cfg.get(other_key, "")).lower() == new_spec.lower():
+            self.cfg[other_key] = old_spec
+        self.cfg[cfg_key] = new_spec
+        self._save_cfg()
+        self._register_hotkeys()
+        self.settings_win.refresh_labels()
+
+    def quit_overlay(self):
+        if self._lock_enabled:
+            self.netcon.send_cmd("spec_lock_to_accountid 0")
+        self._save_cfg()
+        self._unregister_hotkeys()
+        self.netcon.stop_flag = True
+        self.settings_win.close()
+        self.keystroke_overlay.close()
+        self.strafe_overlay.close()
+        self.flash_overlay.close()
+        self.close()
+        QApplication.quit()
+
+    def _toggle_calib_mode(self):
+        self.calib_mode = not self.calib_mode
+        self.drag_mode = None
+        self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
+        self.show()
+        self._apply_win32_styles(click_through=not self.calib_mode)
+        self._register_hotkeys()
+        self.keystroke_overlay.sync_calib_mode(self.calib_mode)
+        self.strafe_overlay.sync_calib_mode(self.calib_mode)
+        self.flash_overlay.sync_calib_mode(self.calib_mode)
+        if self.calib_mode:
+            self.settings_win.refresh_labels()
+            if not self.settings_win._positioned_once:
+                self.settings_win.position_center()
+            self.settings_win.show()
+            self.activateWindow()
+        else:
+            self.settings_win.hide()
+            self._save_cfg()
+        self._refresh_hud_overlays()
+        if not self.calib_mode and self.flash_overlay.active_flash is None and self.flash_overlay.isVisible():
+            self.flash_overlay.hide()
+        self.update()
+
+    def nativeEvent(self, eventType, message):
+        if eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_HOTKEY:
+                hk_id = msg.wParam
+                if hk_id == HOTKEY_SETTINGS:
+                    self._toggle_calib_mode()
+                elif hk_id == HOTKEY_ENEMIES:
+                    self.pov_mode = not self.pov_mode
+                    if self.calib_mode:
+                        self.settings_win.refresh_labels()
+                    self.update()
+        return super().nativeEvent(eventType, message)
+
+    def _apply_win32_styles(self, click_through: bool):
+        _apply_win32_overlay_styles(int(self.winId()), click_through)
+
+    def _save_cfg(self):
+        CONFIG_PATH.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+
+    def reload_demo(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
+        self._init_demo_state(data, radar_pixmap, lower_pixmap)
+        self.update()
+
+    def _match_tick_from_gsi(
+        self, gsi_poses: dict[str, tuple[float, float, float, float]]
+    ) -> tuple[float | None, float]:
+        targets_map: dict[int, tuple[float, float, float]] = {}
+        for sid, (gx, gy, _, gyaw) in gsi_poses.items():
+            idx = self.sid_to_idx.get(sid)
+            if idx is not None:
+                targets_map[idx] = (gx, gy, gyaw)
+        if not targets_map:
+            return None, 1e18
+
+        req_match = max(1, min(3, len(targets_map)))
+        cur = int(self.exact_frame)
+        n_frames = len(self.frames)
+
+        def frame_raw_err(fi: int) -> float | None:
+            if fi < 0 or fi >= n_frames:
+                return None
+            err = 0.0
+            matched = 0
+            for p in self.frames[fi][2]:
+                if not p[6]:
+                    continue
+                tgt = targets_map.get(p[0])
+                if tgt is not None:
+                    gx, gy, gyaw = tgt
+                    ang_diff = abs(((p[4] - gyaw + 540.0) % 360.0) - 180.0)
+                    err += abs(p[1] - gx) + abs(p[2] - gy) + ang_diff * 0.25
+                    matched += 1
+            return (err / matched) if matched >= req_match else None
+
+        def best_in_range(start_i: int, end_i: int, step: int = 1, tiebreak: bool = False) -> tuple[int, float]:
+            best_i = start_i
+            best_score = 1e18
+            best_raw_err = 1e18
+            for fi in range(start_i, end_i, step):
+                avg_err = frame_raw_err(fi)
+                if avg_err is not None:
+                    score = avg_err + (abs(fi - cur) * 0.01 if tiebreak else 0.0)
+                    if score < best_score:
+                        best_score = score
+                        best_raw_err = avg_err
+                        best_i = fi
+            return best_i, best_raw_err
+
+        def refine_subframe(best_i: int, best_err: float) -> tuple[float, float]:
+            if n_frames < 2 or best_err >= 250.0:
+                return float(best_i), best_err
+            best_f = float(best_i)
+            best_sub_err = best_err
+            for i0, i1 in ((best_i - 1, best_i), (best_i, best_i + 1)):
+                if i0 < 0 or i1 >= n_frames:
+                    continue
+                p0_map = {p[0]: p for p in self.frames[i0][2] if p[6]}
+                p1_map = {p[0]: p for p in self.frames[i1][2] if p[6]}
+                num = 0.0
+                den = 0.0
+                pairs = []
+                for pid, (gx, gy, gyaw) in targets_map.items():
+                    p0 = p0_map.get(pid)
+                    p1 = p1_map.get(pid)
+                    if p0 is not None and p1 is not None:
+                        vx = p1[1] - p0[1]
+                        vy = p1[2] - p0[2]
+                        dx = gx - p0[1]
+                        dy = gy - p0[2]
+                        num += dx * vx + dy * vy
+                        den += vx * vx + vy * vy
+                        pairs.append((p0, p1, gx, gy, gyaw))
+                if den <= 1e-4 or len(pairs) < req_match:
+                    continue
+                u = max(0.0, min(1.0, num / den))
+                err_u = 0.0
+                for p0, p1, gx, gy, gyaw in pairs:
+                    ix = lerp(p0[1], p1[1], u)
+                    iy = lerp(p0[2], p1[2], u)
+                    iyaw = lerp_angle(p0[4], p1[4], u)
+                    ang_diff = abs(((iyaw - gyaw + 540.0) % 360.0) - 180.0)
+                    err_u += abs(ix - gx) + abs(iy - gy) + ang_diff * 0.25
+                avg_u = err_u / len(pairs)
+                if avg_u < best_sub_err:
+                    best_sub_err = avg_u
+                    best_f = i0 + u
+            return best_f, best_sub_err
+
+        best_i, best_err = best_in_range(max(0, cur - 12), min(n_frames, cur + 24), 1, tiebreak=True)
+        if best_err < 12.0:
+            return refine_subframe(best_i, best_err)
+
+        best_i, best_err = best_in_range(max(0, cur - 160), min(n_frames, cur + 160), 1, tiebreak=True)
+        if best_err > 55.0:
+            c_i, _ = best_in_range(0, n_frames, 4, tiebreak=False)
+            best_i, best_err = best_in_range(max(0, c_i - 8), min(n_frames, c_i + 9), 1, tiebreak=False)
+        if best_err < 250.0:
+            return refine_subframe(best_i, best_err)
+        return None, best_err
+
+    def _frame_to_tick(self, f_idx: float) -> float:
+        if not self.frames:
+            return 0.0
+        n = len(self.frames)
+        clamped = max(0.0, min(float(n - 1), f_idx))
+        i0 = int(clamped)
+        i1 = min(n - 1, i0 + 1)
+        u = clamped - i0
+        return lerp(float(self.frames[i0][0]), float(self.frames[i1][0]), u)
+
+    def _tick_to_frame(self, tick: float) -> float:
+        if not self._frame_ticks:
+            return 0.0
+        n = len(self._frame_ticks)
+        if n == 1 or tick <= self._frame_ticks[0]:
+            return 0.0
+        if tick >= self._frame_ticks[-1]:
+            return float(n - 1)
+        i0 = max(0, min(n - 2, bisect.bisect_right(self._frame_ticks, tick) - 1))
+        t0 = float(self._frame_ticks[i0])
+        t1 = float(self._frame_ticks[i0 + 1])
+        if t1 <= t0:
+            return float(i0)
+        u = max(0.0, min(1.0, (tick - t0) / (t1 - t0)))
+        return i0 + u
+
+    def _get_key_mask_at(self, p_idx: int, tick: int) -> int:
+        if p_idx < 0 or p_idx >= len(self.keystrokes):
+            return 0
+        ticks_list, masks_list = self.keystrokes[p_idx]
+        if not ticks_list:
+            return 0
+        pos = bisect.bisect_right(ticks_list, tick) - 1
+        return masks_list[pos] if pos >= 0 else 0
+
+    def _get_pov_weapon_state(self) -> tuple[float, int, bool]:
+        if not self.frames:
+            return (0.0, 250, False)
+        n = len(self.frames)
+        clamped = max(0.0, min(float(n - 1), self.exact_frame))
+        i0 = int(clamped)
+        i1 = min(n - 1, i0 + 1)
+        u = clamped - i0
+        p0 = next((p for p in self.frames[i0][2] if p[0] == self.pov_idx), None)
+        if p0 is None or p0[6] != 1:
+            return (0.0, 250, False)
+        s0 = float(p0[10]) if len(p0) > 10 else 0.0
+        max_spd = int(p0[11]) if len(p0) > 11 else 250
+        is_air = bool(p0[12]) if len(p0) > 12 else False
+        if i1 == i0:
+            return (s0, max_spd, is_air)
+        p1 = next((p for p in self.frames[i1][2] if p[0] == self.pov_idx), None)
+        if p1 is None or p1[6] != 1:
+            return (s0, max_spd, is_air)
+        s1 = float(p1[10]) if len(p1) > 10 else s0
+        return (lerp(s0, s1, u), max_spd, is_air)
+
+    def _strafe_window_ticks(self) -> int:
+        sec = max(0.5, min(4.0, float(self.cfg.get("strafe_window_sec", 2.0))))
+        return max(16, int(round(sec * self.tickrate)))
+
+    def _get_recent_shots(self, p_idx: int, cur_tick: int) -> list[tuple[float, int, int, int, int]]:
+        if p_idx < 0 or p_idx >= len(self.shots):
+            return []
+        p_shots = self.shots[p_idx]
+        p_ticks = self._shot_ticks[p_idx]
+        if not p_shots:
+            return []
+        win_ticks = self._strafe_window_ticks()
+        tl_start = cur_tick - (win_ticks - 1)
+        lo = bisect.bisect_left(p_ticks, tl_start)
+        hi = bisect.bisect_right(p_ticks, cur_tick)
+        out: list[tuple[float, int, int, int, int]] = []
+        for idx in range(lo, hi):
+            st, s_spd, s_max, s_acc, s_air = p_shots[idx]
+            u = max(0.0, min(1.0, (st - tl_start) / float(win_ticks)))
+            out.append((u, s_spd, s_max, s_acc, s_air))
+        return out
+
+    def _get_strafe_spans(self, p_idx: int, cur_tick: int) -> list[tuple[float, float, int]]:
+        if p_idx < 0 or p_idx >= len(self.keystrokes):
+            return []
+        ticks_list, masks_list = self.keystrokes[p_idx]
+        if not ticks_list:
+            return []
+
+        win_ticks = self._strafe_window_ticks()
+        tl_start = cur_tick - (win_ticks - 1)
+        tl_end = cur_tick + 1
+        idx0 = max(0, bisect.bisect_right(ticks_list, tl_start) - 1)
+        idx1 = bisect.bisect_right(ticks_list, cur_tick) - 1
+        if idx1 < 0:
+            return []
+
+        merged: list[list[int]] = []
+        n_rle = len(ticks_list)
+        for i in range(idx0, idx1 + 1):
+            s = max(tl_start, ticks_list[i])
+            e = min(tl_end, ticks_list[i + 1]) if (i + 1) < n_rle else tl_end
+            if e <= s:
+                continue
+            lat = masks_list[i] & (KEY_A | KEY_D)
+            if merged and merged[-1][2] == lat and merged[-1][1] == s:
+                merged[-1][1] = e
+            else:
+                merged.append([s, e, lat])
+
+        return [
+            (max(0.0, (s - tl_start) / float(win_ticks)), min(1.0, (e - tl_start) / float(win_ticks)), lat)
+            for s, e, lat in merged
+            if e > s
+        ]
+
+    def _get_active_flash(self, p_idx: int, cur_tick: int) -> tuple[int, float, float, float] | None:
+        if p_idx < 0 or p_idx >= len(self.flashes):
+            return None
+        p_fl = self.flashes[p_idx]
+        p_ft = self._flash_ticks[p_idx]
+        if not p_fl:
+            return None
+        pos = bisect.bisect_right(p_ft, cur_tick) - 1
+        if pos < 0:
+            return None
+        fl_tick, count, total_dur = p_fl[pos]
+        age_sec = (cur_tick - fl_tick) / max(1.0, self.tickrate)
+        show_dur = max(1.8, float(total_dur))
+        fade_sec = 0.5
+        if age_sec < 0.0 or age_sec > show_dur + fade_sec:
+            return None
+        rem_sec = max(0.0, float(total_dur) - age_sec)
+        fade_alpha = 1.0 if age_sec <= show_dur else max(0.0, 1.0 - (age_sec - show_dur) / fade_sec)
+        return (int(count), float(total_dur), rem_sec, fade_alpha)
+
+    def _compute_noise_circle(self, display_tick: int) -> tuple[float, float] | None:
+        pov_alive = False
+        if self.frames:
+            fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+            pov_st = next((p for p in self.frames[fi][2] if p[0] == self.pov_idx), None)
+            pov_alive = bool(pov_st and pov_st[6] == 1)
+
+        if not pov_alive or not (0 <= self.pov_idx < len(self.footsteps)):
+            return None
+
+        fs_ticks = self.footsteps[self.pov_idx]
+        if not fs_ticks:
+            return None
+        fpos = bisect.bisect_right(fs_ticks, display_tick) - 1
+        if fpos < 0:
+            return None
+        fs_age = (display_tick - fs_ticks[fpos]) / max(1.0, self.tickrate)
+        if 0.0 <= fs_age <= 0.35:
+            return (1100.0, 1.0)
+        if 0.35 < fs_age <= 0.60:
+            alpha = max(0.0, 1.0 - (fs_age - 0.35) / 0.25)
+            if alpha > 0.02:
+                return (1100.0, alpha)
+        return None
+
+    def _refresh_hud_overlays(self):
+        display_tick = int(round(self._exact_tick))
+        mask = self._get_key_mask_at(self.pov_idx, display_tick)
+        spd, max_spd, is_air = self._get_pov_weapon_state()
+        self._noise_circle = self._compute_noise_circle(display_tick)
+
+        if self.cfg.get("keys_enabled", True):
+            self.keystroke_overlay.display_mask = mask
+            if self.keystroke_overlay.isVisible():
+                self.keystroke_overlay.update()
+        if self.cfg.get("strafe_enabled", True):
+            self.strafe_overlay.display_speed = spd
+            self.strafe_overlay.weapon_max_speed = max_spd
+            self.strafe_overlay.is_airborne = is_air
+            self.strafe_overlay.spans = self._get_strafe_spans(self.pov_idx, display_tick)
+            self.strafe_overlay.recent_shots = self._get_recent_shots(self.pov_idx, display_tick)
+            if self.strafe_overlay.isVisible():
+                self.strafe_overlay.update()
+        if self.cfg.get("flash_enabled", True):
+            self.flash_overlay.active_flash = self._get_active_flash(self.pov_idx, display_tick)
+            if self.flash_overlay.isVisible():
+                self.flash_overlay.update()
+        else:
+            self.flash_overlay.active_flash = None
+
+    def _update_last_seen_and_deaths(self, f_idx: int):
+        cur_tick = self.frames[f_idx][0]
+        max_win = int(Q_DECAY_SEC * self.tickrate)
+        self.last_seen.clear()
+        self.was_spotted_before_death.clear()
+        self.death_ticks.clear()
+
+        start_i = f_idx
+        while start_i > 0 and cur_tick - self.frames[start_i - 1][0] <= max_win:
+            start_i -= 1
+
+        prev_alive: dict[int, int] = {}
+        for i in range(start_i, f_idx + 1):
+            t, _, p_states = self.frames[i]
+            pov_st = next((p for p in p_states if p[0] == self.pov_idx), None)
+            if not pov_st:
+                continue
+            pov_team = pov_st[5]
+            teammates = {p[0] for p in p_states if p[5] == pov_team}
+            for p in p_states:
+                p_id, px, py, _, _, p_team, p_alive, _, _, spot_idxs = p[:10]
+                was_alive = prev_alive.get(p_id, p_alive)
+                if was_alive == 1 and p_alive == 0:
+                    self.death_ticks[p_id] = t
+                    if p_team != pov_team and p_id in self.last_seen:
+                        self.was_spotted_before_death.add(p_id)
+                elif was_alive == 0 and p_alive == 1:
+                    self.death_ticks.pop(p_id, None)
+                    self.was_spotted_before_death.discard(p_id)
+                prev_alive[p_id] = p_alive
+
+                if p_team == pov_team:
+                    continue
+
+                if not p_alive:
+                    self.last_seen.pop(p_id, None)
+                    continue
+
+                spotted = any(s in teammates for s in spot_idxs)
+                if spotted and (cur_tick - t) <= max_win:
+                    self.last_seen[p_id] = {"x": px, "y": py, "tick": t, "active": i == f_idx}
+                    self.was_spotted_before_death.add(p_id)
+                elif p_id in self.last_seen and i == f_idx:
+                    self.last_seen[p_id]["active"] = False
+
+    def _on_tick(self):
+        now = time.monotonic()
+
+        with self.sync_state.lock:
+            gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
+            activity = self.sync_state.activity
+            obs_sid = self.sync_state.observed_steamid
+            gsi_prev = self.sync_state.gsi_prev_poses
+            gsi_live = self.sync_state.gsi_live_poses
+            prev_ts = self.sync_state.gsi_prev_ts
+            curr_ts = self.sync_state.gsi_last_change_ts
+            pos_seq = self.sync_state.gsi_pos_seq
+            timer_seq = self.sync_state.gsi_timer_seq
+            timer_delta_sec = self.sync_state.gsi_timer_delta_sec
+            timer_wall_dt = self.sync_state.gsi_timer_wall_dt
+            self._live_bomb = self.sync_state.gsi_bomb if gsi_ok else None
+            self._live_has_weapons = self.sync_state.gsi_has_weapons if gsi_ok else False
+            obs_slots = dict(self.sync_state.gsi_observer_slots)
+            p_names = dict(self.sync_state.gsi_player_names)
+
+        cs_rect = find_cs2_client_rect()
+
+        if not self.calib_mode:
+            in_menu = gsi_ok and (activity == "menu")
+            if in_menu:
+                self._menu_clear_streak = 0
+            else:
+                self._menu_clear_streak = min(10, self._menu_clear_streak + 1)
+
+            should_show = bool(cs_rect and cs_rect[4] and not in_menu and self._menu_clear_streak >= 2)
+            if not should_show:
+                if self.isVisible():
+                    self.hide()
+                if self.keystroke_overlay.isVisible():
+                    self.keystroke_overlay.hide()
+                if self.strafe_overlay.isVisible():
+                    self.strafe_overlay.hide()
+                if self.flash_overlay.isVisible():
+                    self.flash_overlay.hide()
+                return
+
+            cx, cy, cw, ch, _ = cs_rect
+            px = int(cx + cw * self.cfg["rel_x"])
+            py = int(cy + ch * self.cfg["rel_y"])
+            psize = max(160, int(round(ch * self.cfg["rel_size"])))
+            pw = int(round(psize * self._x_stretch()))
+            if self.x() != px or self.y() != py or self.width() != pw or self.height() != psize:
+                self.setGeometry(px, py, pw, psize)
+            if not self.isVisible():
+                self.show()
+                self._apply_win32_styles(click_through=True)
+
+            if self.cfg.get("keys_enabled", True) and self.has_keystrokes:
+                self.keystroke_overlay.update_placement(cs_rect)
+                if not self.keystroke_overlay.isVisible():
+                    self.keystroke_overlay.show()
+                    _apply_win32_overlay_styles(int(self.keystroke_overlay.winId()), click_through=True)
+            elif self.keystroke_overlay.isVisible():
+                self.keystroke_overlay.hide()
+
+            if self.cfg.get("strafe_enabled", True):
+                self.strafe_overlay.update_placement(cs_rect)
+                if not self.strafe_overlay.isVisible():
+                    self.strafe_overlay.show()
+                    _apply_win32_overlay_styles(int(self.strafe_overlay.winId()), click_through=True)
+            elif self.strafe_overlay.isVisible():
+                self.strafe_overlay.hide()
+        else:
+            for child in (self.keystroke_overlay, self.strafe_overlay, self.flash_overlay):
+                if child.is_enabled() and not child.isVisible():
+                    child.sync_calib_mode(True)
+                elif not child.is_enabled() and child.isVisible():
+                    child.hide()
+
+        if self._lock_enabled and self._lock_target_idx is not None:
+            if self.pov_idx != self._lock_target_idx:
+                self.pov_idx = self._lock_target_idx
+                self._last_frame_floor = -1
+        elif obs_sid and obs_sid in self.sid_to_idx:
+            new_pov = self.sid_to_idx[obs_sid]
+            if new_pov != self.pov_idx:
+                self.pov_idx = new_pov
+                self._last_frame_floor = -1
+
+        if gsi_ok and gsi_live:
+            pos_updated = False
+            if pos_seq != self._last_pos_seq:
+                self._last_pos_seq = pos_seq
+                matched, _ = self._match_tick_from_gsi(gsi_live)
+                if matched is not None:
+                    new_tick = self._frame_to_tick(matched)
+                    dt_wall = (now - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
+                    tick_diff = new_tick - self._anchor_tick
+                    if 0.0 < tick_diff <= 32.0:
+                        self._is_playing = True
+                        if 0.02 <= dt_wall <= 0.5:
+                            est_rate = max(0.15, min(4.0, tick_diff / (self.tickrate * dt_wall)))
+                            self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
+                    elif tick_diff < -16.0 or tick_diff > 64.0:
+                        self._is_playing = False
+                    if abs(tick_diff) > 32.0:
+                        self._last_run_noise_tick = -10**9
+                    self.exact_frame = matched
+                    self._anchor_tick = new_tick
+                    self._anchor_ts = now
+                    self._pos_match_ts = now
+                    pos_updated = True
+
+            if timer_seq != self._last_timer_seq:
+                self._last_timer_seq = timer_seq
+                self._timer_alive_ts = now
+                if 0.03 <= timer_wall_dt <= 1.0 and timer_delta_sec > 0.0:
+                    est_rate = max(0.15, min(4.0, timer_delta_sec / timer_wall_dt))
+                    self._playback_rate = 0.75 * self._playback_rate + 0.25 * est_rate
+                if not pos_updated and (now - self._pos_match_ts) >= 0.08:
+                    max_tick = float(self._frame_ticks[-1]) if self._frame_ticks else self._anchor_tick
+                    self._anchor_tick = min(max_tick, self._anchor_tick + min(32.0, timer_delta_sec * self.tickrate))
+                    self._anchor_ts = now
+                    self._is_playing = True
+                    self.exact_frame = self._tick_to_frame(self._anchor_tick)
+
+            pause_timeout = max(0.32, 0.22 / max(0.25, self._playback_rate))
+            pos_active = (now - self._pos_match_ts) < 0.20
+            timer_active = (now - self._timer_alive_ts) < pause_timeout
+            if self._is_playing and (pos_active or timer_active):
+                max_extrap = 2.5 if pos_active else max(10.0, 0.18 * self.tickrate * self._playback_rate)
+                self._exact_tick = self._anchor_tick + min(
+                    max_extrap, (now - self._anchor_ts) * self.tickrate * self._playback_rate
+                )
+                if self._frame_ticks:
+                    self._exact_tick = min(float(self._frame_ticks[-1]), self._exact_tick)
+                if not pos_active:
+                    self.exact_frame = self._tick_to_frame(self._exact_tick)
+            elif pos_updated:
+                self._exact_tick = self._anchor_tick
+            elif self._is_playing:
+                self._anchor_tick = self._exact_tick
+                self._is_playing = False
+
+            interval = max(0.005, min(0.10, curr_ts - prev_ts)) if prev_ts > 0.0 else 0.01
+            t = max(0.0, min(1.0, (now - curr_ts) / interval))
+            render_poses: dict[int, tuple[float, float, float, float]] = {}
+            for sid, curr in gsi_live.items():
+                idx = self.sid_to_idx.get(sid)
+                if idx is None:
+                    continue
+                prev = gsi_prev.get(sid)
+                if prev is None or (curr[0] - prev[0]) ** 2 + (curr[1] - prev[1]) ** 2 > 250 * 250:
+                    render_poses[idx] = curr
+                else:
+                    render_poses[idx] = (
+                        lerp(prev[0], curr[0], t),
+                        lerp(prev[1], curr[1], t),
+                        lerp(prev[2], curr[2], t),
+                        lerp_angle(prev[3], curr[3], t),
+                    )
+            self._render_live_poses = render_poses
+        else:
+            self._render_live_poses.clear()
+
+        cur_floor = int(self.exact_frame)
+        if cur_floor != self._last_frame_floor:
+            self._last_frame_floor = cur_floor
+            self._update_last_seen_and_deaths(cur_floor)
+
+        self._refresh_hud_overlays()
+        self._update_player_lock(now, gsi_ok, activity, obs_sid, obs_slots, p_names)
+        if not self.calib_mode and cs_rect:
+            if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_flash is not None:
+                self.flash_overlay.update_placement(cs_rect)
+                if not self.flash_overlay.isVisible():
+                    self.flash_overlay.show()
+                    _apply_win32_overlay_styles(int(self.flash_overlay.winId()), click_through=True)
+            elif self.flash_overlay.isVisible():
+                self.flash_overlay.hide()
+        self.update()
+
+    def _is_in_resize_zone(self, pos: QPointF) -> bool:
+        w, h = float(self.width()), float(self.height())
+        in_corner = pos.x() >= w - 34 and pos.y() >= h - 34
+        dx = (pos.x() - w / 2.0) / self._x_stretch()
+        dy = pos.y() - h / 2.0
+        dist_center = math.hypot(dx, dy)
+        near_rim = abs(dist_center - h * 0.44) <= 14
+        return in_corner or near_rim
+
+    def mousePressEvent(self, event):
+        if self.calib_mode and event.button() == Qt.LeftButton:
+            pos = event.position()
+            if self._is_in_resize_zone(pos):
+                self.drag_mode = "resize"
+                self.resize_start_pos = event.globalPosition().toPoint()
+                self.resize_start_size = self.height()
+            else:
+                self.drag_mode = "move"
+                self.drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if not self.calib_mode:
+            return
+        if self.drag_mode == "move" and self.drag_origin is not None:
+            new_pos = event.globalPosition().toPoint() - self.drag_origin
+            self.move(new_pos)
+            cs_rect = find_cs2_client_rect()
+            if cs_rect:
+                cx, cy, cw, ch, _ = cs_rect
+                self.cfg["rel_x"] = (new_pos.x() - cx) / max(1, cw)
+                self.cfg["rel_y"] = (new_pos.y() - cy) / max(1, ch)
+        elif self.drag_mode == "resize" and self.resize_start_pos is not None:
+            gp = event.globalPosition().toPoint()
+            delta = max(gp.x() - self.resize_start_pos.x(), gp.y() - self.resize_start_pos.y())
+            new_h = max(160, min(720, self.resize_start_size + delta))
+            self._resize_by_height(new_h)
+            self.settings_win.refresh_labels()
+            cs_rect = find_cs2_client_rect()
+            if cs_rect:
+                _, _, _, ch, _ = cs_rect
+                self.cfg["rel_size"] = new_h / max(1, ch)
+        else:
+            self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(event.position()) else Qt.SizeAllCursor)
+
+    def mouseReleaseEvent(self, event):
+        self.drag_mode = None
+        self.drag_origin = None
+        self.resize_start_pos = None
+
+    def wheelEvent(self, event):
+        if not self.calib_mode:
+            return
+        delta = 16 if event.angleDelta().y() > 0 else -16
+        new_h = max(160, min(720, self.height() + delta))
+        self._resize_by_height(new_h)
+        self.settings_win.refresh_labels()
+        cs_rect = find_cs2_client_rect()
+        if cs_rect:
+            _, _, _, ch, _ = cs_rect
+            self.cfg["rel_size"] = new_h / max(1, ch)
+        self.update()
+
+    def _get_interp_frame(self):
+        i0 = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+        f0 = self.frames[i0]
+        if not self._render_live_poses:
+            return float(f0[0]), f0[2]
+        out = []
+        for p in f0[2]:
+            if p[6] == 1 and p[0] in self._render_live_poses:
+                gx, gy, gz, gyaw = self._render_live_poses[p[0]]
+                row = list(p)
+                row[1], row[2], row[3], row[4] = gx, gy, gz, gyaw
+                out.append(row)
+            else:
+                out.append(p)
+        return float(f0[0]), out
+
+    def _world_to_map_px(self, x: float, y: float) -> tuple[float, float]:
+        pos_x = self.overview["pos_x"]
+        pos_y = self.overview["pos_y"]
+        scale = self.overview["scale"]
+        return (x - pos_x) / scale, (pos_y - y) / scale
+
+    def _draw_chevron(self, painter: QPainter, x: float, y: float, yaw: float, dist: float, size: float, color: QColor):
+        painter.save()
+        painter.translate(x, y)
+        painter.rotate(-yaw)
+        poly = QPolygonF(
+            [
+                QPointF(dist + size * 1.18, 0.0),
+                QPointF(dist - size * 0.25, -size * 0.68),
+                QPointF(dist - size * 0.25, size * 0.68),
+            ]
+        )
+        painter.setBrush(color)
+        painter.setPen(QPen(QColor(15, 18, 22, 130), size * 0.12))
+        painter.drawPolygon(poly)
+        painter.restore()
+
+    def _draw_c4_pack(
+        self,
+        painter: QPainter,
+        x: float,
+        y: float,
+        size: float,
+        style: str,
+        tick: float,
+        carrier_color: QColor | None = None,
+    ):
+        painter.save()
+        painter.translate(x, y)
+
+        period = max(1.0, 0.75 * self.tickrate)
+        phase = (tick % period) / period
+        if style == "planted":
+            pulse_r = size * (0.9 + phase * 1.9)
+            pulse_a = int(210 * (1.0 - phase))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(245, 65, 55, pulse_a), size * 0.15))
+            painter.drawEllipse(QPointF(0, 0), pulse_r, pulse_r)
+        elif style in ("dropped_t", "dropped_ct"):
+            pulse_r = size * (0.85 + phase * 1.60)
+            pulse_a = int(155 * (1.0 - phase))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(235, 95, 85, pulse_a), size * 0.11))
+            painter.drawEllipse(QPointF(0, 0), pulse_r, pulse_r)
+
+        if style == "dropped_t":
+            fill = QColor(248, 248, 248)
+            detail = QColor(120, 124, 130)
+        elif style == "carried_t":
+            fill = carrier_color if carrier_color is not None else QColor(236, 134, 38)
+            detail = QColor(28, 28, 32, 200)
+        elif style == "planted":
+            blink = int(tick / 16) % 2 == 0
+            fill = QColor(242, 52, 42) if blink else QColor(175, 32, 26)
+            detail = QColor(255, 225, 130) if blink else QColor(80, 16, 14)
+        else:
+            fill = QColor(232, 52, 42)
+            detail = QColor(78, 16, 14)
+
+        w, h = size * 1.68, size * 1.12
+        painter.setBrush(fill)
+        painter.setPen(QPen(QColor(18, 20, 22, 210), size * 0.10))
+        painter.drawRoundedRect(QRectF(-w / 2, -h / 2, w, h), size * 0.14, size * 0.14)
+
+        painter.save()
+        painter.scale(h / 24.0, h / 24.0)
+        wn = w * (24.0 / h)
+        f = QFont("Segoe UI", 10, QFont.Bold)
+        f.setPixelSize(11)
+        painter.setFont(f)
+        painter.setPen(detail)
+        painter.drawText(QRectF(-wn * 0.48, -11.0, wn * 0.50, 22.0), Qt.AlignCenter, "C4")
+        painter.restore()
+
+        painter.setBrush(detail)
+        painter.setPen(Qt.NoPen)
+        painter.drawRect(QRectF(w * 0.05, -h * 0.34, w * 0.34, h * 0.34))
+        dot_s = w * 0.08
+        for dx in (w * 0.07, w * 0.18, w * 0.29):
+            painter.drawRect(QRectF(dx, h * 0.14, dot_s, dot_s))
+        painter.restore()
+
+    def _draw_elev_arrow(self, painter: QPainter, mx: float, my: float, pz: float, pov_z: float, dot_r: float, rot_deg: float, ref_zoom: float):
+        dz = pz - pov_z
+        if abs(dz) <= ELEV_ARROW_THRESHOLD:
+            return
+        painter.save()
+        painter.translate(mx, my)
+        painter.rotate(-rot_deg)
+        off_y = -dot_r * 1.38 if dz > 0 else dot_r * 1.38
+        tw = dot_r * 0.48
+        th = dot_r * 0.42
+        if dz > 0:
+            tri = QPolygonF([QPointF(0.0, off_y - th), QPointF(tw, off_y + th * 0.6), QPointF(-tw, off_y + th * 0.6)])
+        else:
+            tri = QPolygonF([QPointF(0.0, off_y + th), QPointF(tw, off_y - th * 0.6), QPointF(-tw, off_y - th * 0.6)])
+        painter.setBrush(QColor(255, 255, 255, 210))
+        painter.setPen(QPen(QColor(15, 18, 22, 190), 0.9 / ref_zoom))
+        painter.drawPolygon(tri)
+        painter.restore()
+
+    def _draw_site_label(self, painter: QPainter, x: float, y: float, label: str, pt_size: int, clamped: bool):
+        painter.save()
+        painter.translate(x, y)
+        painter.setFont(QFont("Segoe UI", pt_size, QFont.Bold))
+        box = QRectF(-24, -24, 48, 48) if clamped else QRectF(-18, -18, 36, 36)
+        painter.setPen(QColor(0, 0, 0, 185))
+        painter.drawText(box.translated(1.2, 1.2), Qt.AlignCenter, label)
+        painter.setPen(QColor(204, 166, 98, 225))
+        painter.drawText(box, Qt.AlignCenter, label)
+        painter.restore()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.calib_mode:
+            return
+
+        sx = self._x_stretch()
+        H = float(self.height())
+        W = H
+        radius = H * 0.44
+
+        painter.save()
+        if sx != 1.0:
+            painter.scale(sx, 1.0)
+
+        clip = QPainterPath()
+        if self.cfg["square"]:
+            clip.addRoundedRect(QRectF(W * 0.06, H * 0.06, W * 0.88, H * 0.88), 8, 8)
+        else:
+            clip.addEllipse(QPointF(W / 2, H / 2), radius, radius)
+        painter.setClipPath(clip)
+
+        alpha_val = int(255 * self.cfg["bg_alpha"])
+        bg_grad = QRadialGradient(W / 2, H / 2, radius * 1.05)
+        bg_grad.setColorAt(0.0, QColor(16, 19, 23, alpha_val))
+        bg_grad.setColorAt(0.70, QColor(11, 14, 18, alpha_val))
+        bg_grad.setColorAt(1.0, QColor(6, 8, 11, min(255, alpha_val + 25)))
+        painter.fillRect(QRectF(0, 0, W, H), bg_grad)
+
+        tick, p_states = self._get_interp_frame()
+        if not p_states:
+            painter.restore()
+            return
+        pov_st = next((p for p in p_states if p[0] == self.pov_idx), p_states[0])
+        pov_id, pov_x, pov_y, pov_z, pov_yaw, pov_team = pov_st[:6]
+
+        pov_mx, pov_my = self._world_to_map_px(pov_x, pov_y)
+        if self.cfg["square"]:
+            zoom = (min(W, H) * 0.88) / 1024.0
+            rot_deg = 0.0
+            cam_mx, cam_my = 512.0, 512.0
+        else:
+            zoom = self.cfg["radar_scale"] * ((radius * 2.0) / 1024.0) * 2.15
+            rot_deg = (pov_yaw - 90.0) if self.cfg["rotate"] else 0.0
+            cam_mx, cam_my = pov_mx, pov_my
+            if not self.cfg["always_centered"]:
+                half_view = radius / max(0.01, zoom)
+                if half_view >= 460:
+                    cam_mx, cam_my = 512.0, 512.0
+                else:
+                    cam_mx = max(half_view, min(1024.0 - half_view, pov_mx))
+                    cam_my = max(half_view, min(1024.0 - half_view, pov_my))
+
+        active_pixmap = self.radar_pixmap
+        lower_max_z = self.overview.get("lower_max_z")
+        if self.lower_pixmap is not None and lower_max_z is not None and pov_z < float(lower_max_z):
+            active_pixmap = self.lower_pixmap
+
+        painter.save()
+        painter.translate(W / 2, H / 2)
+        painter.rotate(rot_deg)
+        painter.scale(zoom, zoom)
+        painter.translate(-cam_mx, -cam_my)
+        painter.drawPixmap(0, 0, 1024, 1024, active_pixmap)
+        painter.restore()
+
+        rot_rad = math.radians(rot_deg)
+        cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
+
+        clamped_sites: list[tuple[str, float, float]] = []
+        bombs = self.overview.get("bombs") or {}
+        base_pt = max(9, int(round(16 * (H / 368.0))))
+        out_pt = max(11, int(round(base_pt * 1.20)))
+        if bombs:
+            for site_label, norm_xy in bombs.items():
+                bx, by = norm_xy[0] * 1024.0, norm_xy[1] * 1024.0
+                dx_m = (bx - cam_mx) * zoom
+                dy_m = (by - cam_my) * zoom
+                sx_b = dx_m * cos_r - dy_m * sin_r
+                sy_b = dx_m * sin_r + dy_m * cos_r
+                clamped = False
+                if not self.cfg["square"]:
+                    dist_b = math.hypot(sx_b, sy_b)
+                    max_r = radius * 0.96
+                    if dist_b > max_r:
+                        sx_b *= max_r / dist_b
+                        sy_b *= max_r / dist_b
+                        clamped = True
+                else:
+                    sx_b = max(-W * 0.42, min(W * 0.42, sx_b))
+                    sy_b = max(-H * 0.42, min(H * 0.42, sy_b))
+                if clamped:
+                    clamped_sites.append((site_label, W / 2 + sx_b, H / 2 + sy_b))
+                else:
+                    self._draw_site_label(painter, W / 2 + sx_b, H / 2 + sy_b, site_label, base_pt, False)
+
+        painter.save()
+        painter.translate(W / 2, H / 2)
+        painter.rotate(rot_deg)
+        painter.scale(zoom, zoom)
+        painter.translate(-cam_mx, -cam_my)
+
+        ref_zoom = 0.5 * ((372.0 * 0.44 * 2.0) / 1024.0) * 2.15
+        icon_mul = self.cfg["icon_scale"]
+        dot_r = (7.2 * icon_mul) / ref_zoom
+
+        teammates = {p[0] for p in p_states if p[5] == pov_team}
+        player_clamps: list[tuple[float, float, QColor]] = []
+        c4_clamps: list[tuple[float, float, QColor]] = []
+
+        def is_outside_circle(mx_v: float, my_v: float) -> tuple[bool, float, float]:
+            if self.cfg["square"]:
+                return False, 0.0, 0.0
+            dx_m = (mx_v - cam_mx) * zoom
+            dy_m = (my_v - cam_my) * zoom
+            sx_c = dx_m * cos_r - dy_m * sin_r
+            sy_c = dx_m * sin_r + dy_m * cos_r
+            return math.hypot(sx_c, sy_c) > radius, sx_c, sy_c
+
+        if self._live_bomb is not None:
+            b_state, b_x, b_y, b_z, b_sid = self._live_bomb
+            c4_state = b_state
+            c4_carrier_id = self.sid_to_idx.get(b_sid, -1) if b_state == "carried" else -1
+            if (c4_state == "dropped" and not self._live_has_weapons) or (c4_state == "carried" and c4_carrier_id == -1):
+                demo_carrier = next(
+                    (
+                        p
+                        for p in p_states
+                        if p[8] == 1
+                        and p[6] == 1
+                        and (p[1] - b_x) ** 2 + (p[2] - b_y) ** 2 <= 48.0 * 48.0
+                        and abs(p[3] - b_z) <= 80.0
+                    ),
+                    None,
+                )
+                if demo_carrier is not None:
+                    c4_state = "carried"
+                    c4_carrier_id = demo_carrier[0]
+            c4_info = (c4_state, b_x, b_y, b_z, c4_carrier_id)
+        else:
+            cur_fi = max(0, min(len(self.c4_per_frame) - 1, int(self.exact_frame)))
+            c4_info = self.c4_per_frame[cur_fi]
+            c4_state = c4_info[0] if c4_info is not None else "none"
+            c4_carrier_id = c4_info[4] if c4_info is not None else -1
+
+        dead_list: list[tuple[float, float, QColor, int]] = []
+        unspotted_q_list: list[tuple[float, float, int]] = []
+        teammate_list: list[tuple[int, float, float, float, float, QColor]] = []
+        pov_draw: tuple[int, float, float, float, float, QColor] | None = None
+        enemy_list: list[tuple[int, float, float, float, QColor]] = []
+        carried_c4_player: tuple[bool, int, float, float, float, float, QColor] | None = None
+
+        for p in p_states:
+            p_id, px, py, pz, pyaw, p_team, p_alive, p_color, has_c4, spot_idxs = p[:10]
+            is_teammate = p_team == pov_team
+            is_spotted = any(s in teammates for s in spot_idxs)
+            mx, my = self._world_to_map_px(px, py)
+            color = CS_COLORS.get(p_color, CS_COLORS["gray"]) if is_teammate else QColor(242, 48, 48)
+
+            if not p_alive:
+                dtick = self.death_ticks.get(p_id)
+                if dtick is None or (tick - dtick) > 2.2 * self.tickrate:
+                    continue
+                if not is_teammate and self.pov_mode and not is_spotted and p_id not in self.was_spotted_before_death:
+                    continue
+                outside, _, _ = is_outside_circle(mx, my)
+                if not outside:
+                    dead_list.append((mx, my, color, dtick))
+                continue
+
+            if not is_teammate and self.pov_mode and not is_spotted:
+                info = self.last_seen.get(p_id)
+                if info is not None and not info["active"]:
+                    age = (tick - info["tick"]) / self.tickrate
+                    if 0 <= age <= Q_DECAY_SEC:
+                        ex, ey = self._world_to_map_px(info["x"], info["y"])
+                        alpha = int(255 * max(0.18, 1.0 - age / Q_DECAY_SEC))
+                        unspotted_q_list.append((ex, ey, alpha))
+                continue
+
+            is_carrier = c4_state == "carried" and p_id == c4_carrier_id
+            outside, sx_c, sy_c = is_outside_circle(mx, my)
+            if outside:
+                if is_carrier:
+                    c4_clamps.append((sx_c, sy_c, color))
+                else:
+                    player_clamps.append((sx_c, sy_c, color))
+                continue
+
+            if is_carrier:
+                carried_c4_player = (is_teammate, p_id, mx, my, pyaw, pz, color)
+            elif is_teammate:
+                if p_id == pov_id:
+                    pov_draw = (p_id, mx, my, pyaw, pz, color)
+                else:
+                    teammate_list.append((p_id, mx, my, pyaw, pz, color))
+            else:
+                enemy_list.append((p_id, mx, my, pz, color))
+
+        if self.cfg.get("radar_utility", False):
+            cur_tick = int(round(self._exact_tick))
+            map_scale = max(0.1, float(self.overview.get("scale", 5.5)))
+            for st_f, et_f, fx, fy, fz in self.fires:
+                if st_f <= cur_tick <= et_f:
+                    rem = et_f - cur_tick
+                    a = min(1.0, rem / 50.0) if rem < 50 else 1.0
+                    if abs(fz - pov_z) > ELEV_ARROW_THRESHOLD:
+                        a *= 0.35
+                    ux, uy = self._world_to_map_px(fx, fy)
+                    r_u = 135.0 / map_scale
+                    painter.setBrush(QColor(232, 118, 46, int(115 * a)))
+                    painter.setPen(QPen(QColor(246, 152, 68, int(185 * a)), 1.2 / ref_zoom))
+                    painter.drawEllipse(QPointF(ux, uy), r_u, r_u)
+            for st_s, et_s, sx_w, sy_w, sz_w in self.smokes:
+                if st_s <= cur_tick <= et_s:
+                    rem = et_s - cur_tick
+                    a = min(1.0, rem / 96.0) if rem < 96 else 1.0
+                    if abs(sz_w - pov_z) > ELEV_ARROW_THRESHOLD:
+                        a *= 0.35
+                    ux, uy = self._world_to_map_px(sx_w, sy_w)
+                    r_u = 144.0 / map_scale
+                    painter.setBrush(QColor(214, 222, 232, int(125 * a)))
+                    painter.setPen(QPen(QColor(238, 242, 248, int(185 * a)), 1.2 / ref_zoom))
+                    painter.drawEllipse(QPointF(ux, uy), r_u, r_u)
+
+        hud_col, is_white_hud = self._resolve_hud_color(pov_team, pov_st[7])
+
+        if pov_st[6] == 1 and self._noise_circle is not None:
+            world_r, n_alpha = self._noise_circle
+            r_map = world_r / max(0.1, float(self.overview.get("scale", 5.5)))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), int(105 * n_alpha)), 1.2 / ref_zoom))
+            painter.drawEllipse(QPointF(pov_mx, pov_my), r_map, r_map)
+
+        if pov_st[6] == 1 and not is_outside_circle(pov_mx, pov_my)[0]:
+            painter.save()
+            painter.translate(pov_mx, pov_my)
+            painter.rotate(-pov_yaw)
+            cone_r = 56.0 / ref_zoom
+            grad = QRadialGradient(0, 0, cone_r)
+            grad.setColorAt(0.0, QColor(255, 255, 255, 42))
+            grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(grad)
+            painter.setPen(Qt.NoPen)
+            cone = QPainterPath()
+            cone.moveTo(0, 0)
+            cone.arcTo(-cone_r, -cone_r, cone_r * 2, cone_r * 2, -26, 52)
+            cone.closeSubpath()
+            painter.drawPath(cone)
+            painter.restore()
+
+        for mx, my, color, dtick in dead_list:
+            x_alpha = 240
+            age_s = (tick - dtick) / self.tickrate
+            if age_s > 1.4:
+                x_alpha = max(40, int(240 * (1.0 - (age_s - 1.4) / 0.8)))
+            x_color = QColor(color.red(), color.green(), color.blue(), x_alpha)
+            painter.setPen(QPen(x_color, 3.2 / ref_zoom, Qt.SolidLine, Qt.FlatCap))
+            s = dot_r * 0.88
+            painter.drawLine(QPointF(mx - s, my - s), QPointF(mx + s, my + s))
+            painter.drawLine(QPointF(mx + s, my - s), QPointF(mx - s, my + s))
+
+        for ex, ey, alpha in unspotted_q_list:
+            painter.save()
+            painter.translate(ex, ey)
+            painter.rotate(-rot_deg)
+            painter.setPen(QColor(255, 70, 70, alpha))
+            painter.setFont(QFont("Segoe UI", max(8, int(round(16 * icon_mul / ref_zoom))), QFont.Bold))
+            painter.drawText(
+                QRectF(-12 / ref_zoom, -12 / ref_zoom, 24 / ref_zoom, 24 / ref_zoom),
+                Qt.AlignCenter,
+                "?",
+            )
+            painter.restore()
+
+        for p_id, mx, my, pyaw, pz, color in teammate_list:
+            self._draw_chevron(painter, mx, my, pyaw, dot_r * 0.92, dot_r * 0.82, QColor(255, 255, 255, 220))
+            painter.setBrush(color)
+            painter.setPen(Qt.NoPen)
+            painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
+            self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, ref_zoom)
+
+        if pov_draw is not None:
+            _, mx, my, pyaw, _, color = pov_draw
+            self._draw_chevron(painter, mx, my, pyaw, dot_r * 0.92, dot_r * 0.82, QColor(255, 255, 255, 240))
+            painter.setBrush(color)
+            painter.setPen(QPen(QColor(255, 255, 255, 200), 1.3 / ref_zoom))
+            painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
+
+        for p_id, mx, my, pz, color in enemy_list:
+            painter.save()
+            painter.translate(mx, my)
+            painter.rotate(-rot_deg)
+            dr = dot_r * 1.18
+            diamond = QPolygonF([QPointF(0, -dr), QPointF(dr, 0), QPointF(0, dr), QPointF(-dr, 0)])
+            painter.setBrush(color)
+            painter.setPen(QPen(QColor(15, 18, 22, 160), 1.1 / ref_zoom))
+            painter.drawPolygon(diamond)
+            painter.restore()
+            self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, ref_zoom)
+
+        if carried_c4_player is not None:
+            is_teammate, p_id, mx, my, pyaw, pz, color = carried_c4_player
+            if is_teammate:
+                self._draw_chevron(
+                    painter, mx, my, pyaw, dot_r * 0.92, dot_r * 0.82, QColor(255, 255, 255, 240 if p_id == pov_id else 220)
+                )
+                painter.save()
+                painter.translate(mx, my)
+                painter.rotate(-rot_deg)
+                self._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_t", tick, carrier_color=color)
+                painter.restore()
+            else:
+                painter.save()
+                painter.translate(mx, my)
+                painter.rotate(-rot_deg)
+                self._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_enemy", tick)
+                painter.restore()
+            if p_id != pov_id:
+                self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, ref_zoom)
+
+        if c4_info is not None and c4_state in ("dropped", "planted"):
+            _, c4_x, c4_y, c4_z, _ = c4_info
+            c4_visible = True
+            if self.pov_mode and pov_team == 3 and c4_state == "dropped":
+                c4_visible = self._is_point_visible_to_team(c4_x, c4_y, c4_z, p_states, pov_team)
+            if c4_visible:
+                bx, by = self._world_to_map_px(c4_x, c4_y)
+                outside, sx_c, sy_c = is_outside_circle(bx, by)
+                if outside:
+                    c4_rim_col = QColor(245, 52, 42) if (c4_state == "planted" or pov_team == 3) else QColor(248, 248, 248)
+                    c4_clamps.append((sx_c, sy_c, c4_rim_col))
+                else:
+                    painter.save()
+                    painter.translate(bx, by)
+                    painter.rotate(-rot_deg)
+                    c4_style = "planted" if c4_state == "planted" else ("dropped_ct" if pov_team == 3 else "dropped_t")
+                    self._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, c4_style, tick)
+                    painter.restore()
+
+        painter.restore()
+        painter.setClipping(False)
+
+        border_alpha = 95 if is_white_hud else 185
+        painter.setPen(QPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), border_alpha), 1.5))
+        painter.setBrush(Qt.NoBrush)
+        if self.cfg["square"]:
+            painter.drawRoundedRect(QRectF(W * 0.06, H * 0.06, W * 0.88, H * 0.88), 8, 8)
+        else:
+            painter.drawEllipse(QPointF(W / 2, H / 2), radius, radius)
+
+        for site_label, sx_pos, sy_pos in clamped_sites:
+            self._draw_site_label(painter, sx_pos, sy_pos, site_label, out_pt, True)
+
+        for sx_c, sy_c, c_color in player_clamps + c4_clamps:
+            ang = math.atan2(sy_c, sx_c)
+            ex = W / 2 + math.cos(ang) * (radius * 0.98)
+            ey = H / 2 + math.sin(ang) * (radius * 0.98)
+            painter.save()
+            painter.translate(ex, ey)
+            painter.rotate(math.degrees(ang))
+            tri = QPolygonF([QPointF(7.0, 0), QPointF(-5.0, -5.0), QPointF(-5.0, 5.0)])
+            painter.setBrush(c_color)
+            painter.setPen(QPen(QColor(15, 18, 22, 220), 1.1))
+            painter.drawPolygon(tri)
+            painter.restore()
+
+        if not self.cfg["square"]:
+            north_rad = math.radians(rot_deg - 90.0)
+            nx = W / 2 + math.cos(north_rad) * (radius + 10.5)
+            ny = H / 2 + math.sin(north_rad) * (radius + 10.5)
+            painter.save()
+            painter.translate(nx, ny)
+            painter.rotate(rot_deg - 90.0)
+            n_tri = QPolygonF([QPointF(8.0, 0.0), QPointF(-5.5, -5.0), QPointF(-5.5, 5.0)])
+            painter.setBrush(QColor(255, 255, 255, 240))
+            painter.setPen(QPen(QColor(15, 18, 22, 220), 1.1))
+            painter.drawPolygon(n_tri)
+            painter.restore()
+
+        painter.restore()
+
+        if self.calib_mode:
+            grip = QRectF(float(self.width()) - 26, float(self.height()) - 26, 22, 22)
+            painter.setBrush(QColor(30, 34, 40, 220))
+            painter.setPen(QPen(QColor(220, 226, 234, 210), 1.2))
+            painter.drawRoundedRect(grip, 4, 4)
+            painter.setFont(QFont("Segoe UI", 10, QFont.Bold))
+            painter.drawText(grip, Qt.AlignCenter, "↘")
+
+
+def load_overlay_assets(source: Path | dict):
+    data = source if isinstance(source, dict) else json.loads(source.read_text(encoding="utf-8"))
+    ov = data["overview"]
+    map_name = ov.get("map_name", "de_cache")
+
+    img_rel = ov.get("image", f"maps/{map_name}_radar.png")
+    img_path = BASE_DIR / img_rel
+    if not img_path.exists():
+        img_path = MAPS_DIR / f"{map_name}_radar.png"
+    pixmap = QPixmap(str(img_path))
+    if pixmap.isNull():
+        raise RuntimeError(f"Failed to load radar image: {img_path}")
+
+    lower_pixmap = None
+    lower_rel = ov.get("lower_image") or f"maps/{map_name}_lower_radar.png"
+    lower_path = BASE_DIR / lower_rel
+    if lower_path.exists():
+        lp = QPixmap(str(lower_path))
+        if not lp.isNull():
+            lower_pixmap = lp
+    return data, pixmap, lower_pixmap
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: python truepov_overlay.py <demo.dem|cached.json>")
+        sys.exit(1)
+    arg = Path(sys.argv[1])
+    app = QApplication(sys.argv)
+    if arg.suffix.lower() in (".dem", ".zst", ".zip"):
+        from tools.extract_poc_data import parse_demo
+
+        print(f"Parsing demo: {arg} ...")
+        source, _ = parse_demo(arg, async_cache=True)
+    else:
+        source = arg
+
+    data, pixmap, lower_pixmap = load_overlay_assets(source)
+
+    sync_state = SyncState()
+    start_gsi_server(sync_state)
+    netcon = NetconWorker(sync_state, auto_cvars=True)
+    netcon.start()
+
+    overlay = TruePovOverlay(data, pixmap, lower_pixmap, sync_state, netcon)
+
+    def _log_status():
+        with sync_state.lock:
+            gsi = sync_state.gsi_connected
+            nc = sync_state.netcon_connected
+            obs = sync_state.observed_steamid
+            rd = sync_state.round_num
+        f_cur = int(overlay.exact_frame)
+        t_cur = overlay.frames[f_cur][0] if overlay.frames else 0
+        state_tup = (gsi, nc, obs, rd)
+        if getattr(_log_status, "prev", None) != state_tup:
+            _log_status.prev = state_tup
+            print(f"[Sync] GSI={gsi} | Netcon={nc} | Round={rd} | Tick={t_cur} | POV={obs or '-'}")
+
+    status_timer = QTimer()
+    status_timer.timeout.connect(_log_status)
+    status_timer.start(500)
+
+    print(
+        f"Overlay ready ({data['overview'].get('map_name')}) | "
+        f"{overlay.cfg['key_enemies']}: enemies, {overlay.cfg['key_settings']}: settings"
+    )
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

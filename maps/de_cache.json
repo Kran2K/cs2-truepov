@@ -1,0 +1,19 @@
+{
+  "map_name": "de_cache",
+  "pos_x": -2000.0,
+  "pos_y": 3250.0,
+  "scale": 5.5,
+  "image": "maps/de_cache_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {
+    "A": [
+      0.325,
+      0.26
+    ],
+    "B": [
+      0.345,
+      0.79
+    ]
+  }
+}

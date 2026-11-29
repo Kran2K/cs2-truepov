@@ -1,0 +1,19 @@
+{
+  "map_name": "de_overpass",
+  "pos_x": -4831.0,
+  "pos_y": 1781.0,
+  "scale": 5.2,
+  "image": "maps/de_overpass_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {
+    "A": [
+      0.55,
+      0.23
+    ],
+    "B": [
+      0.7,
+      0.31
+    ]
+  }
+}

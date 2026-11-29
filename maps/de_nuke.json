@@ -1,0 +1,19 @@
+{
+  "map_name": "de_nuke",
+  "pos_x": -3453.0,
+  "pos_y": 2887.0,
+  "scale": 7.0,
+  "image": "maps/de_nuke_radar.png",
+  "lower_image": "maps/de_nuke_lower_radar.png",
+  "lower_max_z": -495.0,
+  "bombs": {
+    "A": [
+      0.58,
+      0.48
+    ],
+    "B": [
+      0.58,
+      0.58
+    ]
+  }
+}

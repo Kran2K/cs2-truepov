@@ -1,0 +1,10 @@
+{
+  "map_name": "cs_office",
+  "pos_x": -1838.0,
+  "pos_y": 1858.0,
+  "scale": 4.1,
+  "image": "maps/cs_office_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {}
+}

@@ -1,0 +1,19 @@
+{
+  "map_name": "de_vertigo",
+  "pos_x": -3168.0,
+  "pos_y": 1762.0,
+  "scale": 4.0,
+  "image": "maps/de_vertigo_radar.png",
+  "lower_image": "maps/de_vertigo_lower_radar.png",
+  "lower_max_z": 11700.0,
+  "bombs": {
+    "A": [
+      0.705,
+      0.585
+    ],
+    "B": [
+      0.222,
+      0.223
+    ]
+  }
+}

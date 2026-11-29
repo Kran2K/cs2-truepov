@@ -1,0 +1,10 @@
+{
+  "map_name": "cs_italy",
+  "pos_x": -2647.0,
+  "pos_y": 2592.0,
+  "scale": 4.6,
+  "image": "maps/cs_italy_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {}
+}

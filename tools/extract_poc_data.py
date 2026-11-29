@@ -1,0 +1,1222 @@
+from __future__ import annotations
+
+import bisect
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import struct
+import sys
+import threading
+import types
+import winreg
+import zipfile
+from pathlib import Path
+from typing import Callable
+
+import lz4.block
+import pyarrow as pa
+import vpk
+from PySide6.QtGui import QImage
+
+KEY_W = 1 << 0
+KEY_A = 1 << 1
+KEY_S = 1 << 2
+KEY_D = 1 << 3
+KEY_SHIFT = 1 << 4
+KEY_CTRL = 1 << 5
+KEY_SPACE = 1 << 6
+KEY_LMB = 1 << 7
+KEY_RMB = 1 << 8
+ACCURATE_SPEED_RATIO = 0.34
+
+_FIREARM_SPEEDS: dict[str, tuple[int, int]] = {
+    "deagle": (230, 230),
+    "desert eagle": (230, 230),
+    "revolver": (220, 220),
+    "r8 revolver": (220, 220),
+    "elite": (240, 240),
+    "dual berettas": (240, 240),
+    "fiveseven": (240, 240),
+    "five-seven": (240, 240),
+    "glock": (240, 240),
+    "glock-18": (240, 240),
+    "hkp2000": (240, 240),
+    "p2000": (240, 240),
+    "usp_silencer": (240, 240),
+    "usp-s": (240, 240),
+    "p250": (240, 240),
+    "cz75a": (240, 240),
+    "cz75-auto": (240, 240),
+    "tec9": (240, 240),
+    "tec-9": (240, 240),
+    "mag7": (225, 225),
+    "mag-7": (225, 225),
+    "nova": (220, 220),
+    "sawedoff": (210, 210),
+    "sawed-off": (210, 210),
+    "xm1014": (215, 215),
+    "bizon": (240, 240),
+    "pp-bizon": (240, 240),
+    "mac10": (240, 240),
+    "mac-10": (240, 240),
+    "mp7": (220, 220),
+    "mp5sd": (235, 235),
+    "mp5-sd": (235, 235),
+    "mp9": (240, 240),
+    "p90": (230, 230),
+    "ump45": (230, 230),
+    "ump-45": (230, 230),
+    "ak47": (215, 215),
+    "ak-47": (215, 215),
+    "aug": (220, 150),
+    "famas": (220, 220),
+    "galilar": (215, 215),
+    "galil ar": (215, 215),
+    "m4a1": (225, 225),
+    "m4a4": (225, 225),
+    "m4a1_silencer": (225, 225),
+    "m4a1-s": (225, 225),
+    "sg556": (210, 150),
+    "sg 553": (210, 150),
+    "m249": (195, 195),
+    "negev": (150, 150),
+    "awp": (200, 100),
+    "g3sg1": (215, 120),
+    "scar20": (215, 120),
+    "scar-20": (215, 120),
+    "ssg08": (230, 230),
+    "ssg 08": (230, 230),
+}
+
+
+def get_weapon_max_speed(weapon_name: str | None, is_scoped: bool = False) -> tuple[int, bool]:
+    w = str(weapon_name or "").strip().lower()
+    if w.startswith("weapon_"):
+        w = w[7:]
+    pair = _FIREARM_SPEEDS.get(w)
+    if pair is not None:
+        return (pair[1] if is_scoped else pair[0], True)
+    if any(g in w for g in ("grenade", "flashbang", "molotov", "smoke", "decoy", "incendiary")):
+        return (245, False)
+    return (250, False)
+
+
+class _LiteTable(dict):
+    def reindex(self, columns=None, axis=None, *args, **kwargs):
+        if columns is None and args:
+            columns = args[0]
+        if columns is None:
+            return self
+        return _LiteTable({c: self[c] for c in columns if c in self})
+
+    def insert(self, loc, column, value, allow_duplicates=False):
+        self[column] = value
+
+
+class _LiteDataFrame:
+    def __init__(self, cols):
+        self.cols = cols
+        self.columns = []
+
+    def to_pandas(self, *args, **kwargs):
+        return _LiteTable(zip(self.columns, self.cols))
+
+
+class _LitePolars(types.ModuleType):
+    def from_arrow(self, arr):
+        return arr
+
+    def DataFrame(self, cols=None, *args, **kwargs):
+        return _LiteDataFrame(cols or [])
+
+
+if not isinstance(sys.modules.get("polars"), _LitePolars):
+    sys.modules["polars"] = _LitePolars("polars")
+
+from demoparser2 import DemoParser
+
+
+def get_app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def find_steam_dir() -> Path | None:
+    for hive, subkey, val_name in (
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+    ):
+        try:
+            with winreg.OpenKey(hive, subkey) as k:
+                val, _ = winreg.QueryValueEx(k, val_name)
+                if val:
+                    p = Path(str(val))
+                    if p.exists():
+                        return p
+        except OSError:
+            continue
+    fallback = Path(r"C:\Program Files (x86)\Steam")
+    return fallback if fallback.exists() else None
+
+
+def find_steam_exe() -> Path | None:
+    steam_dir = find_steam_dir()
+    if steam_dir is not None:
+        exe = steam_dir / "steam.exe"
+        if exe.exists():
+            return exe
+    fallback = Path(r"C:\Program Files (x86)\Steam\steam.exe")
+    return fallback if fallback.exists() else None
+
+
+def find_cs2_dir() -> Path | None:
+    candidates: list[Path] = []
+    steam_dir = find_steam_dir()
+    if steam_dir is not None:
+        vdf = steam_dir / "steamapps" / "libraryfolders.vdf"
+        if vdf.exists():
+            txt = vdf.read_text(encoding="utf-8", errors="ignore")
+            blocks = re.split(r'\n\t"\d+"\s*\n', txt)
+            prioritized: list[Path] = []
+            others: list[Path] = []
+            for blk in blocks:
+                m = re.search(r'"path"\s+"([^"]+)"', blk)
+                if not m:
+                    continue
+                lib = Path(m.group(1).replace("\\\\", "\\"))
+                if '"730"' in blk:
+                    prioritized.append(lib)
+                else:
+                    others.append(lib)
+            for lib in prioritized + others:
+                candidates.append(lib / "steamapps" / "common" / "Counter-Strike Global Offensive")
+        candidates.append(steam_dir / "steamapps" / "common" / "Counter-Strike Global Offensive")
+    candidates.append(Path(r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"))
+
+    seen: set[Path] = set()
+    for c in candidates:
+        if c in seen:
+            continue
+        seen.add(c)
+        if (c / "game" / "bin" / "win64" / "cs2.exe").exists() or (c / "game" / "csgo").exists():
+            return c
+    return None
+
+
+def get_cs2_pak01() -> Path | None:
+    cs2 = find_cs2_dir()
+    if cs2 is None:
+        return None
+    pak = cs2 / "game" / "csgo" / "pak01_dir.vpk"
+    return pak if pak.exists() else None
+
+
+APP_DIR = get_app_dir()
+MAPS_DIR = APP_DIR / "maps"
+CACHE_DIR = APP_DIR / "cache"
+
+SUPPORTED_MAPS = [
+    "de_ancient",
+    "de_anubis",
+    "de_cache",
+    "de_cbble",
+    "de_dust2",
+    "de_inferno",
+    "de_mirage",
+    "de_nuke",
+    "de_overpass",
+    "de_train",
+    "de_vertigo",
+    "cs_italy",
+    "cs_office",
+]
+
+
+def _is_na(v) -> bool:
+    if v is None:
+        return True
+    if hasattr(v, "__iter__") and not isinstance(v, (str, bytes)):
+        return False
+    try:
+        return math.isnan(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _decode_vtex_to_png(data: bytes, png_out: Path) -> bool:
+    num_blocks = struct.unpack_from("<I", data, 12)[0]
+    data_end = 0
+    w = h = 1024
+    for i in range(num_blocks):
+        base = 16 + i * 12
+        tag = data[base : base + 4]
+        rel_off, sz = struct.unpack_from("<II", data, base + 4)
+        abs_off = base + 4 + rel_off
+        if tag == b"DATA":
+            data_end = abs_off + sz
+            w, h = struct.unpack_from("<HH", data, abs_off + 20)
+            break
+    if not data_end:
+        return False
+    raw = data[data_end:]
+    try:
+        dec = lz4.block.decompress(raw, uncompressed_size=w * h * 4)
+    except Exception:
+        return False
+    if len(dec) != w * h * 4:
+        return False
+    img = QImage(dec, w, h, w * 4, QImage.Format_RGBA8888)
+    return img.save(str(png_out), "PNG")
+
+
+def _extract_vtex_embedded_jpg(data: bytes, jpg_out: Path) -> bool:
+    idx = data.find(b"\x89PNG\r\n\x1a\n")
+    if idx < 0:
+        return False
+    img = QImage.fromData(data[idx:])
+    if img.isNull():
+        return False
+    return img.save(str(jpg_out), "JPG", 82)
+
+
+def _parse_overview_txt(txt: str, map_name: str) -> dict:
+    clean_txt = re.sub(r"//[^\r\n]*", "", txt)
+    meta: dict = {
+        "map_name": map_name,
+        "pos_x": -2000.0,
+        "pos_y": 3250.0,
+        "scale": 5.5,
+        "image": f"maps/{map_name}_radar.png",
+        "lower_image": None,
+        "lower_max_z": None,
+        "bombs": {},
+    }
+    for key in ("pos_x", "pos_y", "scale"):
+        m = re.search(rf'"{key}"\s+"([^"]+)"', clean_txt)
+        if m:
+            meta[key] = float(m.group(1))
+
+    for site, kx, ky in (("A", "bombA_x", "bombA_y"), ("B", "bombB_x", "bombB_y")):
+        mx = re.search(rf'"{kx}"\s+"([^"]+)"', clean_txt)
+        my = re.search(rf'"{ky}"\s+"([^"]+)"', clean_txt)
+        if mx and my:
+            meta["bombs"][site] = [float(mx.group(1)), float(my.group(1))]
+
+    m_lower = re.search(r'"lower"\s*\{([^}]*)\}', clean_txt, re.IGNORECASE | re.DOTALL)
+    if m_lower:
+        m_max = re.search(r'"AltitudeMax"\s+"([^"]+)"', m_lower.group(1), re.IGNORECASE)
+        if m_max:
+            meta["lower_max_z"] = float(m_max.group(1))
+    return meta
+
+
+def extract_map_overview(map_name: str, pak=None) -> dict:
+    MAPS_DIR.mkdir(parents=True, exist_ok=True)
+    meta_file = MAPS_DIR / f"{map_name}.json"
+    png_out = MAPS_DIR / f"{map_name}_radar.png"
+    lower_png_out = MAPS_DIR / f"{map_name}_lower_radar.png"
+    bg_jpg_out = MAPS_DIR / f"{map_name}_bg.jpg"
+
+    def _open_pak_if_needed():
+        nonlocal pak
+        if pak is None:
+            pak_path = get_cs2_pak01()
+            if pak_path is not None:
+                pak = vpk.open(str(pak_path))
+        return pak
+
+    def _ensure_bg():
+        if bg_jpg_out.exists():
+            return
+        p = _open_pak_if_needed()
+        if p is None:
+            return
+        for res in ("360p", "720p"):
+            shot_path = f"panorama/images/map_icons/screenshots/{res}/{map_name}_png.vtex_c"
+            if shot_path in p:
+                if _extract_vtex_embedded_jpg(p.get_file(shot_path).read(), bg_jpg_out):
+                    return
+
+    if meta_file.exists() and png_out.exists():
+        _ensure_bg()
+        return json.loads(meta_file.read_text(encoding="utf-8"))
+
+    pak = _open_pak_if_needed()
+
+    meta: dict = {
+        "map_name": map_name,
+        "pos_x": -2000.0,
+        "pos_y": 3250.0,
+        "scale": 5.5,
+        "image": f"maps/{map_name}_radar.png",
+        "lower_image": None,
+        "lower_max_z": None,
+        "bombs": {},
+    }
+
+    if pak is not None:
+        txt_path = f"resource/overviews/{map_name}.txt"
+        if txt_path in pak:
+            txt = pak.get_file(txt_path).read().decode("utf-8", errors="replace")
+            meta = _parse_overview_txt(txt, map_name)
+
+        vtex_path = f"panorama/images/overheadmaps/{map_name}_radar_psd.vtex_c"
+        if vtex_path in pak and not png_out.exists():
+            _decode_vtex_to_png(pak.get_file(vtex_path).read(), png_out)
+
+        lower_vtex_path = f"panorama/images/overheadmaps/{map_name}_lower_radar_psd.vtex_c"
+        if lower_vtex_path in pak:
+            if not lower_png_out.exists():
+                _decode_vtex_to_png(pak.get_file(lower_vtex_path).read(), lower_png_out)
+            if lower_png_out.exists():
+                meta["lower_image"] = f"maps/{map_name}_lower_radar.png"
+
+        _ensure_bg()
+
+    meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return meta
+
+
+def extract_all_active_maps() -> list[str]:
+    pak_path = get_cs2_pak01()
+    if pak_path is None:
+        return []
+    pak = vpk.open(str(pak_path))
+    extracted = []
+    for m in SUPPORTED_MAPS:
+        if f"panorama/images/overheadmaps/{m}_radar_psd.vtex_c" in pak:
+            extract_map_overview(m, pak=pak)
+            extracted.append(m)
+    return extracted
+
+
+def _report_progress(progress_cb: Callable[[int], None] | None, pct: int, last: list[int]):
+    if progress_cb is None:
+        return
+    clamped = max(0, min(100, int(pct)))
+    if clamped != last[0]:
+        last[0] = clamped
+        progress_cb(clamped)
+
+
+def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | None = None) -> Path:
+    last = [-1]
+    lower = input_path.name.lower()
+    if lower.endswith(".dem"):
+        _report_progress(progress_cb, 12, last)
+        return input_path
+
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    if lower.endswith(".zst"):
+        import zstandard as zstd
+
+        out_dem = CACHE_DIR / input_path.name[:-4]
+        if not out_dem.exists() or out_dem.stat().st_mtime < input_path.stat().st_mtime:
+            _report_progress(progress_cb, 2, last)
+            total_sz = max(1, input_path.stat().st_size)
+            dctx = zstd.ZstdDecompressor()
+            with input_path.open("rb") as fin, out_dem.open("wb") as fout:
+                with dctx.stream_reader(fin) as reader:
+                    while True:
+                        chunk = reader.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        fout.write(chunk)
+                        _report_progress(progress_cb, 2 + int(10 * min(1.0, fin.tell() / total_sz)), last)
+        _report_progress(progress_cb, 12, last)
+        return out_dem
+
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(input_path, "r") as zf:
+            dem_members = [n for n in zf.namelist() if n.lower().endswith(".dem")]
+            if not dem_members:
+                raise ValueError(f"No .dem found inside zip: {input_path}")
+            target_name = dem_members[0]
+            out_dem = CACHE_DIR / Path(target_name).name
+            if not out_dem.exists():
+                _report_progress(progress_cb, 2, last)
+                total_sz = max(1, zf.getinfo(target_name).file_size)
+                done = 0
+                with zf.open(target_name) as src, out_dem.open("wb") as dst:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                        done += len(chunk)
+                        _report_progress(progress_cb, 2 + int(10 * min(1.0, done / total_sz)), last)
+            _report_progress(progress_cb, 12, last)
+            return out_dem
+
+    raise ValueError(f"Unsupported demo file extension: {input_path.name}")
+
+
+def get_cache_path(dem_path: Path) -> Path:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    st = dem_path.stat()
+    key = hashlib.md5(f"v9:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    return CACHE_DIR / f"{dem_path.stem}_{key}.json"
+
+
+def _to_list(col) -> list:
+    if col is None:
+        return []
+    if hasattr(col, "to_pylist"):
+        return col.to_pylist()
+    return list(col)
+
+
+def _take_list(col, indices: list[int], pa_indices: pa.Array | None = None) -> list:
+    if col is None:
+        return [None] * len(indices)
+    if hasattr(col, "take"):
+        idx_arr = pa_indices if pa_indices is not None else pa.array(indices, type=pa.int32())
+        return col.take(idx_arr).to_pylist()
+    return [col[i] for i in indices]
+
+
+def _col(tbl: dict, key: str, n: int, default=None):
+    raw = tbl.get(key)
+    return _to_list(raw) if raw is not None else [default] * n
+
+
+def _extract_match_info_from_rows(
+    ticks: list,
+    team_nums: list,
+    clan_names: list,
+    rounds_total: list,
+) -> dict:
+    teams: dict[int, tuple[str, int]] = {}
+    rows = sorted(zip(ticks, team_nums, clan_names, rounds_total), key=lambda x: int(x[0]))
+    for _, team_num, clan, score in rows:
+        if team_num is None or team_num != team_num:
+            continue
+        t_num = int(team_num)
+        if t_num not in (2, 3):
+            continue
+        c_name = "" if (clan is None or clan != clan) else str(clan).strip()
+        if not c_name:
+            c_name = "CT" if t_num == 3 else "T"
+        t_score = int(score) if (score is not None and score == score) else 0
+        teams[t_num] = (c_name, t_score)
+
+    t3 = teams.get(3, ("CT", 0))
+    t2 = teams.get(2, ("T", 0))
+    ordered = sorted([(3, t3[0], t3[1]), (2, t2[0], t2[1])], key=lambda x: (x[2], 1 if x[0] == 3 else 0), reverse=True)
+    return {
+        "team1": ordered[0][1],
+        "score1": ordered[0][2],
+        "team2": ordered[1][1],
+        "score2": ordered[1][2],
+    }
+
+
+def _write_cache_atomic(out_json: Path, payload: dict):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_json.with_name(f".{out_json.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        os.replace(tmp_path, out_json)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+
+
+def parse_demo(
+    dem_input: Path,
+    out_json: Path | None = None,
+    tick_step: int = 2,
+    progress_cb: Callable[[int], None] | None = None,
+    async_cache: bool = True,
+) -> tuple[dict, Path]:
+    last_pct = [-1]
+    _report_progress(progress_cb, 1, last_pct)
+    dem_path = dem_input if dem_input.name.lower().endswith(".dem") else resolve_demo_file(dem_input, progress_cb=progress_cb)
+    if out_json is None:
+        out_json = get_cache_path(dem_path)
+        if out_json.exists():
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            _report_progress(progress_cb, 100, last_pct)
+            return payload, out_json
+
+    parser = DemoParser(str(dem_path))
+    header = parser.parse_header()
+    map_name = header.get("map_name", "de_cache")
+    overview = extract_map_overview(map_name)
+    _report_progress(progress_cb, 16, last_pct)
+
+    ev_map = dict(
+        parser.parse_events(
+            [
+                "round_start",
+                "round_freeze_end",
+                "round_end",
+                "bomb_planted",
+                "weapon_fire",
+                "player_death",
+                "player_footstep",
+                "smokegrenade_detonate",
+                "smokegrenade_expired",
+                "inferno_startburn",
+                "inferno_expire",
+                "player_blind",
+            ]
+        )
+    )
+    _report_progress(progress_cb, 25, last_pct)
+
+    round_start_exclude: set[int] = set()
+    if "round_start" in ev_map:
+        for rt in _to_list(ev_map["round_start"].get("tick")):
+            if not _is_na(rt):
+                ri = int(rt)
+                round_start_exclude.update((ri, ri + 1, ri + 2))
+
+    freeze_ticks = (
+        sorted(int(t) for t in _to_list(ev_map["round_freeze_end"].get("tick")))
+        if "round_freeze_end" in ev_map
+        else []
+    )
+    re_tbl = ev_map.get("round_end", {})
+    re_ticks = _to_list(re_tbl.get("tick"))
+    valid_ends = sorted(int(t) for t in re_ticks if not _is_na(t) and int(t) > 10)
+    max_end_tick = valid_ends[-1] if valid_ends else 0
+    rounds = []
+    for r_i, end_tick in enumerate(valid_ends):
+        prev_freezes = [ft for ft in freeze_ticks if ft < end_tick]
+        start_tick = prev_freezes[-1] if prev_freezes else max(1, end_tick - 4000)
+        rounds.append(
+            {
+                "id": r_i,
+                "start_tick": max(1, start_tick - 192),
+                "freeze_end_tick": start_tick,
+                "end_tick": min(end_tick + 128, max_end_tick + 128),
+            }
+        )
+
+    bomb_events = []
+    if "bomb_planted" in ev_map:
+        b_tbl = ev_map["bomb_planted"]
+        b_ticks = _to_list(b_tbl.get("tick"))
+        for t, usid in zip(b_ticks, _col(b_tbl, "user_steamid", len(b_ticks), "")):
+            bomb_events.append(
+                {"type": "bomb_planted", "tick": int(t), "user_sid": "" if _is_na(usid) else str(usid)}
+            )
+    bomb_events.sort(key=lambda e: e["tick"])
+    _report_progress(progress_cb, 30, last_pct)
+
+    wanted_ticks_tbl = parser.parse_ticks(
+        [
+            "X",
+            "Y",
+            "Z",
+            "yaw",
+            "team_num",
+            "is_alive",
+            "player_color",
+            "approximate_spotted_by",
+            "inventory",
+            "is_bomb_planted",
+            "team_clan_name",
+            "team_rounds_total",
+            "FORWARD",
+            "BACK",
+            "LEFT",
+            "RIGHT",
+            "is_walking",
+            "DUCK",
+            "JUMP",
+            "FIRE",
+            "RIGHTCLICK",
+            "velocity_X",
+            "velocity_Y",
+            "active_weapon_name",
+            "is_scoped",
+            "is_airborne",
+            "CCSPlayerPawn.m_flEmitSoundTime",
+        ]
+    )
+    _report_progress(progress_cb, 45, last_pct)
+
+    ticks_col = _to_list(wanted_ticks_tbl.get("tick"))
+    n_rows = len(ticks_col)
+    score_tick_lo = max_end_tick if max_end_tick > 0 else -1
+    score_tick_hi = max_end_tick + 64 if max_end_tick > 0 else -1
+    score_row_idxs: list[int] = []
+
+    monotonic = True
+    tick_spans: list[tuple[int, int, int]] = []
+    prev_t = -10**9
+    span_start = 0
+    for row_i, t_raw in enumerate(ticks_col):
+        ti = int(t_raw)
+        if score_tick_lo <= ti <= score_tick_hi:
+            score_row_idxs.append(row_i)
+        if ti < prev_t:
+            monotonic = False
+            break
+        if ti != prev_t:
+            if prev_t != -10**9:
+                tick_spans.append((prev_t, span_start, row_i))
+            prev_t = ti
+            span_start = row_i
+
+    sampled_indices: list[int] = []
+    tick_slices: list[tuple[int, int, int]] = []
+    if monotonic:
+        if n_rows > 0:
+            tick_spans.append((prev_t, span_start, n_rows))
+        for cur_tick, s_row, e_row in tick_spans[::tick_step]:
+            s_pos = len(sampled_indices)
+            sampled_indices.extend(range(s_row, e_row))
+            tick_slices.append((cur_tick, s_pos, len(sampled_indices)))
+    else:
+        all_ticks = sorted(set(int(t) for t in ticks_col))
+        sampled_order = all_ticks[::tick_step]
+        by_tick: dict[int, list[int]] = {t: [] for t in sampled_order}
+        score_row_idxs.clear()
+        for row_i, t_raw in enumerate(ticks_col):
+            ti = int(t_raw)
+            bucket = by_tick.get(ti)
+            if bucket is not None:
+                bucket.append(row_i)
+            if score_tick_lo <= ti <= score_tick_hi:
+                score_row_idxs.append(row_i)
+        for cur_tick in sampled_order:
+            idxs = by_tick[cur_tick]
+            s_pos = len(sampled_indices)
+            sampled_indices.extend(idxs)
+            tick_slices.append((cur_tick, s_pos, len(sampled_indices)))
+
+    if not score_row_idxs and n_rows > 0:
+        score_row_idxs = list(range(max(0, n_rows - 40), n_rows))
+
+    pa_score_idx = pa.array(score_row_idxs, type=pa.int32()) if score_row_idxs else None
+    match_info = _extract_match_info_from_rows(
+        [ticks_col[i] for i in score_row_idxs],
+        _take_list(wanted_ticks_tbl.get("team_num"), score_row_idxs, pa_score_idx),
+        _take_list(wanted_ticks_tbl.get("team_clan_name"), score_row_idxs, pa_score_idx),
+        _take_list(wanted_ticks_tbl.get("team_rounds_total"), score_row_idxs, pa_score_idx),
+    )
+
+    pa_idx = pa.array(sampled_indices, type=pa.int32()) if sampled_indices else None
+    sids_col = _take_list(wanted_ticks_tbl.get("steamid"), sampled_indices, pa_idx)
+    names_col = _take_list(wanted_ticks_tbl.get("name"), sampled_indices, pa_idx)
+    xs_col = _take_list(wanted_ticks_tbl.get("X"), sampled_indices, pa_idx)
+    ys_col = _take_list(wanted_ticks_tbl.get("Y"), sampled_indices, pa_idx)
+    zs_col = _take_list(wanted_ticks_tbl.get("Z"), sampled_indices, pa_idx)
+    yaws_col = _take_list(wanted_ticks_tbl.get("yaw"), sampled_indices, pa_idx)
+    teams_col = _take_list(wanted_ticks_tbl.get("team_num"), sampled_indices, pa_idx)
+    alives_col = _take_list(wanted_ticks_tbl.get("is_alive"), sampled_indices, pa_idx)
+    colors_col = _take_list(wanted_ticks_tbl.get("player_color"), sampled_indices, pa_idx)
+    spots_col = _take_list(wanted_ticks_tbl.get("approximate_spotted_by"), sampled_indices, pa_idx)
+    invs_col = _take_list(wanted_ticks_tbl.get("inventory"), sampled_indices, pa_idx)
+    planted_col = _take_list(wanted_ticks_tbl.get("is_bomb_planted"), sampled_indices, pa_idx)
+    vxs_col = _take_list(wanted_ticks_tbl.get("velocity_X"), sampled_indices, pa_idx)
+    vys_col = _take_list(wanted_ticks_tbl.get("velocity_Y"), sampled_indices, pa_idx)
+    weapons_col = _take_list(wanted_ticks_tbl.get("active_weapon_name"), sampled_indices, pa_idx)
+    scoped_col = _take_list(wanted_ticks_tbl.get("is_scoped"), sampled_indices, pa_idx)
+    air_col = _take_list(wanted_ticks_tbl.get("is_airborne"), sampled_indices, pa_idx)
+    _report_progress(progress_cb, 60, last_pct)
+
+    players = []
+    sid_to_idx: dict = {}
+    for sid_raw, name_raw, team_raw in zip(sids_col, names_col, teams_col):
+        if sid_raw is None:
+            continue
+        p_idx = sid_to_idx.get(sid_raw)
+        if p_idx is None:
+            p_idx = len(players)
+            sid_to_idx[sid_raw] = p_idx
+            sid_to_idx[str(sid_raw)] = p_idx
+            t_num = int(team_raw) if (team_raw is not None and team_raw == team_raw) else 0
+            players.append(
+                {
+                    "idx": p_idx,
+                    "steamid": str(sid_raw),
+                    "name": "Player" if (name_raw is None or name_raw != name_raw) else str(name_raw),
+                    "init_team": t_num,
+                }
+            )
+        elif players[p_idx]["init_team"] not in (2, 3) and team_raw in (2, 3):
+            players[p_idx]["init_team"] = int(team_raw)
+
+    init_teams = [pl["init_team"] for pl in players]
+    frames = []
+    total_ticks = len(tick_slices)
+    report_step = max(1, total_ticks // 25)
+    sid_get = sid_to_idx.get
+
+    for tick_i, (cur_tick, s_pos, e_pos) in enumerate(tick_slices):
+        cur_planted = False
+        p_states = []
+        for idx in range(s_pos, e_pos):
+            if planted_col[idx]:
+                cur_planted = True
+            p_idx = sid_get(sids_col[idx])
+            x_raw = xs_col[idx]
+            y_raw = ys_col[idx]
+            if p_idx is None or x_raw is None or y_raw is None or x_raw != x_raw or y_raw != y_raw:
+                continue
+
+            inv_raw = invs_col[idx]
+            has_c4 = 1 if (isinstance(inv_raw, list) and any("C4" in item for item in inv_raw)) else 0
+
+            spot_raw = spots_col[idx]
+            if isinstance(spot_raw, list) and spot_raw:
+                spot_idxs = [si for s in spot_raw if (si := sid_get(s)) is not None]
+            else:
+                spot_idxs = []
+
+            z_raw = zs_col[idx]
+            yaw_raw = yaws_col[idx]
+            team_raw = teams_col[idx]
+            alive_raw = alives_col[idx]
+            col_raw = colors_col[idx]
+            vx_raw = vxs_col[idx]
+            vy_raw = vys_col[idx]
+            if alive_raw and vx_raw is not None and vy_raw is not None and vx_raw == vx_raw and vy_raw == vy_raw:
+                raw_spd = math.hypot(float(vx_raw), float(vy_raw))
+                spd = 0 if raw_spd > 1000.0 else int(round(raw_spd))
+            else:
+                spd = 0
+            max_spd, _ = get_weapon_max_speed(weapons_col[idx], bool(scoped_col[idx]))
+            is_air = 1 if (alive_raw and air_col[idx]) else 0
+
+            p_states.append(
+                [
+                    p_idx,
+                    round(float(x_raw), 1),
+                    round(float(y_raw), 1),
+                    0.0 if (z_raw is None or z_raw != z_raw) else round(float(z_raw), 1),
+                    0.0 if (yaw_raw is None or yaw_raw != yaw_raw) else round(float(yaw_raw), 1),
+                    init_teams[p_idx] if (team_raw is None or team_raw != team_raw) else int(team_raw),
+                    1 if alive_raw else 0,
+                    "gray" if (col_raw is None or col_raw != col_raw) else str(col_raw),
+                    has_c4,
+                    spot_idxs,
+                    spd,
+                    max_spd,
+                    is_air,
+                ]
+            )
+        frames.append([cur_tick, 1 if cur_planted else 0, p_states])
+
+        if tick_i % report_step == 0 and total_ticks > 0:
+            _report_progress(progress_cb, 60 + int(25 * (tick_i / total_ticks)), last_pct)
+
+    _report_progress(progress_cb, 86, last_pct)
+
+    n_players = len(players)
+    ks_ticks: list[list[int]] = [[] for _ in range(n_players)]
+    ks_masks: list[list[int]] = [[] for _ in range(n_players)]
+    shots: list[list[list[int]]] = [[] for _ in range(n_players)]
+    footsteps: list[list[int]] = [[] for _ in range(n_players)]
+
+    fire_lookup: dict[tuple[int, int], str] = {}
+    if "weapon_fire" in ev_map and n_players > 0:
+        wf_tbl = ev_map["weapon_fire"]
+        wf_ticks = _to_list(wf_tbl.get("tick"))
+        wf_sids = _col(wf_tbl, "user_steamid", len(wf_ticks), "")
+        wf_wpns = _col(wf_tbl, "weapon", len(wf_ticks), "")
+        for wt, wsid, wname in zip(wf_ticks, wf_sids, wf_wpns):
+            if _is_na(wt) or _is_na(wsid):
+                continue
+            p_idx = sid_get(wsid)
+            if p_idx is None:
+                p_idx = sid_get(str(wsid))
+            if p_idx is None:
+                continue
+            _, is_firearm = get_weapon_max_speed(wname)
+            if is_firearm:
+                fire_lookup[(int(wt), p_idx)] = str(wname)
+
+    def _build_shot_entry(
+        ti: int, vx_r, vy_r, wpn_r, fallback_wpn: str, scoped_r, air_r
+    ) -> list[int]:
+        if vx_r is not None and vy_r is not None and vx_r == vx_r and vy_r == vy_r:
+            raw_spd = math.hypot(float(vx_r), float(vy_r))
+            shot_spd = 0 if raw_spd > 1000.0 else int(round(raw_spd))
+        else:
+            shot_spd = 0
+        w_name = str(wpn_r) if (wpn_r is not None and wpn_r == wpn_r and str(wpn_r)) else fallback_wpn
+        shot_max_spd, _ = get_weapon_max_speed(w_name, bool(scoped_r))
+        shot_air = 1 if air_r else 0
+        thresh = shot_max_spd * ACCURATE_SPEED_RATIO
+        if shot_air:
+            acc_pct = 0
+        elif shot_spd <= thresh:
+            acc_pct = 100
+        else:
+            acc_pct = max(
+                0,
+                min(100, int(round(100.0 * (1.0 - (shot_spd - thresh) / max(1.0, shot_max_spd - thresh))))),
+            )
+        return [ti, shot_spd, shot_max_spd, acc_pct, shot_air]
+
+    if n_players > 0 and n_rows > 0:
+        all_sids = _col(wanted_ticks_tbl, "steamid", n_rows, None)
+        all_alives = _col(wanted_ticks_tbl, "is_alive", n_rows, False)
+        all_w = _col(wanted_ticks_tbl, "FORWARD", n_rows, False)
+        all_a = _col(wanted_ticks_tbl, "LEFT", n_rows, False)
+        all_s = _col(wanted_ticks_tbl, "BACK", n_rows, False)
+        all_d = _col(wanted_ticks_tbl, "RIGHT", n_rows, False)
+        all_sh = _col(wanted_ticks_tbl, "is_walking", n_rows, False)
+        all_ct = _col(wanted_ticks_tbl, "DUCK", n_rows, False)
+        all_sp = _col(wanted_ticks_tbl, "JUMP", n_rows, False)
+        all_lmb = _col(wanted_ticks_tbl, "FIRE", n_rows, False)
+        all_rmb = _col(wanted_ticks_tbl, "RIGHTCLICK", n_rows, False)
+        all_emit = _col(wanted_ticks_tbl, "CCSPlayerPawn.m_flEmitSoundTime", n_rows, None)
+
+        has_fires = bool(fire_lookup)
+        all_vx = _col(wanted_ticks_tbl, "velocity_X", n_rows, 0.0) if has_fires else None
+        all_vy = _col(wanted_ticks_tbl, "velocity_Y", n_rows, 0.0) if has_fires else None
+        all_wpn = _col(wanted_ticks_tbl, "active_weapon_name", n_rows, "") if has_fires else None
+        all_scoped = _col(wanted_ticks_tbl, "is_scoped", n_rows, False) if has_fires else None
+        all_air = _col(wanted_ticks_tbl, "is_airborne", n_rows, False) if has_fires else None
+
+        prev_emit: list[float | None] = [None] * n_players
+        prev_alive_fs: list[bool] = [False] * n_players
+
+        def _track_sound_emit(p_idx: int, ti: int, is_alive_now: bool, emit_raw):
+            if is_alive_now:
+                if emit_raw is not None and emit_raw == emit_raw:
+                    emit_f = float(emit_raw)
+                    if (
+                        prev_alive_fs[p_idx]
+                        and prev_emit[p_idx] is not None
+                        and emit_f > prev_emit[p_idx] + 1e-4
+                        and ti not in round_start_exclude
+                    ):
+                        footsteps[p_idx].append(ti)
+                    prev_emit[p_idx] = emit_f
+                prev_alive_fs[p_idx] = True
+            else:
+                prev_emit[p_idx] = None
+                prev_alive_fs[p_idx] = False
+
+        last_mask = [-1] * n_players
+        if monotonic:
+            for row_i, (t_raw, sid_raw, alive_raw, kw, ka, ks, kd, ksh, kct, ksp, kl, kr, emit_raw) in enumerate(
+                zip(
+                    ticks_col,
+                    all_sids,
+                    all_alives,
+                    all_w,
+                    all_a,
+                    all_s,
+                    all_d,
+                    all_sh,
+                    all_ct,
+                    all_sp,
+                    all_lmb,
+                    all_rmb,
+                    all_emit,
+                )
+            ):
+                if sid_raw is None:
+                    continue
+                p_idx = sid_get(sid_raw)
+                if p_idx is None:
+                    continue
+                ti = int(t_raw)
+                alive_now = bool(alive_raw)
+                _track_sound_emit(p_idx, ti, alive_now, emit_raw)
+                if alive_now:
+                    mask = (
+                        (KEY_W if kw else 0)
+                        | (KEY_A if ka else 0)
+                        | (KEY_S if ks else 0)
+                        | (KEY_D if kd else 0)
+                        | (KEY_SHIFT if ksh else 0)
+                        | (KEY_CTRL if kct else 0)
+                        | (KEY_SPACE if ksp else 0)
+                        | (KEY_LMB if kl else 0)
+                        | (KEY_RMB if kr else 0)
+                    )
+                    if has_fires:
+                        fw = fire_lookup.pop((ti, p_idx), None)
+                        if fw is not None:
+                            shots[p_idx].append(
+                                _build_shot_entry(
+                                    ti, all_vx[row_i], all_vy[row_i], all_wpn[row_i], fw, all_scoped[row_i], all_air[row_i]
+                                )
+                            )
+                else:
+                    mask = 0
+                if mask != last_mask[p_idx]:
+                    last_mask[p_idx] = mask
+                    ks_ticks[p_idx].append(ti)
+                    ks_masks[p_idx].append(mask)
+        else:
+            per_player_raw: list[list[tuple[int, int, bool, object]]] = [[] for _ in range(n_players)]
+            for row_i, (t_raw, sid_raw, alive_raw, kw, ka, ks, kd, ksh, kct, ksp, kl, kr, emit_raw) in enumerate(
+                zip(
+                    ticks_col,
+                    all_sids,
+                    all_alives,
+                    all_w,
+                    all_a,
+                    all_s,
+                    all_d,
+                    all_sh,
+                    all_ct,
+                    all_sp,
+                    all_lmb,
+                    all_rmb,
+                    all_emit,
+                )
+            ):
+                if sid_raw is None:
+                    continue
+                p_idx = sid_get(sid_raw)
+                if p_idx is None:
+                    continue
+                ti = int(t_raw)
+                alive_now = bool(alive_raw)
+                if alive_now:
+                    mask = (
+                        (KEY_W if kw else 0)
+                        | (KEY_A if ka else 0)
+                        | (KEY_S if ks else 0)
+                        | (KEY_D if kd else 0)
+                        | (KEY_SHIFT if ksh else 0)
+                        | (KEY_CTRL if kct else 0)
+                        | (KEY_SPACE if ksp else 0)
+                        | (KEY_LMB if kl else 0)
+                        | (KEY_RMB if kr else 0)
+                    )
+                    if has_fires:
+                        fw = fire_lookup.pop((ti, p_idx), None)
+                        if fw is not None:
+                            shots[p_idx].append(
+                                _build_shot_entry(
+                                    ti, all_vx[row_i], all_vy[row_i], all_wpn[row_i], fw, all_scoped[row_i], all_air[row_i]
+                                )
+                            )
+                else:
+                    mask = 0
+                per_player_raw[p_idx].append((ti, mask, alive_now, emit_raw))
+            for p_idx, seq in enumerate(per_player_raw):
+                seq.sort(key=lambda item: item[0])
+                for ti, mask, alive_now, emit_raw in seq:
+                    _track_sound_emit(p_idx, ti, alive_now, emit_raw)
+                    if mask != last_mask[p_idx]:
+                        last_mask[p_idx] = mask
+                        ks_ticks[p_idx].append(ti)
+                        ks_masks[p_idx].append(mask)
+
+    for s_list in shots:
+        s_list.sort(key=lambda item: item[0])
+
+    has_keystrokes = any(any(m != 0 for m in ms) for ms in ks_masks)
+    keystrokes = [[ks_ticks[i], ks_masks[i]] for i in range(n_players)]
+
+    if "player_footstep" in ev_map and n_players > 0:
+        fs_tbl = ev_map["player_footstep"]
+        fs_ticks = _to_list(fs_tbl.get("tick"))
+        fs_sids = _col(fs_tbl, "user_steamid", len(fs_ticks), "")
+        for ft, fsid in zip(fs_ticks, fs_sids):
+            if _is_na(ft) or _is_na(fsid):
+                continue
+            p_idx = sid_get(fsid)
+            if p_idx is None:
+                p_idx = sid_get(str(fsid))
+            if p_idx is not None:
+                footsteps[p_idx].append(int(ft))
+    for i in range(n_players):
+        if footsteps[i]:
+            footsteps[i] = sorted(set(footsteps[i]))
+
+    def _pair_utility_events(start_tbl: dict | None, end_tbl: dict | None, max_dur_ticks: int) -> list[list]:
+        if not start_tbl:
+            return []
+        ends_by_eid: dict[int, list[int]] = {}
+        if end_tbl:
+            e_ticks = _to_list(end_tbl.get("tick"))
+            e_eids = _col(end_tbl, "entityid", len(e_ticks), None)
+            for et, eeid in zip(e_ticks, e_eids):
+                if _is_na(et) or _is_na(eeid):
+                    continue
+                ends_by_eid.setdefault(int(eeid), []).append(int(et))
+            for lst in ends_by_eid.values():
+                lst.sort()
+
+        s_ticks = _to_list(start_tbl.get("tick"))
+        n_s = len(s_ticks)
+        s_eids = _col(start_tbl, "entityid", n_s, None)
+        s_xs = _col(start_tbl, "x", n_s, None)
+        s_ys = _col(start_tbl, "y", n_s, None)
+        s_zs = _col(start_tbl, "z", n_s, 0.0)
+        raw_starts = []
+        for st_r, seid_r, sx_r, sy_r, sz_r in zip(s_ticks, s_eids, s_xs, s_ys, s_zs):
+            if _is_na(st_r) or _is_na(sx_r) or _is_na(sy_r):
+                continue
+            eid_i = -1 if _is_na(seid_r) else int(seid_r)
+            sz_v = 0.0 if _is_na(sz_r) else float(sz_r)
+            raw_starts.append((int(st_r), eid_i, float(sx_r), float(sy_r), sz_v))
+        raw_starts.sort(key=lambda item: item[0])
+
+        out: list[list] = []
+        for st_i, eid_i, sx_v, sy_v, sz_v in raw_starts:
+            et_i = st_i + max_dur_ticks
+            cand_list = ends_by_eid.get(eid_i)
+            if cand_list:
+                for pos, cand_et in enumerate(cand_list):
+                    if st_i <= cand_et <= st_i + max_dur_ticks:
+                        et_i = cand_et
+                        cand_list.pop(pos)
+                        break
+            nf_pos = bisect.bisect_right(freeze_ticks, st_i)
+            if nf_pos < len(freeze_ticks):
+                et_i = min(et_i, freeze_ticks[nf_pos])
+            if et_i > st_i:
+                out.append([st_i, et_i, round(sx_v, 1), round(sy_v, 1), round(sz_v, 1)])
+        return out
+
+    smokes = _pair_utility_events(ev_map.get("smokegrenade_detonate"), ev_map.get("smokegrenade_expired"), 1440)
+    fires = _pair_utility_events(ev_map.get("inferno_startburn"), ev_map.get("inferno_expire"), 480)
+
+    frame_ticks = [f[0] for f in frames]
+
+    def _team_at_tick(p_idx: int, tick: int) -> int:
+        if frame_ticks:
+            f_pos = max(0, min(len(frames) - 1, bisect.bisect_right(frame_ticks, tick) - 1))
+            for pst in frames[f_pos][2]:
+                if pst[0] == p_idx:
+                    return int(pst[5])
+        return init_teams[p_idx]
+
+    kills: list[list[int]] = [[] for _ in range(n_players)]
+    if "player_death" in ev_map and n_players > 0:
+        pd_tbl = ev_map["player_death"]
+        pd_ticks = _to_list(pd_tbl.get("tick"))
+        n_pd = len(pd_ticks)
+        pd_att = _col(pd_tbl, "attacker_steamid", n_pd, "")
+        pd_vic = _col(pd_tbl, "user_steamid", n_pd, "")
+        for dt, asid, vsid in zip(pd_ticks, pd_att, pd_vic):
+            if _is_na(dt) or _is_na(asid) or _is_na(vsid):
+                continue
+            a_idx = sid_get(asid)
+            if a_idx is None:
+                a_idx = sid_get(str(asid))
+            v_idx = sid_get(vsid)
+            if v_idx is None:
+                v_idx = sid_get(str(vsid))
+            if a_idx is None or v_idx is None or a_idx == v_idx:
+                continue
+            t_i = int(dt)
+            a_team = _team_at_tick(a_idx, t_i)
+            v_team = _team_at_tick(v_idx, t_i)
+            if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
+                continue
+            if rounds and not any(r["start_tick"] - 320 <= t_i <= r["end_tick"] + 192 for r in rounds):
+                continue
+            kills[a_idx].append(t_i)
+        for i in range(n_players):
+            if kills[i]:
+                kills[i] = sorted(set(kills[i]))
+
+    flashes: list[list[list]] = [[] for _ in range(n_players)]
+    if "player_blind" in ev_map and n_players > 0:
+        pb_tbl = ev_map["player_blind"]
+        pb_ticks = _to_list(pb_tbl.get("tick"))
+        n_pb = len(pb_ticks)
+        pb_att = _col(pb_tbl, "attacker_steamid", n_pb, "")
+        pb_vic = _col(pb_tbl, "user_steamid", n_pb, "")
+        pb_dur = _col(pb_tbl, "blind_duration", n_pb, 0.0)
+        pb_eid = _col(pb_tbl, "entityid", n_pb, 0)
+
+        flash_groups: dict[tuple[int, int, int], tuple[set[int], float]] = {}
+        for bt, asid, vsid, bdur, beid in zip(pb_ticks, pb_att, pb_vic, pb_dur, pb_eid):
+            if _is_na(bt) or _is_na(asid) or _is_na(vsid) or _is_na(bdur):
+                continue
+            dur_f = float(bdur)
+            if dur_f < 0.5:
+                continue
+            a_idx = sid_get(asid)
+            if a_idx is None:
+                a_idx = sid_get(str(asid))
+            v_idx = sid_get(vsid)
+            if v_idx is None:
+                v_idx = sid_get(str(vsid))
+            if a_idx is None or v_idx is None or a_idx == v_idx:
+                continue
+            t_i = int(bt)
+            a_team = _team_at_tick(a_idx, t_i)
+            v_team = _team_at_tick(v_idx, t_i)
+            if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
+                continue
+            eid_i = 0 if _is_na(beid) else int(beid)
+            key = (t_i, a_idx, eid_i)
+            grp = flash_groups.get(key)
+            if grp is None:
+                flash_groups[key] = ({v_idx}, dur_f)
+            else:
+                grp[0].add(v_idx)
+                if dur_f > grp[1]:
+                    flash_groups[key] = (grp[0], dur_f)
+
+        for (t_i, a_idx, _), (victims, max_dur) in flash_groups.items():
+            flashes[a_idx].append([t_i, len(victims), round(max_dur, 1)])
+        for f_list in flashes:
+            f_list.sort(key=lambda item: item[0])
+
+    _report_progress(progress_cb, 97, last_pct)
+
+    default_pov_idx = players[0]["idx"] if players else 0
+    payload = {
+        "demo": dem_path.name,
+        "tickrate": 64,
+        "overview": overview,
+        "match_info": match_info,
+        "players": players,
+        "default_pov_idx": default_pov_idx,
+        "rounds": rounds,
+        "bomb_events": bomb_events,
+        "frames": frames,
+        "keystrokes": keystrokes,
+        "has_keystrokes": has_keystrokes,
+        "shots": shots,
+        "footsteps": footsteps,
+        "smokes": smokes,
+        "fires": fires,
+        "flashes": flashes,
+        "kills": kills,
+    }
+
+    if async_cache:
+        threading.Thread(target=_write_cache_atomic, args=(out_json, payload), daemon=True).start()
+    else:
+        _write_cache_atomic(out_json, payload)
+    _report_progress(progress_cb, 100, last_pct)
+    return payload, out_json
+
+
+def parse_demo_to_json(
+    dem_input: Path,
+    out_json: Path | None = None,
+    tick_step: int = 2,
+    progress_cb: Callable[[int], None] | None = None,
+) -> Path:
+    _, cached_path = parse_demo(
+        dem_input,
+        out_json=out_json,
+        tick_step=tick_step,
+        progress_cb=progress_cb,
+        async_cache=False,
+    )
+    return cached_path
+
+
+if __name__ == "__main__":
+    maps = extract_all_active_maps()
+    print(f"Extracted {len(maps)} maps into {MAPS_DIR}: {maps}")
+    if len(sys.argv) > 1:
+        dem = Path(sys.argv[1])
+        out = parse_demo_to_json(dem)
+        print(f"Cached demo JSON -> {out} ({out.stat().st_size / 1024 / 1024:.2f} MB)")

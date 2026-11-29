@@ -1,0 +1,19 @@
+{
+  "map_name": "de_dust2",
+  "pos_x": -2476.0,
+  "pos_y": 3239.0,
+  "scale": 4.4,
+  "image": "maps/de_dust2_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {
+    "A": [
+      0.8,
+      0.16
+    ],
+    "B": [
+      0.21,
+      0.12
+    ]
+  }
+}

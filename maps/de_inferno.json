@@ -1,0 +1,19 @@
+{
+  "map_name": "de_inferno",
+  "pos_x": -2087.0,
+  "pos_y": 3870.0,
+  "scale": 4.9,
+  "image": "maps/de_inferno_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {
+    "A": [
+      0.81,
+      0.69
+    ],
+    "B": [
+      0.49,
+      0.22
+    ]
+  }
+}

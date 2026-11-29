@@ -1,0 +1,19 @@
+{
+  "map_name": "de_cbble",
+  "pos_x": -3615.0,
+  "pos_y": 2712.0,
+  "scale": 4.724792,
+  "image": "maps/de_cbble_radar.png",
+  "lower_image": null,
+  "lower_max_z": null,
+  "bombs": {
+    "A": [
+      0.25,
+      0.67
+    ],
+    "B": [
+      0.66,
+      0.65
+    ]
+  }
+}
