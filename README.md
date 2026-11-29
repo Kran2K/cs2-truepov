@@ -7,6 +7,8 @@ CS2's default demo viewer shows a radar with both teams visible. TruePOV hides i
 
 Other tools out there are mostly built for recording, paid, difficult to install, or closed source, and YouTube POV channels only let you watch demos the uploader picked. This is just a simple, open-source tool you can use on any demo.
 
+Use it to review your own demos, study your favorite players' POVs, or record demos for YouTube.
+
 ## Features
 <img width="900" height="783" alt="image" src="https://github.com/user-attachments/assets/ad12874a-4761-40bb-9850-2539cc260a6b" />
 
@@ -26,7 +28,7 @@ Requires Windows and Python 3.10+.
 CS2 must be set to Windowed or Fullscreen Windowed mode since this runs as an overlay.
 
 ## Usage
-<img width="422" height="327" alt="image" src="https://github.com/user-attachments/assets/a54106fe-4778-4405-9c71-3ae7a1f250fc" />
+<img width="422" height="327" alt="image" src="https://github.com/user-attachments/assets/7ae0dd2b-46be-497e-9604-777af4946277" />
 
 Run `TruePOV`, drop a demo file, and click Watch.
 
