@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -9,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 APP_OUT = DIST_DIR / "TruePOV"
-ZIP_OUT = DIST_DIR / "TruePOV_Portable.zip"
+DEFAULT_ZIP_NAME = "TruePOV_Portable.zip"
 ICON_ICO = ROOT / "icon.ico"
 ICON_PNG = ROOT / "icon.png"
 
@@ -212,10 +214,67 @@ def folder_size_bytes(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
-def make_zip():
-    if ZIP_OUT.exists():
-        ZIP_OUT.unlink()
-    with zipfile.ZipFile(ZIP_OUT, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+def _run_git(args: list[str]) -> str | None:
+    """Run a git subcommand in ROOT and return stripped stdout, or None on failure."""
+    try:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    out = res.stdout.strip()
+    return out or None
+
+
+def get_latest_git_tag() -> str | None:
+    """Return the latest git tag reachable from HEAD, or the highest version tag."""
+    nearest = _run_git(["describe", "--tags", "--abbrev=0"])
+    if nearest:
+        points = _run_git(["-c", "versionsort.suffix=-", "tag", "--points-at", f"{nearest}^{{commit}}", "--sort=-v:refname"])
+        if points:
+            for line in points.splitlines():
+                stripped = line.strip()
+                if stripped:
+                    return stripped
+        return nearest
+
+    all_tags = _run_git(["-c", "versionsort.suffix=-", "tag", "--sort=-v:refname"])
+    if all_tags:
+        for line in all_tags.splitlines():
+            stripped = line.strip()
+            if stripped:
+                return stripped
+    return None
+
+
+def sanitize_tag(tag: str) -> str:
+    """Sanitize a tag string so it is safe to embed in a Windows filename."""
+    return re.sub(r'[\\/:*?"<>|]+', "_", tag.strip()).strip(" .")
+
+
+def resolve_zip_path(tag: str | None = None) -> tuple[Path, str | None]:
+    """Resolve the output zip path and effective tag name."""
+    raw_tag = tag.strip() if tag and tag.strip() else get_latest_git_tag()
+    if raw_tag:
+        safe_tag = sanitize_tag(raw_tag)
+        if safe_tag:
+            return DIST_DIR / f"TruePOV_{safe_tag}_win64.zip", safe_tag
+    return DIST_DIR / DEFAULT_ZIP_NAME, None
+
+
+def make_zip(zip_out: Path):
+    zip_out.parent.mkdir(parents=True, exist_ok=True)
+    if zip_out.exists():
+        zip_out.unlink()
+    with zipfile.ZipFile(zip_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for f in sorted(APP_OUT.rglob("*")):
             if f.is_file():
                 arcname = Path("TruePOV") / f.relative_to(APP_OUT)
@@ -223,6 +282,17 @@ def make_zip():
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Build portable TruePOV distribution and zip archive.")
+    parser.add_argument("--tag", default=None, help="Override git tag used in the output zip filename.")
+    args = parser.parse_args()
+
+    zip_out, resolved_tag = resolve_zip_path(args.tag)
+    if resolved_tag:
+        print(f"Using tag: {resolved_tag}")
+    else:
+        print("No git tag found; falling back to default zip name.")
+    print(f"Target zip: {zip_out}")
+
     if APP_OUT.exists():
         shutil.rmtree(APP_OUT)
 
@@ -258,13 +328,13 @@ def main():
     prune_pyarrow(APP_OUT / "_internal")
     copy_maps()
     clean_personal_state()
-    make_zip()
+    make_zip(zip_out)
     clean_build_artifacts()
 
     unpacked_mb = folder_size_bytes(APP_OUT) / (1024 * 1024)
-    zip_mb = ZIP_OUT.stat().st_size / (1024 * 1024)
+    zip_mb = zip_out.stat().st_size / (1024 * 1024)
     print(f"Unpacked folder: {APP_OUT} ({unpacked_mb:.2f} MB)")
-    print(f"Portable zip:    {ZIP_OUT} ({zip_mb:.2f} MB)")
+    print(f"Portable zip:    {zip_out} ({zip_mb:.2f} MB)")
 
 
 if __name__ == "__main__":
