@@ -3145,10 +3145,14 @@ class TruePovOverlay(QWidget):
             if age_s > 1.4:
                 x_alpha = max(40, int(240 * (1.0 - (age_s - 1.4) / 0.8)))
             x_color = QColor(color.red(), color.green(), color.blue(), x_alpha)
+            painter.save()
+            painter.translate(mx, my)
+            painter.rotate(-rot_deg)
             painter.setPen(QPen(x_color, 3.2 / ref_zoom, Qt.SolidLine, Qt.FlatCap))
             s = dot_r * 0.88
-            painter.drawLine(QPointF(mx - s, my - s), QPointF(mx + s, my + s))
-            painter.drawLine(QPointF(mx + s, my - s), QPointF(mx - s, my + s))
+            painter.drawLine(QPointF(-s, -s), QPointF(s, s))
+            painter.drawLine(QPointF(s, -s), QPointF(-s, s))
+            painter.restore()
 
         for ex, ey, alpha in unspotted_q_list:
             painter.save()
