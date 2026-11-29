@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QIcon,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -59,6 +60,14 @@ NETCON_HOST = "127.0.0.1"
 NETCON_PORT = 2121
 CONFIG_PATH = BASE_DIR / "overlay_config.json"
 Q_DECAY_SEC = 5.0
+C4_DECAY_SEC = 8.0
+DEATH_X_DECAY_SEC = 3.0
+POV_CONE_FOV_DEG = 103.0
+SPOT_FULL_FOV_DIST = 450.0
+SPOT_NARROW_DIST = 1100.0
+SPOT_MAX_HALF_TAN = 1.0
+SPOT_MIN_HALF_TAN = 0.125
+SPOT_CLOSE_DIST = 48.0
 ELEV_ARROW_THRESHOLD = 180.0
 STEAMID64_BASE = 76561197960265728
 
@@ -352,7 +361,7 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
             return False
         buf = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(cur_hwnd, buf, 256)
-        if "Counter-Strike 2" in buf.value or "카운터-스트라이크 2" in buf.value:
+        if "Counter-Strike 2" in buf.value:
             target_hwnd = cur_hwnd
             return False
         return True
@@ -648,6 +657,58 @@ def lerp(a: float, b: float, t: float) -> float:
 def lerp_angle(a: float, b: float, t: float) -> float:
     diff = ((b - a + 540.0) % 360.0) - 180.0
     return a + diff * t
+
+
+def _spot_max_half_angle_deg(dist: float) -> float:
+    """Compute vanilla-like max spotting half-angle in degrees for a given world distance."""
+    if dist <= SPOT_FULL_FOV_DIST:
+        return 45.0
+    if dist >= SPOT_NARROW_DIST:
+        return math.degrees(math.atan(SPOT_MIN_HALF_TAN))
+    t = (dist - SPOT_FULL_FOV_DIST) / (SPOT_NARROW_DIST - SPOT_FULL_FOV_DIST)
+    half_tan = SPOT_MAX_HALF_TAN + (SPOT_MIN_HALF_TAN - SPOT_MAX_HALF_TAN) * t
+    return math.degrees(math.atan(half_tan))
+
+
+def _extract_alpha_buf(img: QImage | None) -> tuple[int, int, int, bytes] | None:
+    """Extract an 8-bit alpha byte buffer from a QImage for fast LOS raycasts."""
+    if img is None or img.isNull():
+        return None
+    a_img = img.convertToFormat(QImage.Format_Alpha8)
+    return (a_img.width(), a_img.height(), a_img.bytesPerLine(), bytes(a_img.constBits()))
+
+
+_RADAR_MIP_SIZES = (1024, 724, 512, 362, 256, 181)
+
+
+def _build_radar_mipmaps(pixmap: QPixmap | None) -> list[tuple[int, QPixmap]]:
+    """Precompute smooth downscaled mipmaps so zoomed-out/rotated radar draws without aliasing."""
+    if pixmap is None or pixmap.isNull():
+        return []
+    max_dim = max(pixmap.width(), pixmap.height())
+    base_img = pixmap.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    mips: list[tuple[int, QPixmap]] = []
+    for sz in reversed(_RADAR_MIP_SIZES):
+        if sz < max_dim:
+            scaled = base_img.scaled(sz, sz, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            mips.append((sz, QPixmap.fromImage(scaled)))
+    mips.append((max_dim, pixmap))
+    return mips
+
+
+def _pick_radar_mipmap(
+    mipmaps: list[tuple[int, QPixmap]],
+    fallback: QPixmap,
+    target_px: float,
+) -> QPixmap:
+    """Select the smallest mipmap >= ~target_px so bilinear scaling stays <= ~1.4x."""
+    if not mipmaps:
+        return fallback
+    threshold = target_px * 0.98
+    for sz, pm in mipmaps:
+        if sz >= threshold:
+            return pm
+    return mipmaps[-1][1]
 
 
 class _HotkeyButton(QPushButton):
@@ -1627,6 +1688,11 @@ class TruePovOverlay(QWidget):
         self.resize_start_pos = None
         self.resize_start_size = 0
         self.last_seen: dict[int, dict] = {}
+        self.last_seen_c4: dict | None = None
+        self._live_c4_seen: dict | None = None
+        self._c4_vis_cache: dict[tuple[int, int], bool] = {}
+        self._radar_alpha: tuple[int, int, int, bytes] | None = None
+        self._lower_alpha: tuple[int, int, int, bytes] | None = None
         self.was_spotted_before_death: set[int] = set()
         self.death_ticks: dict[int, int] = {}
         self._last_frame_floor = -1
@@ -1640,7 +1706,8 @@ class TruePovOverlay(QWidget):
         self._lock_target_name: str = ""
         self._lock_target_accid: int | None = None
         self._lock_skip_delay: float = 3.0
-        self._lock_rounds: list[tuple[int, int, int | None, bool]] = []
+        self._round_next_starts: list[int | None] = []
+        self._lock_rounds: list[tuple[int, int, int | None, bool, int | None]] = []
         self._lock_kills: list[int] = []
         self._lock_last_kill_idx: int | None = None
         self._lock_jump_cooldown_until: float = 0.0
@@ -1723,11 +1790,13 @@ class TruePovOverlay(QWidget):
         t_idx = self._lock_target_idx
         if 0 <= t_idx < len(self.kills):
             self._lock_kills = list(self.kills[t_idx])
-        for r in self.rounds:
+        for ri, r in enumerate(self.rounds):
             r_start = int(r["start_tick"])
             r_end = int(r["end_tick"])
+            next_rs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
+            scan_end = max(r_start, next_rs - 1) if next_rs is not None else r_end
             i0 = bisect.bisect_left(self._frame_ticks, r_start)
-            i1 = bisect.bisect_right(self._frame_ticks, r_end)
+            i1 = bisect.bisect_right(self._frame_ticks, scan_end)
             prev_alive: int | None = None
             death_tick: int | None = None
             ever_alive = False
@@ -1740,7 +1809,42 @@ class TruePovOverlay(QWidget):
                 if prev_alive == 1 and al == 0 and death_tick is None:
                     death_tick = tk
                 prev_alive = al
-            self._lock_rounds.append((r_start, r_end, death_tick, ever_alive))
+            self._lock_rounds.append((r_start, r_end, death_tick, ever_alive, next_rs))
+
+    def _infer_next_round_start_tick(self, ri: int) -> int | None:
+        """Return the tick when the next round starts (post-round ends and players respawn)."""
+        if ri < 0 or ri + 1 >= len(self.rounds):
+            return None
+        r = self.rounds[ri]
+        next_r = self.rounds[ri + 1]
+        raw_end = max(int(r["start_tick"]), int(r["end_tick"]) - 128)
+        next_fe = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
+        if r.get("next_round_start_tick") is not None:
+            nrs = int(r["next_round_start_tick"])
+            if raw_end < nrs <= next_fe:
+                return nrs
+
+        i0 = bisect.bisect_left(self._frame_ticks, raw_end)
+        i1 = bisect.bisect_right(self._frame_ticks, next_fe)
+        prev_map: dict[int, tuple[float, float, int]] | None = None
+        for fi in range(i0, min(i1, len(self.frames))):
+            cur_map = {p[0]: (p[1], p[2], int(p[6])) for p in self.frames[fi][2]}
+            if prev_map is not None:
+                revives = 0
+                teleports = 0
+                for pid, (x, y, a) in cur_map.items():
+                    pm = prev_map.get(pid)
+                    if pm is None:
+                        continue
+                    px, py, pa = pm
+                    if pa == 0 and a == 1:
+                        revives += 1
+                    elif a == 1 and pa == 1 and (x - px) ** 2 + (y - py) ** 2 > 250.0 * 250.0:
+                        teleports += 1
+                if revives >= 1 or teleports >= 2:
+                    return int(self.frames[fi][0])
+            prev_map = cur_map
+        return next_fe
 
     def _round_entry_tick(self, ri: int) -> int:
         r = self.rounds[ri]
@@ -1803,7 +1907,11 @@ class TruePovOverlay(QWidget):
         for i in range(1, n_rounds):
             prev_end = int(self.rounds[i - 1]["end_tick"])
             entry_i = self._round_entry_tick(i)
-            boundary = max(prev_end + 1, min(entry_i - 64, prev_end + post_round_ticks))
+            next_rs = self._round_next_starts[i - 1] if (i - 1) < len(self._round_next_starts) else None
+            if next_rs is not None:
+                boundary = min(entry_i, next_rs)
+            else:
+                boundary = max(prev_end + 1, min(entry_i - 64, prev_end + post_round_ticks))
             if base_tick >= boundary:
                 cur_ri = i
             else:
@@ -1892,7 +2000,9 @@ class TruePovOverlay(QWidget):
         k_tick = kills[target_ki]
         target_tick = max(1, k_tick - lead_ticks)
         for ri, r in enumerate(self.rounds):
-            if int(r["start_tick"]) - 320 <= k_tick <= int(r["end_tick"]) + 192:
+            nrs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
+            upper = max(int(r["end_tick"]) + 192, nrs - 1) if nrs is not None else int(r["end_tick"]) + 192
+            if int(r["start_tick"]) - 320 <= k_tick <= upper:
                 if ri > 0:
                     target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
                 break
@@ -1911,6 +2021,7 @@ class TruePovOverlay(QWidget):
         if self._lock_enabled and self._lock_target_idx is not None:
             self.pov_idx = self._lock_target_idx
             self._last_frame_floor = -1
+            self._live_c4_seen = None
             if self.frames:
                 cur_floor = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
                 self._update_last_seen_and_deaths(cur_floor)
@@ -1999,7 +2110,7 @@ class TruePovOverlay(QWidget):
                     ri = idx_r
                 else:
                     break
-            r_start, r_end, death_tick, ever_alive = self._lock_rounds[ri]
+            r_start, r_end, death_tick, ever_alive, next_round_start = self._lock_rounds[ri]
             if ri + 1 < len(self._lock_rounds):
                 next_entry = self._round_entry_tick(ri + 1)
                 delay_ticks = int(round(self._lock_skip_delay * self.tickrate))
@@ -2007,7 +2118,7 @@ class TruePovOverlay(QWidget):
                     jump_target = next_entry
                 elif death_tick is not None and cur_tick >= death_tick + delay_ticks and (next_entry - cur_tick) > 128:
                     jump_target = next_entry
-                elif cur_tick >= r_end + 96 and (next_entry - cur_tick) > 256:
+                elif next_round_start is not None and cur_tick >= next_round_start + 16 and (next_entry - cur_tick) > 256:
                     jump_target = next_entry
 
         if jump_target is not None:
@@ -2019,6 +2130,10 @@ class TruePovOverlay(QWidget):
         self.lower_pixmap = lower_pixmap
         self.radar_img = radar_pixmap.toImage()
         self.lower_img = lower_pixmap.toImage() if lower_pixmap is not None else None
+        self._radar_alpha = _extract_alpha_buf(self.radar_img)
+        self._lower_alpha = _extract_alpha_buf(self.lower_img)
+        self._radar_mipmaps = _build_radar_mipmaps(radar_pixmap)
+        self._lower_mipmaps = _build_radar_mipmaps(lower_pixmap)
         self.frames = data["frames"]
         self.tickrate = float(data.get("tickrate", 64))
         self.overview = dict(data["overview"])
@@ -2060,6 +2175,9 @@ class TruePovOverlay(QWidget):
         self._playback_rate = 1.0
         self._is_playing = False
         self.last_seen.clear()
+        self.last_seen_c4 = None
+        self._live_c4_seen = None
+        self._c4_vis_cache.clear()
         self.was_spotted_before_death.clear()
         self.death_ticks.clear()
         self._last_frame_floor = -1
@@ -2069,6 +2187,7 @@ class TruePovOverlay(QWidget):
         self._live_bomb = None
         self._live_has_weapons = False
         self._build_c4_timeline()
+        self._round_next_starts = [self._infer_next_round_start_tick(ri) for ri in range(len(self.rounds))]
         self._rebuild_lock_schedule()
         if hasattr(self, "keystroke_overlay"):
             self._refresh_hud_overlays()
@@ -2124,32 +2243,44 @@ class TruePovOverlay(QWidget):
             if p[5] != team or p[6] != 1:
                 continue
             px, py, pz, pyaw = p[1], p[2], p[3], p[4]
-            if abs(tz - pz) > 180.0:
+            if abs(tz - pz) > ELEV_ARROW_THRESHOLD:
                 continue
             dx, dy = tx - px, ty - py
             dist = math.hypot(dx, dy)
-            if dist <= 160.0:
+            if dist <= SPOT_CLOSE_DIST:
                 return True
-            if dist > 1350.0:
-                continue
             aim_to_pt = math.degrees(math.atan2(dy, dx))
             diff = abs(((aim_to_pt - pyaw + 540.0) % 360.0) - 180.0)
-            if diff > 46.0:
+            if diff > _spot_max_half_angle_deg(dist):
                 continue
 
-            img = self.radar_img
-            if self.lower_img is not None and lower_max_z is not None and pz < float(lower_max_z):
-                img = self.lower_img
+            use_lower = lower_max_z is not None and pz < float(lower_max_z)
+            alpha_buf = self._lower_alpha if (use_lower and self._lower_alpha is not None) else self._radar_alpha
+            img = self.lower_img if (use_lower and self.lower_img is not None) else self.radar_img
+
             mx0, my0 = self._world_to_map_px(px, py)
+            pix_dist = math.hypot(mx1 - mx0, my1 - my0)
+            n_steps = max(14, min(200, int(pix_dist / 2.0)))
             blocked = False
-            for step in range(1, 14):
-                u = 0.08 + 0.84 * (step / 14.0)
-                sx = int(round(mx0 + (mx1 - mx0) * u))
-                sy = int(round(my0 + (my1 - my0) * u))
-                if 0 <= sx < img.width() and 0 <= sy < img.height():
-                    if img.pixelColor(sx, sy).alpha() < 28:
-                        blocked = True
-                        break
+            if alpha_buf is not None:
+                aw, ah, bpl, a_data = alpha_buf
+                for step in range(1, n_steps):
+                    u = 0.04 + 0.92 * (step / float(n_steps))
+                    sx = int(round(mx0 + (mx1 - mx0) * u))
+                    sy = int(round(my0 + (my1 - my0) * u))
+                    if 0 <= sx < aw and 0 <= sy < ah:
+                        if a_data[sy * bpl + sx] < 28:
+                            blocked = True
+                            break
+            else:
+                for step in range(1, n_steps):
+                    u = 0.04 + 0.92 * (step / float(n_steps))
+                    sx = int(round(mx0 + (mx1 - mx0) * u))
+                    sy = int(round(my0 + (my1 - my0) * u))
+                    if 0 <= sx < img.width() and 0 <= sy < img.height():
+                        if img.pixelColor(sx, sy).alpha() < 28:
+                            blocked = True
+                            break
             if not blocked:
                 return True
         return False
@@ -2526,8 +2657,9 @@ class TruePovOverlay(QWidget):
 
     def _update_last_seen_and_deaths(self, f_idx: int):
         cur_tick = self.frames[f_idx][0]
-        max_win = int(Q_DECAY_SEC * self.tickrate)
+        max_win = int(max(Q_DECAY_SEC, DEATH_X_DECAY_SEC) * self.tickrate)
         self.last_seen.clear()
+        self.last_seen_c4 = None
         self.was_spotted_before_death.clear()
         self.death_ticks.clear()
 
@@ -2569,6 +2701,53 @@ class TruePovOverlay(QWidget):
                 elif p_id in self.last_seen and i == f_idx:
                     self.last_seen[p_id]["active"] = False
 
+        cur_p_states = self.frames[f_idx][2]
+        pov_st_now = next((p for p in cur_p_states if p[0] == self.pov_idx), None)
+        if pov_st_now is not None and pov_st_now[5] == 3 and self.c4_per_frame:
+            c4_win = int(C4_DECAY_SEC * self.tickrate)
+            for i in range(f_idx, -1, -1):
+                t_i, _, p_states_i = self.frames[i]
+                if cur_tick - t_i > c4_win:
+                    break
+                c4_f = self.c4_per_frame[i]
+                if c4_f is None:
+                    break
+                st_i, bx_i, by_i, bz_i, carrier_i = c4_f
+                if st_i == "planted":
+                    break
+                if st_i == "carried" and carrier_i >= 0:
+                    cp = next((p for p in p_states_i if p[0] == carrier_i), None)
+                    if cp is not None and cp[6] == 1 and cp[5] != 3:
+                        ct_ids = {p[0] for p in p_states_i if p[5] == 3}
+                        if any(s in ct_ids for s in cp[9]):
+                            self.last_seen_c4 = {
+                                "x": cp[1],
+                                "y": cp[2],
+                                "z": cp[3],
+                                "tick": t_i,
+                                "style": "carried_enemy",
+                                "carrier_id": carrier_i,
+                                "active": (i == f_idx),
+                            }
+                            break
+                elif st_i == "dropped":
+                    cache_key = (i, 3)
+                    vis = self._c4_vis_cache.get(cache_key)
+                    if vis is None:
+                        vis = self._is_point_visible_to_team(bx_i, by_i, bz_i, p_states_i, 3)
+                        self._c4_vis_cache[cache_key] = vis
+                    if vis:
+                        self.last_seen_c4 = {
+                            "x": bx_i,
+                            "y": by_i,
+                            "z": bz_i,
+                            "tick": t_i,
+                            "style": "dropped_ct",
+                            "carrier_id": -1,
+                            "active": (i == f_idx),
+                        }
+                        break
+
     def _sync_tick_from_gsi(
         self,
         now: float,
@@ -2595,6 +2774,7 @@ class TruePovOverlay(QWidget):
                     self._is_playing = False
                 if abs(tick_diff) > 32.0:
                     self._last_run_noise_tick = -10**9
+                    self._live_c4_seen = None
                 self.exact_frame = matched
                 self._anchor_tick = new_tick
                 self._anchor_ts = now
@@ -2712,11 +2892,13 @@ class TruePovOverlay(QWidget):
             if self.pov_idx != self._lock_target_idx:
                 self.pov_idx = self._lock_target_idx
                 self._last_frame_floor = -1
+                self._live_c4_seen = None
         elif obs_sid and obs_sid in self.sid_to_idx:
             new_pov = self.sid_to_idx[obs_sid]
             if new_pov != self.pov_idx:
                 self.pov_idx = new_pov
                 self._last_frame_floor = -1
+                self._live_c4_seen = None
 
         if gsi_ok and gsi_live:
             self._sync_tick_from_gsi(now, gsi_live, pos_seq, timer_seq, timer_delta_sec, timer_wall_dt)
@@ -2868,19 +3050,26 @@ class TruePovOverlay(QWidget):
         style: str,
         tick: float,
         carrier_color: QColor | None = None,
+        alpha: float = 1.0,
+        show_pulse: bool = True,
     ):
+        alpha = max(0.0, min(1.0, float(alpha)))
+        if alpha <= 0.005:
+            return
         painter.save()
+        if alpha < 0.999:
+            painter.setOpacity(painter.opacity() * alpha)
         painter.translate(x, y)
 
         period = max(1.0, 0.75 * self.tickrate)
         phase = (tick % period) / period
-        if style == "planted":
+        if show_pulse and style == "planted":
             pulse_r = size * (0.9 + phase * 1.9)
             pulse_a = int(210 * (1.0 - phase))
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(245, 65, 55, pulse_a), size * 0.15))
             painter.drawEllipse(QPointF(0, 0), pulse_r, pulse_r)
-        elif style in ("dropped_t", "dropped_ct"):
+        elif show_pulse and style in ("dropped_t", "dropped_ct"):
             pulse_r = size * (0.85 + phase * 1.60)
             pulse_a = int(155 * (1.0 - phase))
             painter.setBrush(Qt.NoBrush)
@@ -3011,16 +3200,26 @@ class TruePovOverlay(QWidget):
                     cam_my = max(half_view, min(1024.0 - half_view, pov_my))
 
         active_pixmap = self.radar_pixmap
+        active_mipmaps = self._radar_mipmaps
         lower_max_z = self.overview.get("lower_max_z")
         if self.lower_pixmap is not None and lower_max_z is not None and pov_z < float(lower_max_z):
             active_pixmap = self.lower_pixmap
+            active_mipmaps = self._lower_mipmaps
+
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        target_px = 1024.0 * zoom * dpr * min(1.0, sx)
+        active_pixmap = _pick_radar_mipmap(active_mipmaps, active_pixmap, target_px)
 
         painter.save()
         painter.translate(W / 2, H / 2)
         painter.rotate(rot_deg)
         painter.scale(zoom, zoom)
         painter.translate(-cam_mx, -cam_my)
-        painter.drawPixmap(0, 0, 1024, 1024, active_pixmap)
+        painter.drawPixmap(
+            QRectF(0.0, 0.0, 1024.0, 1024.0),
+            active_pixmap,
+            QRectF(0.0, 0.0, float(active_pixmap.width()), float(active_pixmap.height())),
+        )
         painter.restore()
 
         rot_rad = math.radians(rot_deg)
@@ -3102,6 +3301,62 @@ class TruePovOverlay(QWidget):
             c4_state = c4_info[0] if c4_info is not None else "none"
             c4_carrier_id = c4_info[4] if c4_info is not None else -1
 
+        fade_tick = self._exact_tick if self._exact_tick > 0 else tick
+        dropped_visible_now = False
+        enemy_carrier_spotted_now = False
+        if c4_info is None or c4_state == "planted":
+            self._live_c4_seen = None
+        elif self.pov_mode and pov_team == 3:
+            if c4_state == "dropped":
+                dropped_visible_now = self._is_point_visible_to_team(
+                    c4_info[1], c4_info[2], c4_info[3], p_states, pov_team
+                )
+                if dropped_visible_now:
+                    self._live_c4_seen = {
+                        "x": c4_info[1],
+                        "y": c4_info[2],
+                        "z": c4_info[3],
+                        "tick": fade_tick,
+                        "style": "dropped_ct",
+                        "carrier_id": -1,
+                        "active": True,
+                    }
+            elif c4_state == "carried" and c4_carrier_id >= 0:
+                cp = next((p for p in p_states if p[0] == c4_carrier_id), None)
+                if cp is not None and cp[6] == 1 and cp[5] != pov_team and any(s in teammates for s in cp[9]):
+                    enemy_carrier_spotted_now = True
+                    self._live_c4_seen = {
+                        "x": cp[1],
+                        "y": cp[2],
+                        "z": cp[3],
+                        "tick": fade_tick,
+                        "style": "carried_enemy",
+                        "carrier_id": c4_carrier_id,
+                        "active": True,
+                    }
+
+        fading_c4: tuple[dict, float] | None = None
+        if (
+            self.pov_mode
+            and pov_team == 3
+            and c4_info is not None
+            and c4_state != "planted"
+            and not dropped_visible_now
+            and not enemy_carrier_spotted_now
+        ):
+            cands = [
+                c
+                for c in (self.last_seen_c4, self._live_c4_seen)
+                if c is not None and c["tick"] <= fade_tick + 4.0
+            ]
+            if cands:
+                cand = max(cands, key=lambda c: c["tick"])
+                age_c4 = max(0.0, (fade_tick - cand["tick"]) / self.tickrate)
+                if age_c4 < C4_DECAY_SEC:
+                    c4_alpha = max(0.0, 1.0 - age_c4 / C4_DECAY_SEC)
+                    if c4_alpha > 0.01:
+                        fading_c4 = (cand, c4_alpha)
+
         dead_list: list[tuple[float, float, QColor, int]] = []
         unspotted_q_list: list[tuple[float, float, int]] = []
         teammate_list: list[tuple[int, float, float, float, float, QColor]] = []
@@ -3118,7 +3373,7 @@ class TruePovOverlay(QWidget):
 
             if not p_alive:
                 dtick = self.death_ticks.get(p_id)
-                if dtick is None or (tick - dtick) > 2.2 * self.tickrate:
+                if dtick is None or (fade_tick - dtick) > DEATH_X_DECAY_SEC * self.tickrate:
                     continue
                 if not is_teammate and self.pov_mode and not is_spotted and p_id not in self.was_spotted_before_death:
                     continue
@@ -3130,11 +3385,18 @@ class TruePovOverlay(QWidget):
             if not is_teammate and self.pov_mode and not is_spotted:
                 info = self.last_seen.get(p_id)
                 if info is not None and not info["active"]:
-                    age = (tick - info["tick"]) / self.tickrate
-                    if 0 <= age <= Q_DECAY_SEC:
-                        ex, ey = self._world_to_map_px(info["x"], info["y"])
-                        alpha = int(255 * max(0.18, 1.0 - age / Q_DECAY_SEC))
-                        unspotted_q_list.append((ex, ey, alpha))
+                    if (
+                        fading_c4 is not None
+                        and fading_c4[0].get("carrier_id") == p_id
+                        and abs(fading_c4[0]["tick"] - info["tick"]) <= 4.0
+                    ):
+                        continue
+                    age = max(0.0, (fade_tick - info["tick"]) / self.tickrate)
+                    if age < Q_DECAY_SEC:
+                        alpha = int(255 * max(0.0, 1.0 - age / Q_DECAY_SEC))
+                        if alpha > 0:
+                            ex, ey = self._world_to_map_px(info["x"], info["y"])
+                            unspotted_q_list.append((ex, ey, alpha))
                 continue
 
             is_carrier = c4_state == "carried" and p_id == c4_carrier_id
@@ -3203,16 +3465,16 @@ class TruePovOverlay(QWidget):
             painter.setPen(Qt.NoPen)
             cone = QPainterPath()
             cone.moveTo(0, 0)
-            cone.arcTo(-cone_r, -cone_r, cone_r * 2, cone_r * 2, -26, 52)
+            cone.arcTo(-cone_r, -cone_r, cone_r * 2, cone_r * 2, -POV_CONE_FOV_DEG / 2.0, POV_CONE_FOV_DEG)
             cone.closeSubpath()
             painter.drawPath(cone)
             painter.restore()
 
         for mx, my, color, dtick in dead_list:
-            x_alpha = 240
-            age_s = (tick - dtick) / self.tickrate
-            if age_s > 1.4:
-                x_alpha = max(40, int(240 * (1.0 - (age_s - 1.4) / 0.8)))
+            age_s = max(0.0, (fade_tick - dtick) / self.tickrate)
+            x_alpha = int(240 * max(0.0, 1.0 - age_s / DEATH_X_DECAY_SEC))
+            if x_alpha <= 0:
+                continue
             x_color = QColor(color.red(), color.green(), color.blue(), x_alpha)
             painter.save()
             painter.translate(mx, my)
@@ -3286,7 +3548,7 @@ class TruePovOverlay(QWidget):
             _, c4_x, c4_y, c4_z, _ = c4_info
             c4_visible = True
             if self.pov_mode and pov_team == 3 and c4_state == "dropped":
-                c4_visible = self._is_point_visible_to_team(c4_x, c4_y, c4_z, p_states, pov_team)
+                c4_visible = dropped_visible_now
             if c4_visible:
                 bx, by = self._world_to_map_px(c4_x, c4_y)
                 outside, sx_c, sy_c = is_outside_circle(bx, by)
@@ -3300,6 +3562,28 @@ class TruePovOverlay(QWidget):
                     c4_style = "planted" if c4_state == "planted" else ("dropped_ct" if pov_team == 3 else "dropped_t")
                     self._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, c4_style, tick)
                     painter.restore()
+
+        if fading_c4 is not None:
+            c4_rec, c4_alpha = fading_c4
+            bx, by = self._world_to_map_px(c4_rec["x"], c4_rec["y"])
+            outside, sx_c, sy_c = is_outside_circle(bx, by)
+            if outside:
+                c4_clamps.append((sx_c, sy_c, QColor(245, 52, 42, int(255 * c4_alpha))))
+            else:
+                painter.save()
+                painter.translate(bx, by)
+                painter.rotate(-rot_deg)
+                self._draw_c4_pack(
+                    painter,
+                    0.0,
+                    0.0,
+                    dot_r * 1.45,
+                    c4_rec["style"],
+                    tick,
+                    alpha=c4_alpha,
+                    show_pulse=False,
+                )
+                painter.restore()
 
         painter.restore()
         painter.setClipping(False)
@@ -3324,7 +3608,7 @@ class TruePovOverlay(QWidget):
             painter.rotate(math.degrees(ang))
             tri = QPolygonF([QPointF(7.0, 0), QPointF(-5.0, -5.0), QPointF(-5.0, 5.0)])
             painter.setBrush(c_color)
-            painter.setPen(QPen(QColor(15, 18, 22, 220), 1.1))
+            painter.setPen(QPen(QColor(15, 18, 22, int(220 * c_color.alpha() / 255)), 1.1))
             painter.drawPolygon(tri)
             painter.restore()
 

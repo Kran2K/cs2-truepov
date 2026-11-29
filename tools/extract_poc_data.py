@@ -569,12 +569,15 @@ def parse_demo(
     )
     _report_progress(progress_cb, 25, last_pct)
 
+    round_start_ticks: list[int] = []
     round_start_exclude: set[int] = set()
     if "round_start" in ev_map:
         for rt in _to_list(ev_map["round_start"].get("tick")):
             if not _is_na(rt):
                 ri = int(rt)
+                round_start_ticks.append(ri)
                 round_start_exclude.update((ri, ri + 1, ri + 2))
+    round_start_ticks.sort()
 
     freeze_ticks = (
         sorted(int(t) for t in _to_list(ev_map["round_freeze_end"].get("tick")))
@@ -589,12 +592,15 @@ def parse_demo(
     for r_i, end_tick in enumerate(valid_ends):
         prev_freezes = [ft for ft in freeze_ticks if ft < end_tick]
         start_tick = prev_freezes[-1] if prev_freezes else max(1, end_tick - 4000)
+        rs_pos = bisect.bisect_right(round_start_ticks, end_tick)
+        next_rs = round_start_ticks[rs_pos] if rs_pos < len(round_start_ticks) else None
         rounds.append(
             {
                 "id": r_i,
                 "start_tick": max(1, start_tick - 192),
                 "freeze_end_tick": start_tick,
                 "end_tick": min(end_tick + 128, max_end_tick + 128),
+                "next_round_start_tick": next_rs,
             }
         )
 
@@ -1114,7 +1120,16 @@ def parse_demo(
             v_team = _team_at_tick(v_idx, t_i)
             if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
                 continue
-            if rounds and not any(r["start_tick"] - 320 <= t_i <= r["end_tick"] + 192 for r in rounds):
+            if rounds and not any(
+                r["start_tick"] - 320
+                <= t_i
+                <= (
+                    max(r["end_tick"] + 192, int(r["next_round_start_tick"]) - 1)
+                    if r.get("next_round_start_tick") is not None
+                    else r["end_tick"] + 448
+                )
+                for r in rounds
+            ):
                 continue
             kills[a_idx].append(t_i)
         for i in range(n_players):
