@@ -25,7 +25,8 @@ Download the portable zip from [Releases](../../releases), extract it, and run `
 ## Requirements
 
 Requires Windows and Python 3.10+.
-CS2 must be set to Windowed or Fullscreen Windowed mode since this runs as an overlay.
+.NET 10 SDK (only for building).
+Counter Strike 2 must be set to Windowed or Fullscreen Windowed mode since this runs as an overlay.
 
 ## Usage
 <img width="422" height="327" alt="image" src="https://github.com/user-attachments/assets/7ae0dd2b-46be-497e-9604-777af4946277" />
@@ -41,10 +42,14 @@ The launcher sets `cl_drawhud_force_radar -1` to hide CS2's default radar. Run `
 
 ## Build
 
+Install python packages.
+
 ```bash
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 ```
+
+Build portable
 
 ```bash
 .venv\Scripts\python.exe tools/build_portable.py

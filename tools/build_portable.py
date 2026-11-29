@@ -192,6 +192,40 @@ def copy_maps():
     print(f"Copied {copied} map assets to {dst_maps}")
 
 
+def ensure_and_copy_c4_extractor():
+    src_dir = ROOT / "tools" / "c4_extractor"
+    csproj = src_dir / "c4_extractor.csproj"
+    prog = src_dir / "Program.cs"
+    exe_src = ROOT / "tools" / "c4_extractor.exe"
+
+    needs_build = not exe_src.exists()
+    if not needs_build and csproj.exists() and prog.exists():
+        exe_mtime = exe_src.stat().st_mtime
+        needs_build = csproj.stat().st_mtime > exe_mtime or prog.stat().st_mtime > exe_mtime
+
+    if needs_build and csproj.exists() and shutil.which("dotnet"):
+        pub_dir = ROOT / "tools" / "_c4_pub"
+        if pub_dir.exists():
+            shutil.rmtree(pub_dir, ignore_errors=True)
+        subprocess.run(
+            ["dotnet", "publish", str(csproj), "-c", "Release", "-o", str(pub_dir)],
+            cwd=str(ROOT),
+            check=True,
+        )
+        built_exe = pub_dir / "c4_extractor.exe"
+        if built_exe.exists():
+            shutil.move(str(built_exe), str(exe_src))
+        shutil.rmtree(pub_dir, ignore_errors=True)
+
+    if exe_src.is_file():
+        dst_tools = APP_OUT / "tools"
+        dst_tools.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exe_src, dst_tools / "c4_extractor.exe")
+        print(f"Copied c4_extractor.exe -> {dst_tools / 'c4_extractor.exe'}")
+    else:
+        print("WARNING: tools/c4_extractor.exe not found; C4 spot extraction will be disabled.")
+
+
 def clean_personal_state():
     for name in ("launcher_config.json", "overlay_config.json", "cache"):
         p = APP_OUT / name
@@ -327,6 +361,7 @@ def main():
     prune_pyside6(APP_OUT / "_internal")
     prune_pyarrow(APP_OUT / "_internal")
     copy_maps()
+    ensure_and_copy_c4_extractor()
     clean_personal_state()
     make_zip(zip_out)
     clean_build_artifacts()

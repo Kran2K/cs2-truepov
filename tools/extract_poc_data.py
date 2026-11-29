@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import threading
 import types
@@ -459,8 +460,72 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v9:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v10:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
+
+
+def find_c4_extractor() -> Path | None:
+    """Locate the bundled c4_extractor.exe helper."""
+    roots = [APP_DIR]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    for root in roots:
+        for rel in ("tools/c4_extractor.exe", "c4_extractor.exe"):
+            cand = root / rel
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _start_c4_extractor(dem_path: Path) -> subprocess.Popen | None:
+    """Start c4_extractor.exe in the background to parse C4 state/spotted masks in parallel."""
+    exe = find_c4_extractor()
+    if exe is None:
+        return None
+    kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        return subprocess.Popen([str(exe), str(dem_path)], **kwargs)
+    except OSError:
+        return None
+
+
+def _collect_c4_timeline(proc: subprocess.Popen | None, sid_to_idx: dict) -> list[list]:
+    """Wait for c4_extractor.exe and map SteamIDs to player indices."""
+    if proc is None:
+        return []
+    try:
+        out_bytes, _ = proc.communicate(timeout=60)
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return []
+    if proc.returncode != 0 or not out_bytes:
+        return []
+    try:
+        raw = json.loads(out_bytes.decode("utf-8"))
+    except Exception:
+        return []
+
+    sid_get = sid_to_idx.get
+    out: list[list] = []
+    for ev in raw.get("events") or ():
+        if len(ev) < 7:
+            continue
+        tk, st, x, y, z, carrier_sid, spot_sids = ev[:7]
+        c_idx = sid_get(str(carrier_sid), -1) if carrier_sid else -1
+        if c_idx is None:
+            c_idx = -1
+        sp_idxs = [si for s in (spot_sids or ()) if (si := sid_get(str(s))) is not None]
+        out.append([int(tk), str(st), float(x), float(y), float(z), int(c_idx), sp_idxs])
+    return out
 
 
 def _to_list(col) -> list:
@@ -542,6 +607,8 @@ def parse_demo(
             payload = json.loads(out_json.read_text(encoding="utf-8"))
             _report_progress(progress_cb, 100, last_pct)
             return payload, out_json
+
+    c4_proc = _start_c4_extractor(dem_path)
 
     parser = DemoParser(str(dem_path))
     header = parser.parse_header()
@@ -1183,6 +1250,8 @@ def parse_demo(
 
     _report_progress(progress_cb, 97, last_pct)
 
+    c4_timeline = _collect_c4_timeline(c4_proc, sid_to_idx)
+
     default_pov_idx = players[0]["idx"] if players else 0
     payload = {
         "demo": dem_path.name,
@@ -1193,6 +1262,7 @@ def parse_demo(
         "default_pov_idx": default_pov_idx,
         "rounds": rounds,
         "bomb_events": bomb_events,
+        "c4_timeline": c4_timeline,
         "frames": frames,
         "keystrokes": keystrokes,
         "has_keystrokes": has_keystrokes,
