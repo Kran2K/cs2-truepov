@@ -2,29 +2,33 @@
 
 POV radar and input overlays for CS2 demos. Drop a `.dem` (`.zst`, `.zip`) file into the launcher to start.
 
+<img width="1330" height="453" alt="image" src="https://github.com/user-attachments/assets/4d78dc1a-2f36-49ca-a339-a677d690bdf7" />
 CS2's default demo viewer shows a radar with both teams visible. TruePOV hides it via console and draws a simulated player radar on top, so you can see the exact radar info a player actually had in game.
 
 Other tools out there are mostly built for recording, paid, difficult to install, or closed source, and YouTube POV channels only let you watch demos the uploader picked. This is just a simple, open-source tool you can use on any demo.
 
 ## Features
+<img width="900" height="783" alt="image" src="https://github.com/user-attachments/assets/ad12874a-4761-40bb-9850-2539cc260a6b" />
 
 - **POV radar** — simulates an in game player radar instead of the spectator one
 - **Keystrokes** — Mouse / WASD / control / space / shift input display
-- **Velocity & accuracy graph** — check counter strafing and whether you stopped properly before shooting
+- **Velocity graph** — check counter strafing and whether you stopped properly before shooting
 - **Flash hit** — shows whether your flashes actually blinded enemies
 - **Player lock** — lock onto one player and auto skip
 
-## Usage
+## Download:
+
+Download the portable zip from [Releases](../../releases), extract it, and run `TruePOV.exe`
+
+## Requirements
 
 Requires Windows and Python 3.10+.
 CS2 must be set to Windowed or Fullscreen Windowed mode since this runs as an overlay.
 
-```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-```
+## Usage
+<img width="422" height="327" alt="image" src="https://github.com/user-attachments/assets/a54106fe-4778-4405-9c71-3ae7a1f250fc" />
 
-Run `Start_TruePOV.bat` or `.venv\Scripts\python.exe truepov_launcher.py`, drop a demo file, and click Watch.
+Run `TruePOV`, drop a demo file, and click Watch.
 
 - `F7` — toggle enemy visibility on/off
 - `F8` — settings / move and resize overlays
@@ -36,5 +40,16 @@ The launcher sets `cl_drawhud_force_radar -1` to hide CS2's default radar. Run `
 ## Build
 
 ```bash
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+```
+
+```bash
 .venv\Scripts\python.exe tools/build_portable.py
 ```
+
+## License
+
+Licensed under the [GPL-3.0](LICENSE) license.
+
+If you use this tool in videos or streams, linking this repo in the description is appreciated.
