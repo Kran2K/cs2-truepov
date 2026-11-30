@@ -66,6 +66,7 @@ DEATH_X_DYING_FADE_SEC = 5.5
 POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
 STEAMID64_BASE = 76561197960265728
+HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
 
 CS_COLORS = {
     "green": QColor(14, 158, 118),
@@ -893,6 +894,37 @@ class _DraggableHudOverlay(QWidget):
         self.overlay.settings_win.refresh_labels()
         self.update()
 
+    def _draw_hud_text(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        align: Qt.AlignmentFlag,
+        text: str,
+        px: float,
+        weight: QFont.Weight,
+        color: QColor,
+        s: float,
+        tight_vcenter: bool = False,
+    ):
+        s = max(0.01, s)
+        painter.save()
+        painter.scale(1.0 / s, 1.0 / s)
+        f = QFont()
+        f.setFamilies(HUD_FONT_FAMILIES)
+        f.setWeight(weight)
+        f.setPixelSize(max(7, int(round(px * s))))
+        f.setStyleStrategy(QFont.PreferAntialias)
+        s_rect = QRectF(rect.x() * s, rect.y() * s, rect.width() * s, rect.height() * s)
+        if tight_vcenter:
+            fm = QFontMetricsF(f)
+            tb = fm.tightBoundingRect(text)
+            v_off = -tb.center().y() - (fm.ascent() - fm.descent()) / 2.0
+            s_rect = s_rect.translated(0.0, v_off)
+        painter.setFont(f)
+        painter.setPen(color)
+        painter.drawText(s_rect, align, text)
+        painter.restore()
+
     def _draw_calib_chrome(
         self,
         painter: QPainter,
@@ -908,12 +940,8 @@ class _DraggableHudOverlay(QWidget):
         painter.drawRoundedRect(QRectF(0.5, 0.5, self.BASE_W - 1.0, self.BASE_H - 1.0), 4.0, 4.0)
 
         if self.HUD_TITLE:
-            tag_f = QFont("Segoe UI", 9, QFont.DemiBold)
-            tag_f.setPixelSize(9)
-            painter.setFont(tag_f)
-            painter.setPen(QColor("#b8c6d8"))
             t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(self.BASE_W), 12.0)
-            painter.drawText(t_rect, title_align, self.HUD_TITLE)
+            self._draw_hud_text(painter, t_rect, title_align, self.HUD_TITLE, 9.0, QFont.DemiBold, QColor("#b8c6d8"), s)
 
         grip = QRectF(self.BASE_W - 18.0, self.BASE_H - 18.0, 16.0, 16.0)
         painter.setBrush(QColor(31, 35, 41, 230))
@@ -948,7 +976,8 @@ class KeystrokeOverlay(_DraggableHudOverlay):
         active: bool,
         overlap_alert: bool,
         bg_alpha: int,
-        font_px: int = 13,
+        font_px: float = 13.0,
+        s: float = 1.0,
     ):
         if overlap_alert:
             fill = QColor(178, 72, 74, 235)
@@ -974,14 +1003,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
                 QPointF(rect.right() - 3.0, rect.top() + 1.5),
             )
 
-        f = QFont("Segoe UI", font_px, QFont.DemiBold)
-        f.setPixelSize(font_px)
-        fm = QFontMetricsF(f)
-        tb = fm.tightBoundingRect(label)
-        v_off = -tb.center().y() - (fm.ascent() - fm.descent()) / 2.0
-        painter.setFont(f)
-        painter.setPen(text_col)
-        painter.drawText(rect.translated(0.0, v_off), Qt.AlignCenter, label)
+        self._draw_hud_text(painter, rect, Qt.AlignCenter, label, font_px, QFont.DemiBold, text_col, s, tight_vcenter=True)
 
     def paintEvent(self, event):
         tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
@@ -990,6 +1012,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
         s = self.width() / float(self.BASE_W)
         painter.scale(s, s)
 
@@ -1000,25 +1023,30 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             (mask & (KEY_A | KEY_D)) == (KEY_A | KEY_D)
         )
 
-        self._draw_keycap(painter, QRectF(90.0, 4.0, 34.0, 34.0), "W", bool(mask & KEY_W), False, bg_alpha, 13)
+        self._draw_keycap(painter, QRectF(90.0, 4.0, 34.0, 34.0), "W", bool(mask & KEY_W), False, bg_alpha, 13.0, s)
 
-        self._draw_keycap(painter, QRectF(4.0, 42.0, 44.0, 34.0), "SHIFT", bool(mask & KEY_SHIFT), False, bg_alpha, 9)
-        self._draw_keycap(painter, QRectF(52.0, 42.0, 34.0, 34.0), "A", bool(mask & KEY_A), ad_overlap, bg_alpha, 13)
-        self._draw_keycap(painter, QRectF(90.0, 42.0, 34.0, 34.0), "S", bool(mask & KEY_S), False, bg_alpha, 13)
-        self._draw_keycap(painter, QRectF(128.0, 42.0, 34.0, 34.0), "D", bool(mask & KEY_D), ad_overlap, bg_alpha, 13)
+        self._draw_keycap(painter, QRectF(4.0, 42.0, 44.0, 34.0), "SHIFT", bool(mask & KEY_SHIFT), False, bg_alpha, 9.5, s)
+        self._draw_keycap(painter, QRectF(52.0, 42.0, 34.0, 34.0), "A", bool(mask & KEY_A), ad_overlap, bg_alpha, 13.0, s)
+        self._draw_keycap(painter, QRectF(90.0, 42.0, 34.0, 34.0), "S", bool(mask & KEY_S), False, bg_alpha, 13.0, s)
+        self._draw_keycap(painter, QRectF(128.0, 42.0, 34.0, 34.0), "D", bool(mask & KEY_D), ad_overlap, bg_alpha, 13.0, s)
 
-        self._draw_keycap(painter, QRectF(4.0, 80.0, 44.0, 24.0), "CTRL", bool(mask & KEY_CTRL), False, bg_alpha, 9)
-        self._draw_keycap(painter, QRectF(52.0, 80.0, 110.0, 24.0), "SPACE", bool(mask & KEY_SPACE), False, bg_alpha, 9)
+        self._draw_keycap(painter, QRectF(4.0, 80.0, 44.0, 24.0), "CTRL", bool(mask & KEY_CTRL), False, bg_alpha, 9.5, s)
+        self._draw_keycap(painter, QRectF(52.0, 80.0, 110.0, 24.0), "SPACE", bool(mask & KEY_SPACE), False, bg_alpha, 9.5, s)
 
-        self._draw_keycap(painter, QRectF(168.0, 62.0, 36.0, 42.0), "LMB", bool(mask & KEY_LMB), False, bg_alpha, 9)
-        self._draw_keycap(painter, QRectF(208.0, 62.0, 36.0, 42.0), "RMB", bool(mask & KEY_RMB), False, bg_alpha, 9)
+        self._draw_keycap(painter, QRectF(168.0, 62.0, 36.0, 42.0), "LMB", bool(mask & KEY_LMB), False, bg_alpha, 9.5, s)
+        self._draw_keycap(painter, QRectF(208.0, 62.0, 36.0, 42.0), "RMB", bool(mask & KEY_RMB), False, bg_alpha, 9.5, s)
 
         if self.overlay.calib_mode and not self.overlay.has_keystrokes:
-            hf = QFont("Segoe UI", 9)
-            hf.setPixelSize(9)
-            painter.setFont(hf)
-            painter.setPen(QColor("#e5a95c"))
-            painter.drawText(QRectF(168.0, 22.0, 76.0, 16.0), Qt.AlignRight | Qt.AlignVCenter, "No key data")
+            self._draw_hud_text(
+                painter,
+                QRectF(168.0, 22.0, 76.0, 16.0),
+                Qt.AlignRight | Qt.AlignVCenter,
+                "No key data",
+                9.0,
+                QFont.Normal,
+                QColor("#e5a95c"),
+                s,
+            )
 
         self._draw_calib_chrome(
             painter,
@@ -1052,6 +1080,7 @@ class StrafeOverlay(_DraggableHudOverlay):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
         s = self.width() / float(self.BASE_W)
         painter.scale(s, s)
 
@@ -1068,41 +1097,29 @@ class StrafeOverlay(_DraggableHudOverlay):
         speed_int = max(0, int(round(self.display_speed)))
         spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
 
-        f_spd = QFont("Segoe UI", 15, QFont.DemiBold)
-        f_spd.setPixelSize(15)
-        painter.setFont(f_spd)
-        painter.setPen(spd_col)
-        painter.drawText(QRectF(8.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int))
-
-        f_unit = QFont("Segoe UI", 10)
-        f_unit.setPixelSize(10)
-        painter.setFont(f_unit)
-        painter.setPen(QColor("#9aa4b2"))
-        painter.drawText(QRectF(37.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s")
+        self._draw_hud_text(painter, QRectF(8.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 15.0, QFont.DemiBold, spd_col, s)
+        self._draw_hud_text(painter, QRectF(37.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s", 10.0, QFont.Normal, QColor("#9aa4b2"), s)
 
         if not self.overlay.calib_mode:
-            f_cut = QFont("Segoe UI", 10)
-            f_cut.setPixelSize(10)
-            painter.setFont(f_cut)
-            painter.setPen(QColor("#7c8490"))
-            painter.drawText(
+            self._draw_hud_text(
+                painter,
                 QRectF(66.0, 7.0, 52.0, 16.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 f"≤{int(round(thresh_spd))}",
+                10.0,
+                QFont.Normal,
+                QColor("#7c8490"),
+                s,
             )
 
-        f_leg = QFont("Segoe UI", 9)
-        f_leg.setPixelSize(9)
-        painter.setFont(f_leg)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#487bb0"))
         painter.drawRoundedRect(QRectF(200.0, 12.0, 6.0, 6.0), 1.5, 1.5)
         painter.setBrush(QColor(196, 158, 92, 225))
         painter.drawRoundedRect(QRectF(222.0, 12.0, 6.0, 6.0), 1.5, 1.5)
 
-        painter.setPen(QColor("#9aa4b2"))
-        painter.drawText(QRectF(208.0, 7.0, 10.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A")
-        painter.drawText(QRectF(230.0, 7.0, 10.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D")
+        self._draw_hud_text(painter, QRectF(208.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
+        self._draw_hud_text(painter, QRectF(230.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
 
         bar_x, bar_y, bar_w, bar_h = 8.0, 27.0, 232.0, 4.0
         painter.setBrush(QColor(42, 46, 53, 200))
@@ -1203,6 +1220,7 @@ class FlashOverlay(_DraggableHudOverlay):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
         s = self.width() / float(self.BASE_W)
         painter.scale(s, s)
 
@@ -1220,21 +1238,9 @@ class FlashOverlay(_DraggableHudOverlay):
         painter.setBrush(QColor(229, 201, 122, fg_a))
         painter.drawRoundedRect(QRectF(9.0, 13.0, 6.0, 6.0), 1.5, 1.5)
 
-        f_lbl = QFont("Segoe UI", 11, QFont.DemiBold)
-        f_lbl.setPixelSize(11)
-        painter.setFont(f_lbl)
-        painter.setPen(QColor(240, 244, 248, fg_a))
-        painter.drawText(QRectF(20.0, 6.0, 58.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, "Flash Hit")
-
-        f_cnt = QFont("Segoe UI", 10, QFont.DemiBold)
-        f_cnt.setPixelSize(10)
-        painter.setFont(f_cnt)
-        painter.setPen(QColor(184, 198, 216, fg_a))
-        painter.drawText(QRectF(79.0, 7.0, 28.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, f"×{count}")
-
-        painter.setFont(f_lbl)
-        painter.setPen(QColor(240, 244, 248, fg_a))
-        painter.drawText(QRectF(122.0, 6.0, 48.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, f"{total_dur:.1f}s")
+        self._draw_hud_text(painter, QRectF(20.0, 6.0, 58.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, "Flash Hit", 11.0, QFont.DemiBold, QColor(240, 244, 248, fg_a), s)
+        self._draw_hud_text(painter, QRectF(79.0, 7.0, 28.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, f"×{count}", 10.0, QFont.DemiBold, QColor(184, 198, 216, fg_a), s)
+        self._draw_hud_text(painter, QRectF(122.0, 6.0, 48.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, f"{total_dur:.1f}s", 11.0, QFont.DemiBold, QColor(240, 244, 248, fg_a), s)
 
         bar_x, bar_y, bar_w, bar_h = 8.0, 29.0, 162.0, 3.5
         painter.setBrush(QColor(42, 46, 53, max(15, int(round(200 * fade_alpha)))))
