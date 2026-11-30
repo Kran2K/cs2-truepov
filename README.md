@@ -61,4 +61,4 @@ Build portable
 
 Licensed under the [GPL-3.0](LICENSE) license.
 
-If you use this tool in videos or streams, linking this repo in the description is appreciated.
+If you use this tool in videos or streams, linking [truepov.app](https://truepov.app/) is appreciated.
