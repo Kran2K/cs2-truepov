@@ -1944,6 +1944,7 @@ class TruePovOverlay(QWidget):
         self._menu_clear_streak = 0
         self._render_live_poses: dict[int, tuple[float, float, float, float]] = {}
         self._live_bomb: tuple[str, float, float, float, str] | None = None
+        self._glyph_path_cache: dict[tuple[str, int], QPainterPath] = {}
         self._lock_enabled: bool = False
         self._lock_target_sid: str = ""
         self._lock_target_idx: int | None = None
@@ -3388,15 +3389,31 @@ class TruePovOverlay(QWidget):
         painter.drawPolygon(tri)
         painter.restore()
 
+    def _get_glyph_path(self, text: str, pt_size: int) -> QPainterPath:
+        key = (text, pt_size)
+        cached = self._glyph_path_cache.get(key)
+        if cached is not None:
+            return cached
+        f = QFont("Segoe UI", pt_size, QFont.Bold)
+        f.setHintingPreference(QFont.PreferNoHinting)
+        path = QPainterPath()
+        path.addText(0.0, 0.0, f, text)
+        br = path.boundingRect()
+        if not br.isEmpty():
+            path.translate(-br.center().x(), -br.center().y())
+        self._glyph_path_cache[key] = path
+        return path
+
     def _draw_site_label(self, painter: QPainter, x: float, y: float, label: str, pt_size: int, clamped: bool):
+        path = self._get_glyph_path(label, pt_size)
         painter.save()
         painter.translate(x, y)
-        painter.setFont(QFont("Segoe UI", pt_size, QFont.Bold))
-        box = QRectF(-24, -24, 48, 48) if clamped else QRectF(-18, -18, 36, 36)
-        painter.setPen(QColor(0, 0, 0, 185))
-        painter.drawText(box.translated(1.2, 1.2), Qt.AlignCenter, label)
-        painter.setPen(QColor(204, 166, 98, 225))
-        painter.drawText(box, Qt.AlignCenter, label)
+        painter.setPen(Qt.NoPen)
+        painter.save()
+        painter.translate(1.2, 1.2)
+        painter.fillPath(path, QColor(0, 0, 0, 185))
+        painter.restore()
+        painter.fillPath(path, QColor(204, 166, 98, 225))
         painter.restore()
 
     def paintEvent(self, event):
@@ -3740,17 +3757,14 @@ class TruePovOverlay(QWidget):
             painter.drawLine(QPointF(s, -s), QPointF(-s, s))
             painter.restore()
 
+        q_pt = max(8, int(round(16 * icon_mul / ref_zoom)))
+        q_path = self._get_glyph_path("?", q_pt) if unspotted_q_list else None
         for ex, ey, alpha in unspotted_q_list:
             painter.save()
             painter.translate(ex, ey)
             painter.rotate(-rot_deg)
-            painter.setPen(QColor(255, 70, 70, alpha))
-            painter.setFont(QFont("Segoe UI", max(8, int(round(16 * icon_mul / ref_zoom))), QFont.Bold))
-            painter.drawText(
-                QRectF(-12 / ref_zoom, -12 / ref_zoom, 24 / ref_zoom, 24 / ref_zoom),
-                Qt.AlignCenter,
-                "?",
-            )
+            painter.setPen(Qt.NoPen)
+            painter.fillPath(q_path, QColor(255, 70, 70, alpha))
             painter.restore()
 
         for p_id, mx, my, pyaw, pz, color in teammate_list:
