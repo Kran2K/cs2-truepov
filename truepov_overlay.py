@@ -599,14 +599,44 @@ class NetconWorker(threading.Thread):
         self.stop_flag = False
         self._sock: socket.socket | None = None
         self._send_lock = threading.Lock()
+        self._radar_hidden = False
 
-    def send_cmd(self, cmd: str):
+    def send_cmd(self, cmd: str) -> bool:
         with self._send_lock:
             if self._sock:
                 try:
                     self._sock.sendall((cmd.strip() + "\n").encode("utf-8"))
+                    return True
                 except OSError:
                     pass
+        return False
+
+    def mark_radar_hidden(self):
+        with self._send_lock:
+            self._radar_hidden = True
+
+    def hide_radar(self) -> bool:
+        sent = self.send_cmd("cl_drawhud_force_radar -1")
+        if sent:
+            self.mark_radar_hidden()
+        return sent
+
+    def restore_radar(self) -> bool:
+        with self._send_lock:
+            if self._radar_hidden and self._sock:
+                try:
+                    self._sock.sendall(b"cl_drawhud_force_radar 0\n")
+                    self._radar_hidden = False
+                    return True
+                except OSError:
+                    pass
+        return False
+
+    def stop_and_restore(self):
+        restored = self.restore_radar()
+        self.stop_flag = True
+        if restored:
+            time.sleep(0.05)
 
     def run(self):
         while not self.stop_flag:
@@ -620,9 +650,10 @@ class NetconWorker(threading.Thread):
                     self.sync_state.netcon_connected = True
 
                 if self.auto_cvars:
-                    self.send_cmd(
+                    if self.send_cmd(
                         "cl_drawhud_force_radar -1; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
-                    )
+                    ):
+                        self.mark_radar_hidden()
 
                 while not self.stop_flag:
                     try:
@@ -2242,7 +2273,7 @@ class TruePovOverlay(QWidget):
             self.netcon.send_cmd("spec_lock_to_accountid 0")
         self._save_cfg()
         self._unregister_hotkeys()
-        self.netcon.stop_flag = True
+        self.netcon.stop_and_restore()
         self.settings_win.close()
         self.keystroke_overlay.close()
         self.strafe_overlay.close()

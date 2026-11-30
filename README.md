@@ -40,7 +40,7 @@ Run `TruePOV`, drop a demo file, and click Watch.
 
 Keep `-insecure` checked and close any anti-cheat before launching, just in case.
 
-The launcher sets `cl_drawhud_force_radar -1` to hide CS2's default radar. Run `cl_drawhud_force_radar 0` in the console to restore it when playing normal matches.
+The launcher sets `cl_drawhud_force_radar -1` while watching a demo and restores `cl_drawhud_force_radar 0` automatically when returning to the menu or closing TruePOV. If CS2 was closed mid-demo, run `cl_drawhud_force_radar 0` in the console before normal matches.
 
 ## Build
 

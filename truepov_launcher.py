@@ -737,9 +737,10 @@ class LauncherWindow(QWidget):
         self.calib_btn.setEnabled(True)
 
         if is_netcon_alive():
-            self.netcon.send_cmd(
+            if self.netcon.send_cmd(
                 f"cl_demo_predict 1; playdemo {rel_demo}; cl_drawhud_force_radar -1; spec_show_xray 0; cl_spec_show_bindings 0"
-            )
+            ):
+                self.netcon.mark_radar_hidden()
             self._watch_state = "launching"
             self._update_demo_info()
             self._set_status("Switching demo...")
@@ -779,9 +780,13 @@ class LauncherWindow(QWidget):
             activity = self.sync_state.activity
 
         if gsi_ok and activity != "menu":
+            if self._watch_state != "watching":
+                self.netcon.hide_radar()
             self._watch_state = "watching"
             self._set_status("Watching demo...")
         elif netcon_ok or gsi_ok:
+            if self._watch_state == "watching" and activity == "menu":
+                self.netcon.restore_radar()
             if self._watch_state == "launching" or (self._watch_state == "watching" and activity == "menu"):
                 self._watch_state = "connected"
                 self._set_status("CS2 Connected")
@@ -812,7 +817,7 @@ class LauncherWindow(QWidget):
         self._status_timer.stop()
         if self.chk_player_lock.isChecked():
             self.netcon.send_cmd("spec_lock_to_accountid 0")
-        self.netcon.stop_flag = True
+        self.netcon.stop_and_restore()
         if self.gsi_server is not None:
             threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
         if self.overlay is not None:
