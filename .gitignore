@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+cache/
+dist/
+build/
+*.spec
+*.dem
+*.dem.zst
+*.csv
+launcher_config.json
+overlay_config.json
+tools/c4_extractor/bin/
+tools/c4_extractor/obj/
+tools/c4_extractor.exe
+tools/_c4_pub/
