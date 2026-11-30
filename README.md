@@ -64,6 +64,10 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 
 See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for details on build provenance and signing scope.
 
+## Support
+
+If you find TruePOV useful, you can support development on [Ko-fi](https://ko-fi.com/kran2k).
+
 ## License
 
 Licensed under the [GPL-3.0](LICENSE) license.
