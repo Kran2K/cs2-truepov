@@ -62,6 +62,7 @@ CONFIG_PATH = BASE_DIR / "overlay_config.json"
 Q_DECAY_SEC = 5.0
 C4_DECAY_SEC = 8.0
 DEATH_X_DECAY_SEC = 3.0
+DEATH_X_DYING_FADE_SEC = 5.5
 POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
 STEAMID64_BASE = 76561197960265728
@@ -2922,8 +2923,16 @@ class TruePovOverlay(QWidget):
                 was_alive = prev_alive.get(p_id, p_alive)
                 if was_alive == 1 and p_alive == 0:
                     self.death_ticks[p_id] = t
-                    if p_team != pov_team and p_id in self.last_seen:
-                        self.was_spotted_before_death.add(p_id)
+                    if p_team != pov_team:
+                        spotted_at_death = any(s in teammates for s in spot_idxs)
+                        if not spotted_at_death and self.c4_per_frame and i < len(self.c4_per_frame):
+                            c4_f = self.c4_per_frame[i]
+                            if c4_f is not None and c4_f[0] == "carried" and c4_f[4] == p_id:
+                                spotted_at_death = any(s in teammates for s in c4_f[5])
+                        if spotted_at_death:
+                            self.was_spotted_before_death.add(p_id)
+                        else:
+                            self.was_spotted_before_death.discard(p_id)
                 elif was_alive == 0 and p_alive == 1:
                     self.death_ticks.pop(p_id, None)
                     self.was_spotted_before_death.discard(p_id)
@@ -2939,7 +2948,6 @@ class TruePovOverlay(QWidget):
                 spotted = any(s in teammates for s in spot_idxs)
                 if spotted and (cur_tick - t) <= max_win:
                     self.last_seen[p_id] = {"x": px, "y": py, "tick": t, "active": i == f_idx}
-                    self.was_spotted_before_death.add(p_id)
                 elif p_id in self.last_seen and i == f_idx:
                     self.last_seen[p_id]["active"] = False
 
@@ -3601,20 +3609,30 @@ class TruePovOverlay(QWidget):
             color = CS_COLORS.get(p_color, CS_COLORS["gray"]) if is_teammate else QColor(242, 48, 48)
 
             if not p_alive:
-                dtick = self.death_ticks.get(p_id)
-                if dtick is None or (fade_tick - dtick) > DEATH_X_DECAY_SEC * self.tickrate:
+                life_state = p[13] if len(p) > 13 else None
+                if life_state is not None and life_state != 1:
                     continue
-                if not is_teammate and self.pov_mode and not is_spotted and p_id not in self.was_spotted_before_death:
+                dtick = self.death_ticks.get(p_id)
+                if dtick is None:
+                    continue
+                if not is_teammate and self.pov_mode and p_id not in self.was_spotted_before_death:
                     continue
                 age_s = max(0.0, (fade_tick - dtick) / self.tickrate)
-                x_alpha = int(240 * max(0.0, 1.0 - age_s / DEATH_X_DECAY_SEC))
+                if life_state is not None:
+                    if age_s > max(Q_DECAY_SEC, DEATH_X_DECAY_SEC):
+                        continue
+                    x_alpha = int(240 * max(0.35, 1.0 - age_s / DEATH_X_DYING_FADE_SEC))
+                else:
+                    if age_s > DEATH_X_DECAY_SEC:
+                        continue
+                    x_alpha = int(240 * max(0.0, 1.0 - age_s / DEATH_X_DECAY_SEC))
                 if x_alpha <= 0:
                     continue
                 outside, sx_c, sy_c = is_outside_circle(mx, my)
                 if outside:
                     dead_clamps.append((sx_c, sy_c, QColor(color.red(), color.green(), color.blue(), x_alpha)))
                 else:
-                    dead_list.append((mx, my, color, dtick))
+                    dead_list.append((mx, my, color, x_alpha))
                 continue
 
             if not is_teammate and self.pov_mode and not is_spotted:
@@ -3709,9 +3727,7 @@ class TruePovOverlay(QWidget):
             painter.drawPath(cone)
             painter.restore()
 
-        for mx, my, color, dtick in dead_list:
-            age_s = max(0.0, (fade_tick - dtick) / self.tickrate)
-            x_alpha = int(240 * max(0.0, 1.0 - age_s / DEATH_X_DECAY_SEC))
+        for mx, my, color, x_alpha in dead_list:
             if x_alpha <= 0:
                 continue
             x_color = QColor(color.red(), color.green(), color.blue(), x_alpha)

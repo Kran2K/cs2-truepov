@@ -459,7 +459,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v10:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v11:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -686,6 +686,7 @@ def parse_demo(
             "yaw",
             "team_num",
             "is_alive",
+            "life_state",
             "player_color",
             "approximate_spotted_by",
             "inventory",
@@ -781,6 +782,7 @@ def parse_demo(
     yaws_col = _take_list(wanted_ticks_tbl.get("yaw"), sampled_indices, pa_idx)
     teams_col = _take_list(wanted_ticks_tbl.get("team_num"), sampled_indices, pa_idx)
     alives_col = _take_list(wanted_ticks_tbl.get("is_alive"), sampled_indices, pa_idx)
+    life_states_col = _take_list(wanted_ticks_tbl.get("life_state"), sampled_indices, pa_idx)
     colors_col = _take_list(wanted_ticks_tbl.get("player_color"), sampled_indices, pa_idx)
     spots_col = _take_list(wanted_ticks_tbl.get("approximate_spotted_by"), sampled_indices, pa_idx)
     invs_col = _take_list(wanted_ticks_tbl.get("inventory"), sampled_indices, pa_idx)
@@ -845,6 +847,8 @@ def parse_demo(
             yaw_raw = yaws_col[idx]
             team_raw = teams_col[idx]
             alive_raw = alives_col[idx]
+            ls_raw = life_states_col[idx]
+            life_state = (0 if alive_raw else 2) if (ls_raw is None or ls_raw != ls_raw) else int(ls_raw)
             col_raw = colors_col[idx]
             vx_raw = vxs_col[idx]
             vy_raw = vys_col[idx]
@@ -871,6 +875,7 @@ def parse_demo(
                     spd,
                     max_spd,
                     is_air,
+                    life_state,
                 ]
             )
         frames.append([cur_tick, 1 if cur_planted else 0, p_states])
