@@ -27,7 +27,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -377,27 +376,15 @@ class LauncherWindow(QWidget):
             QPushButton.sec:hover { background: #282d35; }
             QPushButton.sec:disabled { background: #1a1d22; color: #5b626e; border-color: #262a31; }
             QLineEdit { background: #1a1d22; border: 1px solid #2e333c; border-radius: 4px; padding: 4px 8px; }
-            QComboBox {
-                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
-                color: #dcdfe4; padding: 4px 8px;
-            }
-            QComboBox:hover { border-color: #487bb0; }
-            QComboBox:disabled { background: #1a1d22; color: #5b626e; border-color: #262a31; }
-            QComboBox::drop-down { border: none; width: 18px; }
-            QComboBox QAbstractItemView {
-                background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
-                selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
-            }
             """
         )
 
-        self.cfg = {"insecure": True, "extra_args": "", "player_lock_delay": 3}
+        self.cfg = {"insecure": True, "extra_args": ""}
         if LAUNCHER_CFG_PATH.exists():
             try:
                 loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
                 self.cfg["insecure"] = bool(loaded.get("insecure", True))
                 self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
-                self.cfg["player_lock_delay"] = max(2, min(5, int(loaded.get("player_lock_delay", 3))))
             except Exception:
                 pass
 
@@ -412,7 +399,6 @@ class LauncherWindow(QWidget):
         self._ready_raw_dem: Path | None = None
         self._watch_state = "idle"
         self._last_status_pair: tuple[str, str] | None = None
-        self._last_demo_info: str = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -439,47 +425,6 @@ class LauncherWindow(QWidget):
         btn_row.addWidget(self.calib_btn)
         root.addLayout(btn_row)
 
-        lock_row = QHBoxLayout()
-        self.chk_player_lock = QCheckBox("Player Lock")
-        self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
-        self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
-        lock_row.addWidget(self.chk_player_lock)
-
-        self.cmb_lock_player = QComboBox()
-        self.cmb_lock_player.addItem("Load a demo first", "")
-        self.cmb_lock_player.setEnabled(False)
-        self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
-        lock_row.addWidget(self.cmb_lock_player, 1)
-
-        self.cmb_lock_delay = QComboBox()
-        self.cmb_lock_delay.setFixedWidth(58)
-        self.cmb_lock_delay.setToolTip("Seconds used for death skip and round/kill lead-in.")
-        for sec in (2, 3, 4, 5):
-            self.cmb_lock_delay.addItem(f"{sec}s", sec)
-        d_idx = self.cmb_lock_delay.findData(int(self.cfg.get("player_lock_delay", 3)))
-        if d_idx >= 0:
-            self.cmb_lock_delay.setCurrentIndex(d_idx)
-        self.cmb_lock_delay.currentIndexChanged.connect(self._on_player_lock_changed)
-        lock_row.addWidget(self.cmb_lock_delay)
-        root.addLayout(lock_row)
-
-        remote_row = QHBoxLayout()
-        self.btn_prev_round = QPushButton("◀ Round")
-        self.btn_next_round = QPushButton("Round ▶")
-        self.btn_prev_kill = QPushButton("◀ Kill")
-        self.btn_next_kill = QPushButton("Kill ▶")
-        for btn, handler in (
-            (self.btn_prev_round, lambda: self._on_remote_round(-1)),
-            (self.btn_next_round, lambda: self._on_remote_round(1)),
-            (self.btn_prev_kill, lambda: self._on_remote_kill(-1)),
-            (self.btn_next_kill, lambda: self._on_remote_kill(1)),
-        ):
-            btn.setProperty("class", "sec")
-            btn.setEnabled(False)
-            btn.clicked.connect(handler)
-            remote_row.addWidget(btn, 1)
-        root.addLayout(remote_row)
-
         opt_row = QHBoxLayout()
         self.chk_insecure = QCheckBox("-insecure")
         self.chk_insecure.setChecked(bool(self.cfg["insecure"]))
@@ -498,21 +443,10 @@ class LauncherWindow(QWidget):
         opt_row.addWidget(self.args_edit, 1)
         root.addLayout(opt_row)
 
-        status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 0, 0, 0)
-        status_row.setSpacing(8)
-
-        self.demo_info_lbl = QLabel("")
-        self.demo_info_lbl.setStyleSheet("color: #9aa4b2; font-size: 11px;")
-        self.demo_info_lbl.setVisible(False)
-        status_row.addWidget(self.demo_info_lbl)
-
         self.status_lbl = QLabel("Ready")
         self.status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.status_lbl.setStyleSheet("color: #7c8490; font-size: 11px;")
-        status_row.addWidget(self.status_lbl, 1)
-
-        root.addLayout(status_row)
+        root.addWidget(self.status_lbl)
 
         self.demo_parsed.connect(self._on_demo_ready)
         self.parse_progress.connect(self._on_parse_progress)
@@ -537,22 +471,6 @@ class LauncherWindow(QWidget):
         self._last_status_pair = pair
         self.status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.status_lbl.setText(text)
-
-    def _update_demo_info(self):
-        text = ""
-        if self._watch_state == "watching" and self.overlay is not None and not self.drop_banner._parsing:
-            parts: list[str] = []
-            round_info = self.overlay.current_round_info()
-            if round_info is not None:
-                parts.append(f"Round {round_info[0]} / {round_info[1]}")
-            kill_info = self.overlay.current_locked_kill_info()
-            if kill_info is not None:
-                parts.append(f"Kill {kill_info[0]} / {kill_info[1]}")
-            text = "  ·  ".join(parts)
-        if text != self._last_demo_info:
-            self._last_demo_info = text
-            self.demo_info_lbl.setText(text)
-            self.demo_info_lbl.setVisible(bool(text))
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -587,7 +505,6 @@ class LauncherWindow(QWidget):
         self._ready_raw_dem = None
         self.watch_btn.setEnabled(False)
         self.drop_banner.set_parsing(dem_input.name, 0)
-        self._update_demo_info()
         self._set_status("Parsing... 0%")
 
         max_pct = [0]
@@ -647,74 +564,8 @@ class LauncherWindow(QWidget):
             bg_path if bg_path.exists() else None,
             match_line=match_line,
         )
-        self._populate_lock_players(data.get("players") or [])
         self.watch_btn.setEnabled(True)
         self._set_status("Ready — click Watch to launch CS2")
-
-    def _populate_lock_players(self, players: list[dict]):
-        prev_sid = str(self.cmb_lock_player.currentData() or "")
-        self.cmb_lock_player.blockSignals(True)
-        self.cmb_lock_player.clear()
-        if not players:
-            self.cmb_lock_player.addItem("No players found", "")
-            self.cmb_lock_player.setEnabled(False)
-            self.cmb_lock_player.blockSignals(False)
-            self._sync_player_lock()
-            return
-        ordered = sorted(
-            players,
-            key=lambda p: str(p.get("name", "")).lower(),
-        )
-        for p in ordered:
-            name = str(p.get("name", "Player"))
-            self.cmb_lock_player.addItem(name, str(p.get("steamid", "")))
-        if prev_sid:
-            idx = self.cmb_lock_player.findData(prev_sid)
-            if idx >= 0:
-                self.cmb_lock_player.setCurrentIndex(idx)
-        self.cmb_lock_player.setEnabled(True)
-        self.cmb_lock_player.blockSignals(False)
-        self._sync_player_lock()
-
-    def _update_remote_buttons(self):
-        has_rounds = self.overlay is not None and bool(self.overlay.rounds)
-        self.btn_prev_round.setEnabled(has_rounds)
-        self.btn_next_round.setEnabled(has_rounds)
-        lock_active = bool(self.overlay is not None and self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
-        has_kills = lock_active and self.overlay.locked_kill_count() > 0
-        self.btn_prev_kill.setEnabled(has_kills)
-        self.btn_next_kill.setEnabled(has_kills)
-
-    def _sync_player_lock(self):
-        if self.overlay is not None:
-            enabled = self.chk_player_lock.isChecked()
-            sid = str(self.cmb_lock_player.currentData() or "")
-            delay_sec = int(self.cmb_lock_delay.currentData() or 3)
-            self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec))
-        self._update_remote_buttons()
-        self._update_demo_info()
-
-    def _on_remote_round(self, delta: int):
-        if self.overlay is None:
-            return
-        res = self.overlay.jump_locked_round(delta)
-        if res is not None:
-            self._update_demo_info()
-
-    def _on_remote_kill(self, delta: int):
-        if self.overlay is None:
-            return
-        res = self.overlay.jump_locked_kill(delta)
-        if res is not None:
-            self._update_demo_info()
-        else:
-            self._set_status("No next kill" if delta > 0 else "No previous kill")
-
-    def _on_player_lock_changed(self):
-        delay_val = self.cmb_lock_delay.currentData()
-        if delay_val is not None:
-            self._save_launcher_cfg("player_lock_delay", int(delay_val))
-        self._sync_player_lock()
 
     def _on_watch_clicked(self):
         if self._ready_assets is None or self._ready_raw_dem is None:
@@ -733,7 +584,6 @@ class LauncherWindow(QWidget):
             self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
         else:
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
-        self._sync_player_lock()
         self.calib_btn.setEnabled(True)
 
         if is_netcon_alive():
@@ -742,7 +592,6 @@ class LauncherWindow(QWidget):
             ):
                 self.netcon.mark_radar_hidden()
             self._watch_state = "launching"
-            self._update_demo_info()
             self._set_status("Switching demo...")
         elif _is_cs2_running():
             self._set_status(
@@ -765,12 +614,10 @@ class LauncherWindow(QWidget):
                 cs2_exe = cs2_dir / "game" / "bin" / "win64" / "cs2.exe"
                 subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
             self._watch_state = "launching"
-            self._update_demo_info()
             self._set_status("Launching CS2...")
 
     def _poll_cs2_status(self):
         if self._watch_state == "idle" or self.drop_banner._parsing:
-            self._update_demo_info()
             return
 
         now = time.monotonic()
@@ -793,7 +640,6 @@ class LauncherWindow(QWidget):
         elif self._watch_state in ("connected", "watching") and not _is_cs2_running():
             self._watch_state = "idle"
             self._set_status("CS2 Closed")
-        self._update_demo_info()
 
     def _toggle_overlay_calib(self):
         if self.overlay:
@@ -815,7 +661,7 @@ class LauncherWindow(QWidget):
 
     def closeEvent(self, event):
         self._status_timer.stop()
-        if self.chk_player_lock.isChecked():
+        if self.overlay is not None and self.overlay._lock_enabled:
             self.netcon.send_cmd("spec_lock_to_accountid 0")
         self.netcon.stop_and_restore()
         if self.gsi_server is not None:

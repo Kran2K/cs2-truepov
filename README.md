@@ -36,7 +36,7 @@ Python 3.10+ & .NET 10 SDK (only if running or building from source)
 Run `TruePOV`, drop a demo file, and click Watch.
 
 - `F7` — toggle enemy visibility on/off
-- `F8` — settings / move and resize overlays
+- `F8` — settings, demo remote, and move/resize overlays
 
 Keep `-insecure` checked and close any anti-cheat before launching, just in case.
 

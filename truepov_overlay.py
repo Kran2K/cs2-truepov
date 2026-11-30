@@ -1638,6 +1638,251 @@ class RadarSettingsWindow(QWidget):
         self._drag_origin = None
 
 
+class DemoRemoteWindow(QWidget):
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__()
+        self.overlay = overlay
+        self._positioned_once = False
+        self._drag_origin = None
+        self._last_info_text: str | None = None
+        self._feedback_text = ""
+        self._feedback_until = 0.0
+
+        self.setObjectName("remoteRoot")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setStyleSheet(
+            """
+            QWidget#remoteRoot {
+                background-color: #15171a;
+                border: 1px solid #2c313a;
+            }
+            QLabel, QCheckBox {
+                background: transparent;
+                color: #dcdfe4;
+                font-family: "Segoe UI", sans-serif;
+                font-size: 12px;
+            }
+            QLabel.title { font-size: 12px; font-weight: 600; color: #e4e8ee; }
+            QPushButton {
+                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                padding: 5px 10px; color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
+            }
+            QPushButton:hover { background: #282d35; border-color: #487bb0; }
+            QPushButton:disabled { background: #181b20; color: #5b626e; border-color: #252932; }
+            QCheckBox { spacing: 5px; }
+            QComboBox {
+                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
+                padding: 3px 8px; min-height: 18px;
+            }
+            QComboBox:hover { border-color: #487bb0; }
+            QComboBox:disabled { background: #181b20; color: #7c8594; border-color: #252932; }
+            QComboBox::drop-down { border: none; width: 18px; }
+            QComboBox QAbstractItemView {
+                background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
+                selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
+            }
+            """
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(6)
+
+        hdr = QLabel("Demo Remote")
+        hdr.setProperty("class", "title")
+        hdr.setCursor(Qt.SizeAllCursor)
+        root.addWidget(hdr)
+
+        lock_row = QHBoxLayout()
+        self.chk_player_lock = QCheckBox("Player Lock")
+        self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
+        self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
+        lock_row.addWidget(self.chk_player_lock)
+
+        lock_row.addStretch(1)
+        lbl_delay = QLabel("Delay")
+        lbl_delay.setStyleSheet("color: #8c96a6; font-size: 11px;")
+        lock_row.addWidget(lbl_delay)
+
+        self.cmb_lock_delay = QComboBox()
+        self.cmb_lock_delay.setFixedWidth(56)
+        self.cmb_lock_delay.setToolTip("Seconds used for death skip and round/kill lead-in.")
+        for sec in (2, 3, 4, 5):
+            self.cmb_lock_delay.addItem(f"{sec}s", sec)
+        d_idx = self.cmb_lock_delay.findData(int(self.overlay.cfg.get("player_lock_delay", 3)))
+        if d_idx >= 0:
+            self.cmb_lock_delay.setCurrentIndex(d_idx)
+        self.cmb_lock_delay.currentIndexChanged.connect(self._on_player_lock_changed)
+        lock_row.addWidget(self.cmb_lock_delay)
+        root.addLayout(lock_row)
+
+        self.cmb_lock_player = QComboBox()
+        self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
+        root.addWidget(self.cmb_lock_player)
+
+        round_row = QHBoxLayout()
+        self.btn_prev_round = QPushButton("◀ Round")
+        self.btn_prev_round.clicked.connect(lambda: self._on_remote_round(-1))
+        round_row.addWidget(self.btn_prev_round, 1)
+
+        self.btn_next_round = QPushButton("Round ▶")
+        self.btn_next_round.clicked.connect(lambda: self._on_remote_round(1))
+        round_row.addWidget(self.btn_next_round, 1)
+        root.addLayout(round_row)
+
+        kill_row = QHBoxLayout()
+        self.btn_prev_kill = QPushButton("◀ Kill")
+        self.btn_prev_kill.setToolTip("Jump to previous kill of locked player")
+        self.btn_prev_kill.clicked.connect(lambda: self._on_remote_kill(-1))
+        kill_row.addWidget(self.btn_prev_kill, 1)
+
+        self.btn_next_kill = QPushButton("Kill ▶")
+        self.btn_next_kill.setToolTip("Jump to next kill of locked player")
+        self.btn_next_kill.clicked.connect(lambda: self._on_remote_kill(1))
+        kill_row.addWidget(self.btn_next_kill, 1)
+        root.addLayout(kill_row)
+
+        self.info_lbl = QLabel("")
+        self.info_lbl.setAlignment(Qt.AlignCenter)
+        self.info_lbl.setMinimumHeight(16)
+        self.info_lbl.setStyleSheet("color: #9aa4b2; font-size: 11px;")
+        root.addWidget(self.info_lbl)
+
+        self.setFixedWidth(284)
+        self.populate_players(self.overlay.players)
+
+    def populate_players(self, players: list[dict]):
+        prev_sid = str(self.cmb_lock_player.currentData() or "")
+        self.cmb_lock_player.blockSignals(True)
+        self.chk_player_lock.blockSignals(True)
+        self.cmb_lock_player.clear()
+
+        if not players:
+            self.cmb_lock_player.addItem("No players found", "")
+            self.cmb_lock_player.setEnabled(False)
+            self.chk_player_lock.setChecked(False)
+            self.chk_player_lock.setEnabled(False)
+        else:
+            ordered = sorted(players, key=lambda p: str(p.get("name", "")).lower())
+            for p in ordered:
+                self.cmb_lock_player.addItem(str(p.get("name", "Player")), str(p.get("steamid", "")))
+            idx = self.cmb_lock_player.findData(prev_sid) if prev_sid else -1
+            if idx >= 0:
+                self.cmb_lock_player.setCurrentIndex(idx)
+            else:
+                self.chk_player_lock.setChecked(False)
+                pov_pl = next((p for p in ordered if p.get("idx") == self.overlay.pov_idx), None)
+                if pov_pl is not None:
+                    pov_idx = self.cmb_lock_player.findData(str(pov_pl.get("steamid", "")))
+                    if pov_idx >= 0:
+                        self.cmb_lock_player.setCurrentIndex(pov_idx)
+            self.cmb_lock_player.setEnabled(True)
+            self.chk_player_lock.setEnabled(True)
+
+        self.cmb_lock_player.blockSignals(False)
+        self.chk_player_lock.blockSignals(False)
+        self._sync_player_lock()
+
+    def _sync_player_lock(self):
+        enabled = self.chk_player_lock.isChecked()
+        sid = str(self.cmb_lock_player.currentData() or "")
+        delay_sec = int(self.cmb_lock_delay.currentData() or 3)
+        self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec))
+        self._update_buttons()
+        self.refresh_info()
+
+    def _on_player_lock_changed(self):
+        delay_val = self.cmb_lock_delay.currentData()
+        if delay_val is not None:
+            clamped = max(2, min(5, int(delay_val)))
+            if int(self.overlay.cfg.get("player_lock_delay", 3)) != clamped:
+                self.overlay.cfg["player_lock_delay"] = clamped
+                self.overlay._save_cfg()
+        self._feedback_text = ""
+        self._feedback_until = 0.0
+        self._sync_player_lock()
+
+    def _update_buttons(self):
+        has_rounds = bool(self.overlay.rounds)
+        self.btn_prev_round.setEnabled(has_rounds)
+        self.btn_next_round.setEnabled(has_rounds)
+        lock_active = bool(self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
+        has_kills = lock_active and self.overlay.locked_kill_count() > 0
+        self.btn_prev_kill.setEnabled(has_kills)
+        self.btn_next_kill.setEnabled(has_kills)
+
+    def _set_feedback(self, text: str, duration: float = 1.8):
+        self._feedback_text = text
+        self._feedback_until = time.monotonic() + duration
+        self.refresh_info()
+
+    def refresh_info(self):
+        now = time.monotonic()
+        if self._feedback_text and now < self._feedback_until:
+            text = self._feedback_text
+        else:
+            self._feedback_text = ""
+            self._feedback_until = 0.0
+            parts: list[str] = []
+            round_info = self.overlay.current_round_info()
+            if round_info is not None:
+                parts.append(f"Round {round_info[0]} / {round_info[1]}")
+            kill_info = self.overlay.current_locked_kill_info()
+            if kill_info is not None:
+                parts.append(f"Kill {kill_info[0]} / {kill_info[1]}")
+            text = "  ·  ".join(parts)
+        if text != self._last_info_text:
+            self._last_info_text = text
+            self.info_lbl.setText(text)
+
+    def refresh_state(self):
+        delay_sec = max(2, min(5, int(self.overlay.cfg.get("player_lock_delay", 3))))
+        d_idx = self.cmb_lock_delay.findData(delay_sec)
+        if d_idx >= 0 and self.cmb_lock_delay.currentIndex() != d_idx:
+            self.cmb_lock_delay.blockSignals(True)
+            self.cmb_lock_delay.setCurrentIndex(d_idx)
+            self.cmb_lock_delay.blockSignals(False)
+        self._update_buttons()
+        self.refresh_info()
+
+    def _on_remote_round(self, delta: int):
+        self._feedback_text = ""
+        self._feedback_until = 0.0
+        self.overlay.jump_locked_round(delta)
+        self.refresh_info()
+
+    def _on_remote_kill(self, delta: int):
+        res = self.overlay.jump_locked_kill(delta)
+        if res is not None:
+            self._feedback_text = ""
+            self._feedback_until = 0.0
+            self.refresh_info()
+        else:
+            self._set_feedback("No next kill" if delta > 0 else "No previous kill")
+
+    def position_beside(self, settings_win: RadarSettingsWindow):
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.adjustSize()
+        x = settings_win.x() + settings_win.width() + 12
+        if x + self.width() > screen.right() + 1:
+            x = max(screen.left(), settings_win.x() - self.width() - 12)
+        y = max(screen.top(), min(settings_win.y(), screen.bottom() + 1 - self.height()))
+        self.move(x, y)
+        self._positioned_once = True
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_origin)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_origin = None
+
+
 class TruePovOverlay(QWidget):
     def __init__(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None, sync_state: SyncState, netcon: NetconWorker):
         super().__init__()
@@ -1673,6 +1918,7 @@ class TruePovOverlay(QWidget):
             "flash_rel_y": 0.74,
             "flash_scale": 1.00,
             "hud_color": 1,
+            "player_lock_delay": 3,
         }
         if CONFIG_PATH.exists():
             try:
@@ -1680,6 +1926,7 @@ class TruePovOverlay(QWidget):
                 self.cfg.update({k: v for k, v in loaded.items() if k in self.cfg})
             except Exception:
                 pass
+        self.cfg["player_lock_delay"] = max(2, min(5, int(self.cfg.get("player_lock_delay", 3))))
 
         self.pov_mode = True
         self.calib_mode = False
@@ -1701,7 +1948,7 @@ class TruePovOverlay(QWidget):
         self._lock_target_idx: int | None = None
         self._lock_target_name: str = ""
         self._lock_target_accid: int | None = None
-        self._lock_skip_delay: float = 3.0
+        self._lock_skip_delay: float = float(self.cfg["player_lock_delay"])
         self._round_next_starts: list[int | None] = []
         self._lock_rounds: list[tuple[int, int, int | None, bool, int | None]] = []
         self._lock_kills: list[int] = []
@@ -1729,6 +1976,7 @@ class TruePovOverlay(QWidget):
         self.strafe_overlay = StrafeOverlay(self)
         self.flash_overlay = FlashOverlay(self)
         self.settings_win = RadarSettingsWindow(self)
+        self.remote_win = DemoRemoteWindow(self)
         self.show()
         self._apply_win32_styles(click_through=True)
         self._register_hotkeys()
@@ -1869,6 +2117,8 @@ class TruePovOverlay(QWidget):
                         p_names = dict(self.sync_state.gsi_player_names)
             spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, 0)
             cmds.append("spec_autodirector 0")
+            if self._lock_target_accid is not None:
+                cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
             if spec_cmd:
                 cmds.append(spec_cmd)
             cmds.append("spec_mode 2")
@@ -2021,9 +2271,16 @@ class TruePovOverlay(QWidget):
                 self._update_last_seen_and_deaths(cur_floor)
             self._refresh_hud_overlays()
             self.update()
+            with self.sync_state.lock:
+                obs_slots = dict(self.sync_state.gsi_observer_slots)
+                p_names = dict(self.sync_state.gsi_player_names)
+            spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, 0)
             cmds = ["spec_autodirector 0"]
             if self._lock_target_accid is not None:
                 cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
+            if spec_cmd:
+                cmds.append(spec_cmd)
+            cmds.append("spec_mode 2")
             self.netcon.send_cmd("; ".join(cmds))
         elif was_enabled:
             self.netcon.send_cmd("spec_lock_to_accountid 0")
@@ -2275,11 +2532,30 @@ class TruePovOverlay(QWidget):
         self._unregister_hotkeys()
         self.netcon.stop_and_restore()
         self.settings_win.close()
+        self.remote_win.close()
         self.keystroke_overlay.close()
         self.strafe_overlay.close()
         self.flash_overlay.close()
         self.close()
         QApplication.quit()
+
+    def _position_calib_windows(self):
+        cs_rect = find_cs2_client_rect()
+        if cs_rect:
+            rx, ry, rw, rh, _ = cs_rect
+        else:
+            sg = QApplication.primaryScreen().availableGeometry()
+            rx, ry, rw, rh = sg.left(), sg.top(), sg.width(), sg.height()
+        self.settings_win.adjustSize()
+        self.remote_win.adjustSize()
+        gap = 12
+        total_w = self.settings_win.width() + gap + self.remote_win.width()
+        sx = rx + max(0, (rw - total_w) // 2)
+        sy = ry + max(0, (rh - self.settings_win.height()) // 2)
+        self.settings_win.move(sx, sy)
+        self.remote_win.move(sx + self.settings_win.width() + gap, sy)
+        self.settings_win._positioned_once = True
+        self.remote_win._positioned_once = True
 
     def _toggle_calib_mode(self):
         self.calib_mode = not self.calib_mode
@@ -2293,12 +2569,22 @@ class TruePovOverlay(QWidget):
         self.flash_overlay.sync_calib_mode(self.calib_mode)
         if self.calib_mode:
             self.settings_win.refresh_labels()
-            if not self.settings_win._positioned_once:
-                self.settings_win.position_center()
+            self.remote_win.refresh_state()
+            if not self.settings_win._positioned_once and not self.remote_win._positioned_once:
+                self._position_calib_windows()
+            else:
+                if not self.settings_win._positioned_once:
+                    self.settings_win.position_center()
+                if not self.remote_win._positioned_once:
+                    self.remote_win.position_beside(self.settings_win)
             self.settings_win.show()
+            self.settings_win.raise_()
+            self.remote_win.show()
+            self.remote_win.raise_()
             self.activateWindow()
         else:
             self.settings_win.hide()
+            self.remote_win.hide()
             self._save_cfg()
         self._refresh_hud_overlays()
         if not self.calib_mode and self.flash_overlay.active_flash is None and self.flash_overlay.isVisible():
@@ -2327,6 +2613,8 @@ class TruePovOverlay(QWidget):
 
     def reload_demo(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
+        self.remote_win.populate_players(self.players)
+        self.remote_win.refresh_state()
         self.update()
 
     def _match_tick_from_gsi(
@@ -2873,6 +3161,8 @@ class TruePovOverlay(QWidget):
 
         self._refresh_hud_overlays()
         self._update_player_lock(now, gsi_ok, activity, obs_sid, obs_slots, p_names)
+        if self.calib_mode:
+            self.remote_win.refresh_info()
         if not self.calib_mode and cs_rect:
             if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_flash is not None:
                 self.flash_overlay.update_placement(cs_rect)
