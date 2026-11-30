@@ -1958,6 +1958,7 @@ class TruePovOverlay(QWidget):
         self._lock_target_accid: int | None = None
         self._lock_skip_delay: float = float(self.cfg["player_lock_delay"])
         self._round_next_starts: list[int | None] = []
+        self._round_start_ticks: list[int] = []
         self._lock_rounds: list[tuple[int, int, int | None, bool, int | None]] = []
         self._lock_kills: list[int] = []
         self._lock_last_kill_idx: int | None = None
@@ -2096,6 +2097,12 @@ class TruePovOverlay(QWidget):
                     return int(self.frames[fi][0])
             prev_map = cur_map
         return next_fe
+
+    def _current_round_start_tick(self, tick: int) -> int:
+        if not self._round_start_ticks:
+            return 0
+        pos = bisect.bisect_right(self._round_start_ticks, tick) - 1
+        return self._round_start_ticks[pos] if pos >= 0 else 0
 
     def _round_entry_tick(self, ri: int) -> int:
         r = self.rounds[ri]
@@ -2439,8 +2446,9 @@ class TruePovOverlay(QWidget):
         self._render_live_poses.clear()
         self._live_bomb = None
         self._live_has_weapons = False
-        self._build_c4_timeline(data.get("c4_timeline"))
         self._round_next_starts = [self._infer_next_round_start_tick(ri) for ri in range(len(self.rounds))]
+        self._round_start_ticks = sorted({t for t in self._round_next_starts if t is not None})
+        self._build_c4_timeline(data.get("c4_timeline"))
         self._rebuild_lock_schedule()
         if hasattr(self, "keystroke_overlay"):
             self._refresh_hud_overlays()
@@ -2453,7 +2461,9 @@ class TruePovOverlay(QWidget):
                 pos = bisect.bisect_right(c4_ticks, t) - 1
                 if pos < 0:
                     continue
-                _, st, bx, by, bz, c_idx, sp_idxs = c4_timeline[pos]
+                ev_tick, st, bx, by, bz, c_idx, sp_idxs = c4_timeline[pos]
+                if int(ev_tick) < self._current_round_start_tick(t):
+                    continue
                 if st == "none":
                     continue
                 if st == "carried" and c_idx >= 0:
@@ -2468,11 +2478,18 @@ class TruePovOverlay(QWidget):
         last_state = "none"
         last_carrier = -1
         prev_round_id = -1
+        prev_round_start = 0
         r_idx = 0
         n_rounds = len(self.rounds)
 
         for fi, f in enumerate(self.frames):
             t, is_planted, p_states = f
+            cur_round_start = self._current_round_start_tick(t)
+            if cur_round_start != prev_round_start:
+                last_xyz = None
+                last_state = "none"
+                last_carrier = -1
+                prev_round_start = cur_round_start
             while r_idx < n_rounds and t > self.rounds[r_idx]["end_tick"]:
                 r_idx += 1
             rid = self.rounds[r_idx]["id"] if (r_idx < n_rounds and self.rounds[r_idx]["start_tick"] <= t) else -1
@@ -2907,6 +2924,7 @@ class TruePovOverlay(QWidget):
 
     def _update_last_seen_and_deaths(self, f_idx: int):
         cur_tick = self.frames[f_idx][0]
+        round_start_tick = self._current_round_start_tick(cur_tick)
         max_win = int(max(Q_DECAY_SEC, DEATH_X_DECAY_SEC) * self.tickrate)
         self.last_seen.clear()
         self.last_seen_c4 = None
@@ -2914,7 +2932,11 @@ class TruePovOverlay(QWidget):
         self.death_ticks.clear()
 
         start_i = f_idx
-        while start_i > 0 and cur_tick - self.frames[start_i - 1][0] <= max_win:
+        while (
+            start_i > 0
+            and cur_tick - self.frames[start_i - 1][0] <= max_win
+            and self.frames[start_i - 1][0] >= round_start_tick
+        ):
             start_i -= 1
 
         prev_alive: dict[int, int] = {}
@@ -2964,7 +2986,7 @@ class TruePovOverlay(QWidget):
             c4_win = int(C4_DECAY_SEC * self.tickrate)
             for i in range(f_idx, -1, -1):
                 t_i, _, p_states_i = self.frames[i]
-                if cur_tick - t_i > c4_win:
+                if t_i < round_start_tick or cur_tick - t_i > c4_win:
                     break
                 c4_f = self.c4_per_frame[i]
                 if c4_f is None:
@@ -3586,6 +3608,7 @@ class TruePovOverlay(QWidget):
             c4_carrier_id = c4_info[4] if c4_info is not None else -1
 
         fade_tick = self._exact_tick if self._exact_tick > 0 else tick
+        fade_round_start = self._current_round_start_tick(int(fade_tick))
         ground_c4_visible_now = False
         enemy_carrier_spotted_now = False
         if c4_info is not None and self.pov_mode and pov_team == 3:
@@ -3606,6 +3629,7 @@ class TruePovOverlay(QWidget):
             and not ground_c4_visible_now
             and not enemy_carrier_spotted_now
             and self.last_seen_c4 is not None
+            and self.last_seen_c4["tick"] >= fade_round_start
             and self.last_seen_c4["tick"] <= fade_tick + 4.0
         ):
             age_c4 = max(0.0, (fade_tick - self.last_seen_c4["tick"]) / self.tickrate)
@@ -3636,7 +3660,7 @@ class TruePovOverlay(QWidget):
                 if life_state is not None and life_state != 1:
                     continue
                 dtick = self.death_ticks.get(p_id)
-                if dtick is None:
+                if dtick is None or dtick < fade_round_start:
                     continue
                 if not is_teammate and self.pov_mode and p_id not in self.was_spotted_before_death:
                     continue
@@ -3660,7 +3684,7 @@ class TruePovOverlay(QWidget):
 
             if not is_teammate and self.pov_mode and not is_spotted:
                 info = self.last_seen.get(p_id)
-                if info is not None and not info["active"]:
+                if info is not None and not info["active"] and info["tick"] >= fade_round_start:
                     if (
                         fading_c4 is not None
                         and fading_c4[0].get("carrier_id") == p_id
