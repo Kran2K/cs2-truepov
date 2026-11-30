@@ -658,7 +658,6 @@ _RADAR_MIP_SIZES = (1024, 724, 512, 362, 256, 181)
 
 
 def _build_radar_mipmaps(pixmap: QPixmap | None) -> list[tuple[int, QPixmap]]:
-    """Precompute smooth downscaled mipmaps so zoomed-out/rotated radar draws without aliasing."""
     if pixmap is None or pixmap.isNull():
         return []
     max_dim = max(pixmap.width(), pixmap.height())
@@ -677,7 +676,6 @@ def _pick_radar_mipmap(
     fallback: QPixmap,
     target_px: float,
 ) -> QPixmap:
-    """Select the smallest mipmap >= ~target_px so bilinear scaling stays <= ~1.4x."""
     if not mipmaps:
         return fallback
     threshold = target_px * 0.98
@@ -970,7 +968,6 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             (mask & (KEY_A | KEY_D)) == (KEY_A | KEY_D)
         )
 
-        # Balanced real-keyboard cluster (WASD + Shift/Ctrl on left + full-width Space)
         self._draw_keycap(painter, QRectF(90.0, 4.0, 34.0, 34.0), "W", bool(mask & KEY_W), False, bg_alpha, 13)
 
         self._draw_keycap(painter, QRectF(4.0, 42.0, 44.0, 34.0), "SHIFT", bool(mask & KEY_SHIFT), False, bg_alpha, 9)
@@ -981,7 +978,6 @@ class KeystrokeOverlay(_DraggableHudOverlay):
         self._draw_keycap(painter, QRectF(4.0, 80.0, 44.0, 24.0), "CTRL", bool(mask & KEY_CTRL), False, bg_alpha, 9)
         self._draw_keycap(painter, QRectF(52.0, 80.0, 110.0, 24.0), "SPACE", bool(mask & KEY_SPACE), False, bg_alpha, 9)
 
-        # Right mouse buttons (bottom-aligned with Space/Ctrl row)
         self._draw_keycap(painter, QRectF(168.0, 62.0, 36.0, 42.0), "LMB", bool(mask & KEY_LMB), False, bg_alpha, 9)
         self._draw_keycap(painter, QRectF(208.0, 62.0, 36.0, 42.0), "RMB", bool(mask & KEY_RMB), False, bg_alpha, 9)
 
@@ -1037,7 +1033,6 @@ class StrafeOverlay(_DraggableHudOverlay):
 
         thresh_spd = self.weapon_max_speed * ACCURATE_SPEED_RATIO
 
-        # Top row: horizontal speed (left), shot accuracy / weapon cutoff (middle), A/D/window legend (right)
         speed_int = max(0, int(round(self.display_speed)))
         spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
 
@@ -1077,7 +1072,6 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.drawText(QRectF(208.0, 7.0, 10.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A")
         painter.drawText(QRectF(230.0, 7.0, 10.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D")
 
-        # Middle: slim velocity bar (0..250 u/s) with dynamic weapon 34% accuracy tick & max-speed ceiling
         bar_x, bar_y, bar_w, bar_h = 8.0, 27.0, 232.0, 4.0
         painter.setBrush(QColor(42, 46, 53, 200))
         painter.setPen(Qt.NoPen)
@@ -1103,7 +1097,6 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.setPen(QPen(QColor(224, 230, 238, 210), 1.2))
         painter.drawLine(QPointF(thresh_x, bar_y - 1.5), QPointF(thresh_x, bar_y + bar_h + 1.5))
 
-        # Bottom: 2.0s (128-tick) A/D strafe gap graph + shot accuracy markers
         tl_x, tl_y, tl_w, tl_h = 8.0, 36.0, 232.0, 14.0
         tl_rect = QRectF(tl_x, tl_y, tl_w, tl_h)
         painter.setBrush(QColor(26, 29, 34, 210))
@@ -1784,7 +1777,6 @@ class TruePovOverlay(QWidget):
             self._lock_rounds.append((r_start, r_end, death_tick, ever_alive, next_rs))
 
     def _infer_next_round_start_tick(self, ri: int) -> int | None:
-        """Return the tick when the next round starts (post-round ends and players respawn)."""
         if ri < 0 or ri + 1 >= len(self.rounds):
             return None
         r = self.rounds[ri]
@@ -2696,8 +2688,6 @@ class TruePovOverlay(QWidget):
                         self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
                 elif tick_diff < -16.0 or tick_diff > 64.0:
                     self._is_playing = False
-                if abs(tick_diff) > 32.0:
-                    self._last_run_noise_tick = -10**9
                 self.exact_frame = matched
                 self._anchor_tick = new_tick
                 self._anchor_ts = now

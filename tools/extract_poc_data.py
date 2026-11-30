@@ -6,7 +6,6 @@ import json
 import math
 import os
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -465,7 +464,6 @@ def get_cache_path(dem_path: Path) -> Path:
 
 
 def find_c4_extractor() -> Path | None:
-    """Locate the bundled c4_extractor.exe helper."""
     roots = [APP_DIR]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -479,7 +477,6 @@ def find_c4_extractor() -> Path | None:
 
 
 def _start_c4_extractor(dem_path: Path) -> subprocess.Popen | None:
-    """Start c4_extractor.exe in the background to parse C4 state/spotted masks in parallel."""
     exe = find_c4_extractor()
     if exe is None:
         return None
@@ -496,7 +493,6 @@ def _start_c4_extractor(dem_path: Path) -> subprocess.Popen | None:
 
 
 def _collect_c4_timeline(proc: subprocess.Popen | None, sid_to_idx: dict) -> list[list]:
-    """Wait for c4_extractor.exe and map SteamIDs to player indices."""
     if proc is None:
         return []
     try:

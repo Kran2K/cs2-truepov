@@ -249,7 +249,6 @@ def folder_size_bytes(path: Path) -> int:
 
 
 def _run_git(args: list[str]) -> str | None:
-    """Run a git subcommand in ROOT and return stripped stdout, or None on failure."""
     try:
         res = subprocess.run(
             ["git", *args],
@@ -269,7 +268,6 @@ def _run_git(args: list[str]) -> str | None:
 
 
 def get_latest_git_tag() -> str | None:
-    """Return the latest git tag reachable from HEAD, or the highest version tag."""
     nearest = _run_git(["describe", "--tags", "--abbrev=0"])
     if nearest:
         points = _run_git(["-c", "versionsort.suffix=-", "tag", "--points-at", f"{nearest}^{{commit}}", "--sort=-v:refname"])
@@ -290,12 +288,10 @@ def get_latest_git_tag() -> str | None:
 
 
 def sanitize_tag(tag: str) -> str:
-    """Sanitize a tag string so it is safe to embed in a Windows filename."""
     return re.sub(r'[\\/:*?"<>|]+', "_", tag.strip()).strip(" .")
 
 
 def resolve_zip_path(tag: str | None = None) -> tuple[Path, str | None]:
-    """Resolve the output zip path and effective tag name."""
     raw_tag = tag.strip() if tag and tag.strip() else get_latest_git_tag()
     if raw_tag:
         safe_tag = sanitize_tag(raw_tag)
