@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version tag override (e.g. v1.0.3)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build portable distribution
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tagArg = ""
+          if ($env:REF_TYPE -eq "tag" -and $env:REF_NAME) {
+            $tagArg = $env:REF_NAME
+          } elseif ($env:INPUT_TAG) {
+            $tagArg = $env:INPUT_TAG
+          }
+          if ($tagArg) {
+            python tools/build_portable.py --tag $tagArg
+          } else {
+            python tools/build_portable.py
+          }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $targets = @()
+          $targets += Get-ChildItem -Path "dist" -Filter "TruePOV_*.zip" -File
+          if (Test-Path "dist/TruePOV/TruePOV.exe") {
+            $targets += Get-Item "dist/TruePOV/TruePOV.exe"
+          }
+          if (Test-Path "dist/TruePOV/tools/c4_extractor.exe") {
+            $targets += Get-Item "dist/TruePOV/tools/c4_extractor.exe"
+          }
+          $lines = foreach ($f in $targets) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+          Get-Content "dist/SHA256SUMS.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: truepov-portable
+          path: |
+            dist/TruePOV_*.zip
+            dist/TruePOV/TruePOV.exe
+            dist/TruePOV/tools/c4_extractor.exe
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/TruePOV_*.zip
+            dist/SHA256SUMS.txt
