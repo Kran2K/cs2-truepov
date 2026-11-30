@@ -10,13 +10,14 @@ Other tools out there are mostly built for recording, paid, difficult to install
 Use it to review your own demos, study your favorite players' POVs, or record demos for YouTube.
 
 ## Features
-<img width="900" height="783" alt="image" src="https://github.com/user-attachments/assets/ad12874a-4761-40bb-9850-2539cc260a6b" />
+<img width="819" height="755" alt="image" src="https://github.com/user-attachments/assets/892b3b08-f6eb-483d-9c5a-9f1b6c5f725f" />
 
 - **POV radar** — simulates an in game player radar instead of the spectator one
 - **Keystrokes** — Mouse / WASD / control / space / shift input display
 - **Velocity graph** — check counter strafing and whether you stopped properly before shooting
 - **Flash hit** — shows whether your flashes actually blinded enemies
 - **Player lock** — lock onto one player and auto skip
+- **Demo remote** — jump between rounds and kills or manage player lock in game
 
 ## Download:
 
@@ -31,7 +32,7 @@ Counter-Strike 2 in Windowed or Fullscreen Windowed mode (required for overlay)
 Python 3.10+ & .NET 10 SDK (only if running or building from source)
 
 ## Usage
-<img width="422" height="327" alt="image" src="https://github.com/user-attachments/assets/7ae0dd2b-46be-497e-9604-777af4946277" />
+<img width="422" height="253" alt="image" src="https://github.com/user-attachments/assets/4c53f875-51f5-4b65-9bb5-349dae5a2901" />
 
 Run `TruePOV`, drop a demo file, and click Watch.
 
