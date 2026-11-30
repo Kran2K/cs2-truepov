@@ -235,6 +235,16 @@ def clean_personal_state():
             p.unlink(missing_ok=True)
 
 
+def write_version_file(tag: str | None) -> None:
+    if not tag or not tag.strip():
+        return
+    clean_tag = tag.strip()
+    dst = APP_OUT / "_internal" / "version.txt"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(f"{clean_tag}\n", encoding="utf-8")
+    print(f"Wrote version file: {dst} ({clean_tag})")
+
+
 def clean_build_artifacts():
     build_dir = ROOT / "build"
     if build_dir.is_dir():
@@ -356,6 +366,7 @@ def main():
 
     prune_pyside6(APP_OUT / "_internal")
     prune_pyarrow(APP_OUT / "_internal")
+    write_version_file(resolved_tag)
     copy_maps()
     ensure_and_copy_c4_extractor()
     clean_personal_state()

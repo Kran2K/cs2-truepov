@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -59,6 +62,95 @@ from truepov_overlay import (
 APP_DIR = get_app_dir()
 MAPS_DIR = APP_DIR / "maps"
 LAUNCHER_CFG_PATH = APP_DIR / "launcher_config.json"
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Kran2K/cs2-truepov/releases/latest"
+UPDATE_DOWNLOAD_URL = "https://truepov.app/"
+_VERSION_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$")
+
+
+def get_app_version() -> str | None:
+    """Return embedded release tag or git tag when running from source."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "version.txt")
+    candidates.append(APP_DIR / "_internal" / "version.txt")
+    candidates.append(APP_DIR / "version.txt")
+    for p in candidates:
+        try:
+            if p.is_file():
+                txt = p.read_text(encoding="utf-8").strip()
+                if txt:
+                    return txt
+        except OSError:
+            pass
+
+    if not getattr(sys, "frozen", False):
+        try:
+            res = subprocess.run(
+                ["git", "describe", "--tags", "--abbrev=0"],
+                cwd=str(APP_DIR),
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+        except Exception:
+            pass
+    return None
+
+
+def _parse_version(ver: str | None) -> tuple[tuple[int, int, int], int, tuple] | None:
+    if not ver:
+        return None
+    m = _VERSION_RE.match(ver.strip())
+    if not m:
+        return None
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    patch = int(m.group(3) or 0)
+    pre_raw = m.group(4)
+    if pre_raw is None:
+        is_stable = 1
+        pre_key: tuple = ()
+    else:
+        is_stable = 0
+        pre_key = tuple(
+            (0, int(part)) if part.isdigit() else (1, part.lower())
+            for part in re.split(r"[.-]", pre_raw)
+            if part
+        )
+    return ((major, minor, patch), is_stable, pre_key)
+
+
+def _is_newer_version(current: str | None, latest: str | None) -> bool:
+    parsed_cur = _parse_version(current)
+    parsed_lat = _parse_version(latest)
+    if parsed_cur is None or parsed_lat is None:
+        return False
+    return parsed_lat > parsed_cur
+
+
+def _fetch_latest_release_tag(current_version: str | None, timeout: float = 4.0) -> str | None:
+    try:
+        req = urllib.request.Request(
+            GITHUB_LATEST_RELEASE_URL,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"cs2-truepov/{current_version or 'dev'}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        if data.get("draft") or data.get("prerelease"):
+            return None
+        tag = str(data.get("tag_name") or "").strip()
+        return tag or None
+    except Exception:
+        return None
 
 
 def _find_icon_path() -> Path | None:
@@ -350,9 +442,12 @@ class LauncherWindow(QWidget):
     parse_progress = Signal(int, int)
     parse_error = Signal(int, str)
     remote_control = Signal(dict)
+    update_available = Signal(str)
 
     def __init__(self, initial_demo: Path | None = None):
         super().__init__()
+        self._closing = False
+        self._app_version = get_app_version()
         app = QApplication.instance()
         if app is not None and not isinstance(app.style(), _FastTooltipStyle):
             app.setStyle(_FastTooltipStyle(app.style()))
@@ -376,6 +471,18 @@ class LauncherWindow(QWidget):
             QPushButton.sec:hover { background: #282d35; }
             QPushButton.sec:disabled { background: #1a1d22; color: #5b626e; border-color: #262a31; }
             QLineEdit { background: #1a1d22; border: 1px solid #2e333c; border-radius: 4px; padding: 4px 8px; }
+            QFrame#updateBanner { background: #1b2a3a; border: 1px solid #35587c; border-radius: 5px; }
+            QFrame#updateBanner QLabel { background: transparent; border: none; color: #dbe8f5; font-size: 11px; font-weight: 600; }
+            QPushButton#updateDownloadBtn {
+                background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
+                padding: 3px 10px; font-size: 11px; font-weight: 600; color: #f0f4f8;
+            }
+            QPushButton#updateDownloadBtn:hover { background: #3d6da1; }
+            QPushButton#updateDismissBtn {
+                background: transparent; border: none; color: #8fa6bf;
+                padding: 0px 4px; font-size: 13px; font-weight: 600;
+            }
+            QPushButton#updateDismissBtn:hover { color: #e2ecf6; }
             """
         )
 
@@ -403,6 +510,30 @@ class LauncherWindow(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(8)
+
+        self.update_banner = QFrame(self)
+        self.update_banner.setObjectName("updateBanner")
+        banner_row = QHBoxLayout(self.update_banner)
+        banner_row.setContentsMargins(10, 5, 6, 5)
+        banner_row.setSpacing(8)
+        self.update_lbl = QLabel("")
+        banner_row.addWidget(self.update_lbl)
+        banner_row.addStretch(1)
+        dl_btn = QPushButton("Download")
+        dl_btn.setObjectName("updateDownloadBtn")
+        dl_btn.setCursor(Qt.PointingHandCursor)
+        dl_btn.setToolTip("Open truepov.app")
+        dl_btn.clicked.connect(lambda: webbrowser.open(UPDATE_DOWNLOAD_URL))
+        banner_row.addWidget(dl_btn)
+        dismiss_btn = QPushButton("×")
+        dismiss_btn.setObjectName("updateDismissBtn")
+        dismiss_btn.setFixedSize(20, 20)
+        dismiss_btn.setCursor(Qt.PointingHandCursor)
+        dismiss_btn.setToolTip("Dismiss")
+        dismiss_btn.clicked.connect(self._dismiss_update_banner)
+        banner_row.addWidget(dismiss_btn)
+        self.update_banner.setVisible(False)
+        root.addWidget(self.update_banner)
 
         self.drop_banner = DemoDropBanner(self)
         root.addWidget(self.drop_banner)
@@ -443,20 +574,30 @@ class LauncherWindow(QWidget):
         opt_row.addWidget(self.args_edit, 1)
         root.addLayout(opt_row)
 
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setSpacing(8)
+        self.version_lbl = QLabel(self._app_version or "dev")
+        self.version_lbl.setStyleSheet("color: #5f6773; font-size: 11px;")
+        footer_row.addWidget(self.version_lbl)
         self.status_lbl = QLabel("Ready")
         self.status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.status_lbl.setStyleSheet("color: #7c8490; font-size: 11px;")
-        root.addWidget(self.status_lbl)
+        footer_row.addWidget(self.status_lbl, 1)
+        root.addLayout(footer_row)
 
         self.demo_parsed.connect(self._on_demo_ready)
         self.parse_progress.connect(self._on_parse_progress)
         self.parse_error.connect(self._on_parse_error)
+        self.update_available.connect(self._on_update_available)
 
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._poll_cs2_status)
         self._status_timer.start(250)
 
         ensure_gsi_installed()
+        if _parse_version(self._app_version) is not None:
+            self._start_update_check()
         if initial_demo is not None:
             self.load_demo(initial_demo)
 
@@ -659,7 +800,29 @@ class LauncherWindow(QWidget):
             self.raise_()
             self.activateWindow()
 
+    def _start_update_check(self):
+        current = self._app_version
+
+        def worker():
+            latest = _fetch_latest_release_tag(current)
+            if latest and not self._closing and _is_newer_version(current, latest):
+                self.update_available.emit(latest)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_available(self, latest_tag: str):
+        if self._closing:
+            return
+        self.update_lbl.setText(f"Update available: {latest_tag}")
+        self.update_banner.setVisible(True)
+        self.resize(self.width(), max(self.height(), self.sizeHint().height()))
+
+    def _dismiss_update_banner(self):
+        self.update_banner.setVisible(False)
+        QTimer.singleShot(0, lambda: self.resize(self.width(), self.sizeHint().height()))
+
     def closeEvent(self, event):
+        self._closing = True
         self._status_timer.stop()
         if self.overlay is not None and self.overlay._lock_enabled:
             self.netcon.send_cmd("spec_lock_to_accountid 0")
