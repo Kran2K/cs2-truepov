@@ -58,6 +58,7 @@
       <nav class="site-nav" aria-label="Primary">
         <a href="#features">Features</a>
         <a href="#usage">Usage</a>
+        <a href="#faq">FAQ</a>
         <a href="https://github.com/Kran2K/cs2-truepov/releases">Releases</a>
         <a href="https://github.com/Kran2K/cs2-truepov">GitHub</a>
       </nav>
@@ -164,6 +165,29 @@
             </dd>
           </div>
         </dl>
+      </section>
+
+      <section id="faq" class="section">
+        <h2 class="section-label">Safety &amp; FAQ</h2>
+        <div class="faq-list">
+          <article class="faq-item">
+            <h3>Is TruePOV safe? Can it trigger VAC or anti-cheat?</h3>
+            <p>TruePOV does not read CS2 memory, modify game files, or inject DLLs. It parses your <code>.dem</code> file offline, syncs playback through Valve's official Game State Integration (GSI) and <code>-netconport</code>, and renders a separate transparent window on top of CS2.</p>
+            <p>The launcher keeps <code>-insecure</code> enabled by default so demo playback stays completely separate from VAC-secured servers. Close third-party anti-cheats (such as FACEIT AC) before watching demos, and exit TruePOV before queuing for normal matches.</p>
+          </article>
+          <article class="faq-item">
+            <h3>Why does Windows SmartScreen warn about TruePOV.exe?</h3>
+            <p>Portable builds are not signed with a paid code-signing certificate, so Windows Defender SmartScreen may show an "Unknown publisher" prompt on first run. Click <strong>More info</strong> &rarr; <strong>Run anyway</strong>, or build it yourself from source using <code>tools/build_portable.py</code>.</p>
+          </article>
+          <article class="faq-item">
+            <h3>How can I verify the release files?</h3>
+            <p>The entire codebase is open source under GPL-3.0 on <a href="https://github.com/Kran2K/cs2-truepov">GitHub</a>. You can check the SHA-256 digest and any VirusTotal scan links posted on each <a href="https://github.com/Kran2K/cs2-truepov/releases/latest">GitHub Release</a>, or scan the zip and executables yourself before running.</p>
+          </article>
+          <article class="faq-item">
+            <h3>Where do I get demo files?</h3>
+            <p>Download pro demos from HLTV, your FACEIT match room (<code>.dem.zst</code> files work directly without extracting), or CS2's Watch tab (<code>csgo/replays</code>). Drop any <code>.dem</code>, <code>.dem.zst</code>, or <code>.zip</code> file into the launcher.</p>
+          </article>
+        </div>
       </section>
     </main>
 

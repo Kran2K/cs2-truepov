@@ -365,6 +365,45 @@ kbd {
   gap: 8px 12px;
 }
 
+/* FAQ */
+.faq-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.faq-item {
+  border-top: 1px solid var(--border-hairline);
+  padding: 20px 0;
+}
+
+.faq-item:last-child {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.faq-item h3 {
+  margin: 0 0 8px;
+  color: var(--text-heading);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.faq-item p {
+  margin: 0;
+  max-width: 68ch;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.faq-item p + p {
+  margin-top: 10px;
+}
+
+.faq-item strong {
+  color: var(--text-heading);
+  font-weight: 600;
+}
+
 /* Footer */
 .site-footer {
   margin-top: 72px;
