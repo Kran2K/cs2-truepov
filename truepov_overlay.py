@@ -308,6 +308,7 @@ class SyncState:
     gsi_has_weapons: bool = False
     gsi_phase: str = ""
     gsi_phase_ends_in: float = -1.0
+    gsi_phase_ts: float = 0.0
     gsi_timer_seq: int = 0
     gsi_timer_delta_sec: float = 0.0
     gsi_timer_wall_dt: float = 0.0
@@ -572,6 +573,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                         self.sync_state.gsi_timer_ts = now
                     self.sync_state.gsi_phase = cur_phase
                     self.sync_state.gsi_phase_ends_in = ends_f
+                    self.sync_state.gsi_phase_ts = now
 
     def log_message(self, format, *args):
         return
@@ -1965,6 +1967,9 @@ class TruePovOverlay(QWidget):
         self._lock_jump_cooldown_until: float = 0.0
         self._lock_pending_target_tick: int | None = None
         self._lock_jump_sent_ts: float = 0.0
+        self._lock_auto_jumped_target: int | None = None
+        self._lock_auto_jumped_ts: float = 0.0
+        self._lock_auto_jump_retries: int = 0
         self._lock_last_enforce_ts: float = 0.0
         self._lock_last_mode_ts: float = 0.0
         self._lock_spec_attempt: int = 0
@@ -2027,6 +2032,9 @@ class TruePovOverlay(QWidget):
         self._lock_jump_cooldown_until = 0.0
         self._lock_pending_target_tick = None
         self._lock_jump_sent_ts = 0.0
+        self._lock_auto_jumped_target = None
+        self._lock_auto_jumped_ts = 0.0
+        self._lock_auto_jump_retries = 0
         self._lock_spec_attempt = 0
         self._lock_target_idx = self.sid_to_idx.get(self._lock_target_sid) if self._lock_target_sid else None
         if self._lock_target_idx is None:
@@ -2140,7 +2148,7 @@ class TruePovOverlay(QWidget):
         self.netcon.send_cmd("; ".join(cmds))
         self._lock_pending_target_tick = target_tick
         self._lock_jump_sent_ts = now
-        self._lock_jump_cooldown_until = now + 2.5
+        self._lock_jump_cooldown_until = now + max(2.5, self._lock_skip_delay + 0.75)
         self._lock_last_enforce_ts = 0.0
 
     def locked_kill_count(self) -> int:
@@ -2152,7 +2160,7 @@ class TruePovOverlay(QWidget):
         cur_tick = int(round(self._exact_tick))
         pending = self._lock_pending_target_tick
         if pending is not None and now < self._lock_jump_cooldown_until:
-            arrived = self._pos_match_ts > self._lock_jump_sent_ts and abs(cur_tick - pending) <= 450
+            arrived = self._pos_match_ts > self._lock_jump_sent_ts and (pending - 96) <= cur_tick <= (pending + 450)
             if not arrived:
                 return pending
         return cur_tick
@@ -2223,6 +2231,8 @@ class TruePovOverlay(QWidget):
         target_ri = min(n_rounds - 1, cur_ri + 1) if delta > 0 else max(0, cur_ri - 1)
         target_tick = self._round_entry_tick(target_ri)
         self._lock_last_kill_idx = None
+        self._lock_auto_jumped_target = None
+        self._lock_auto_jump_retries = 0
         self._jump_locked_to(target_tick, now)
         return (target_ri + 1, n_rounds)
 
@@ -2267,6 +2277,8 @@ class TruePovOverlay(QWidget):
                     target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
                 break
         self._lock_last_kill_idx = target_ki
+        self._lock_auto_jumped_target = None
+        self._lock_auto_jump_retries = 0
         self._jump_locked_to(target_tick, now)
         return (target_ki + 1, len(kills))
 
@@ -2322,6 +2334,9 @@ class TruePovOverlay(QWidget):
         obs_sid: str,
         obs_slots: dict[str, int],
         p_names: dict[str, str],
+        gsi_phase: str = "",
+        gsi_phase_ends_in: float = -1.0,
+        gsi_phase_fresh: bool = False,
     ):
         if not self._lock_enabled or self._lock_target_idx is None or not gsi_ok or activity == "menu" or not self.frames:
             return
@@ -2354,7 +2369,8 @@ class TruePovOverlay(QWidget):
 
         cur_tick = int(round(self._exact_tick))
         if self._lock_pending_target_tick is not None:
-            if abs(cur_tick - self._lock_pending_target_tick) <= 450:
+            pending = self._lock_pending_target_tick
+            if (pending - 96) <= cur_tick <= (pending + 450):
                 self._lock_pending_target_tick = None
                 self._lock_last_enforce_ts = 0.0
             elif now < self._lock_jump_cooldown_until + 2.5:
@@ -2362,17 +2378,30 @@ class TruePovOverlay(QWidget):
             else:
                 self._lock_pending_target_tick = None
 
+        if self._lock_auto_jumped_target is not None:
+            if cur_tick >= self._lock_auto_jumped_target + 128 or cur_tick < self._lock_auto_jumped_target - 5000:
+                self._lock_auto_jumped_target = None
+                self._lock_auto_jump_retries = 0
+
         if now < self._lock_jump_cooldown_until:
             return
+
+        in_target_freeze_lead = (
+            gsi_phase_fresh
+            and gsi_phase == "freezetime"
+            and 0.0 <= gsi_phase_ends_in <= (self._lock_skip_delay + 1.5)
+        )
 
         jump_target: int | None = None
         first_entry = self._round_entry_tick(0)
         if cur_tick < first_entry - 192:
-            jump_target = first_entry
+            if not in_target_freeze_lead:
+                jump_target = first_entry
         else:
             ri = 0
             for idx_r, item in enumerate(self._lock_rounds):
-                if item[0] <= cur_tick:
+                round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
+                if round_floor <= cur_tick:
                     ri = idx_r
                 else:
                     break
@@ -2382,12 +2411,38 @@ class TruePovOverlay(QWidget):
                 delay_ticks = int(round(self._lock_skip_delay * self.tickrate))
                 if not ever_alive and cur_tick >= r_start + 64:
                     jump_target = next_entry
-                elif death_tick is not None and cur_tick >= death_tick + delay_ticks and (next_entry - cur_tick) > 128:
+                elif (
+                    not in_target_freeze_lead
+                    and death_tick is not None
+                    and cur_tick >= death_tick + delay_ticks
+                    and (next_entry - cur_tick) > 128
+                ):
                     jump_target = next_entry
-                elif next_round_start is not None and cur_tick >= next_round_start + 16 and (next_entry - cur_tick) > 256:
+                elif (
+                    not in_target_freeze_lead
+                    and next_round_start is not None
+                    and cur_tick >= next_round_start + 16
+                    and (next_entry - cur_tick) > 256
+                ):
                     jump_target = next_entry
 
         if jump_target is not None:
+            if jump_target == self._lock_auto_jumped_target:
+                if (
+                    self._lock_auto_jump_retries >= 1
+                    or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_skip_delay + 2.5)
+                    or (
+                        gsi_phase_fresh
+                        and gsi_phase == "freezetime"
+                        and 0.0 <= gsi_phase_ends_in <= (self._lock_skip_delay + 2.0)
+                    )
+                ):
+                    return
+                self._lock_auto_jump_retries += 1
+            else:
+                self._lock_auto_jumped_target = jump_target
+                self._lock_auto_jump_retries = 0
+            self._lock_auto_jumped_ts = now
             self._lock_last_kill_idx = None
             self._jump_locked_to(jump_target, now, obs_slots, p_names)
 
@@ -2643,7 +2698,11 @@ class TruePovOverlay(QWidget):
         self.update()
 
     def _match_tick_from_gsi(
-        self, gsi_poses: dict[str, tuple[float, float, float, float]]
+        self,
+        gsi_poses: dict[str, tuple[float, float, float, float]],
+        gsi_phase: str = "",
+        gsi_phase_ends_in: float = -1.0,
+        gsi_phase_fresh: bool = False,
     ) -> tuple[float | None, float]:
         targets_map: dict[int, tuple[float, float, float]] = {}
         for sid, (gx, gy, _, gyaw) in gsi_poses.items():
@@ -2673,19 +2732,70 @@ class TruePovOverlay(QWidget):
                     matched += 1
             return (err / matched) if matched >= req_match else None
 
-        def best_in_range(start_i: int, end_i: int, step: int = 1, tiebreak: bool = False) -> tuple[int, float]:
+        def frame_xy_err(fi: int) -> float | None:
+            if fi < 0 or fi >= n_frames:
+                return None
+            err = 0.0
+            matched = 0
+            for p in self.frames[fi][2]:
+                if not p[6]:
+                    continue
+                tgt = targets_map.get(p[0])
+                if tgt is not None:
+                    gx, gy, _ = tgt
+                    err += abs(p[1] - gx) + abs(p[2] - gy)
+                    matched += 1
+            return (err / matched) if matched >= req_match else None
+
+        def best_in_range(
+            start_i: int,
+            end_i: int,
+            step: int = 1,
+            tiebreak: bool = False,
+            ref_f: int | None = None,
+        ) -> tuple[int, float]:
             best_i = start_i
             best_score = 1e18
             best_raw_err = 1e18
+            ref = cur if ref_f is None else ref_f
             for fi in range(start_i, end_i, step):
                 avg_err = frame_raw_err(fi)
                 if avg_err is not None:
-                    score = avg_err + (abs(fi - cur) * 0.01 if tiebreak else 0.0)
+                    score = avg_err + (abs(fi - ref) * 0.01 if tiebreak else 0.0)
                     if score < best_score:
                         best_score = score
                         best_raw_err = avg_err
                         best_i = fi
             return best_i, best_raw_err
+
+        def refine_freezetime_match(cand_i: int, cand_err: float) -> tuple[int, float]:
+            if not (gsi_phase_fresh and gsi_phase == "freezetime" and 0.0 <= gsi_phase_ends_in <= 30.0 and self.rounds):
+                return cand_i, cand_err
+            cand_tick = self.frames[cand_i][0]
+            for ri, r in enumerate(self.rounds):
+                fe = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
+                fs = (
+                    int(self._round_next_starts[ri - 1])
+                    if (ri > 0 and (ri - 1) < len(self._round_next_starts) and self._round_next_starts[ri - 1] is not None)
+                    else max(1, fe - int(round(30.0 * self.tickrate)))
+                )
+                if fs - 32 <= cand_tick <= fe + 32:
+                    expected_tick = fe - gsi_phase_ends_in * self.tickrate
+                    if fs - 32 <= expected_tick <= fe + 32:
+                        exp_f = int(round(self._tick_to_frame(expected_tick)))
+                        xy_err = frame_xy_err(exp_f)
+                        if xy_err is not None and xy_err < 20.0:
+                            ft_i, ft_err = best_in_range(
+                                max(0, exp_f - 24),
+                                min(n_frames, exp_f + 25),
+                                1,
+                                tiebreak=True,
+                                ref_f=exp_f,
+                            )
+                            if ft_err < 40.0:
+                                return ft_i, ft_err
+                    break
+            return cand_i, cand_err
 
         def refine_subframe(best_i: int, best_err: float) -> tuple[float, float]:
             if n_frames < 2 or best_err >= 250.0:
@@ -2727,8 +2837,26 @@ class TruePovOverlay(QWidget):
                     best_f = i0 + u
             return best_f, best_sub_err
 
+        if self._lock_pending_target_tick is not None:
+            tgt_f = int(round(self._tick_to_frame(float(self._lock_pending_target_tick))))
+            t_i, t_err = best_in_range(
+                max(0, tgt_f - 32),
+                min(n_frames, tgt_f + 192),
+                1,
+                tiebreak=True,
+                ref_f=tgt_f,
+            )
+            if t_err < 25.0:
+                t_i, t_err = refine_freezetime_match(t_i, t_err)
+                if gsi_phase_fresh and gsi_phase == "freezetime":
+                    return refine_subframe(t_i, t_err)
+                _, c_err0 = best_in_range(max(0, cur - 12), min(n_frames, cur + 24), 1, tiebreak=True)
+                if t_err < 12.0 and t_err + 1.0 < c_err0:
+                    return refine_subframe(t_i, t_err)
+
         best_i, best_err = best_in_range(max(0, cur - 12), min(n_frames, cur + 24), 1, tiebreak=True)
         if best_err < 12.0:
+            best_i, best_err = refine_freezetime_match(best_i, best_err)
             return refine_subframe(best_i, best_err)
 
         best_i, best_err = best_in_range(max(0, cur - 160), min(n_frames, cur + 160), 1, tiebreak=True)
@@ -2736,6 +2864,7 @@ class TruePovOverlay(QWidget):
             c_i, _ = best_in_range(0, n_frames, 4, tiebreak=False)
             best_i, best_err = best_in_range(max(0, c_i - 8), min(n_frames, c_i + 9), 1, tiebreak=False)
         if best_err < 250.0:
+            best_i, best_err = refine_freezetime_match(best_i, best_err)
             return refine_subframe(best_i, best_err)
         return None, best_err
 
@@ -3028,11 +3157,14 @@ class TruePovOverlay(QWidget):
         timer_seq: int,
         timer_delta_sec: float,
         timer_wall_dt: float,
+        gsi_phase: str = "",
+        gsi_phase_ends_in: float = -1.0,
+        gsi_phase_fresh: bool = False,
     ):
         pos_updated = False
         if pos_seq != self._last_pos_seq:
             self._last_pos_seq = pos_seq
-            matched, _ = self._match_tick_from_gsi(gsi_live)
+            matched, _ = self._match_tick_from_gsi(gsi_live, gsi_phase, gsi_phase_ends_in, gsi_phase_fresh)
             if matched is not None:
                 new_tick = self._frame_to_tick(matched)
                 dt_wall = (now - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
@@ -3096,10 +3228,14 @@ class TruePovOverlay(QWidget):
             timer_seq = self.sync_state.gsi_timer_seq
             timer_delta_sec = self.sync_state.gsi_timer_delta_sec
             timer_wall_dt = self.sync_state.gsi_timer_wall_dt
+            gsi_phase = self.sync_state.gsi_phase
+            gsi_phase_ends_in = self.sync_state.gsi_phase_ends_in
+            gsi_phase_ts = self.sync_state.gsi_phase_ts
             self._live_bomb = self.sync_state.gsi_bomb if gsi_ok else None
             self._live_has_weapons = self.sync_state.gsi_has_weapons if gsi_ok else False
             obs_slots = dict(self.sync_state.gsi_observer_slots)
             p_names = dict(self.sync_state.gsi_player_names)
+        gsi_phase_fresh = bool(gsi_ok and gsi_phase_ts > 0.0 and (now - gsi_phase_ts) < 1.5)
 
         cs_rect = find_cs2_client_rect()
 
@@ -3121,7 +3257,17 @@ class TruePovOverlay(QWidget):
                 if self.flash_overlay.isVisible():
                     self.flash_overlay.hide()
                 if gsi_ok and not in_menu and gsi_live:
-                    self._sync_tick_from_gsi(now, gsi_live, pos_seq, timer_seq, timer_delta_sec, timer_wall_dt)
+                    self._sync_tick_from_gsi(
+                        now,
+                        gsi_live,
+                        pos_seq,
+                        timer_seq,
+                        timer_delta_sec,
+                        timer_wall_dt,
+                        gsi_phase,
+                        gsi_phase_ends_in,
+                        gsi_phase_fresh,
+                    )
                 return
 
             cx, cy, cw, ch, _ = cs_rect
@@ -3168,7 +3314,17 @@ class TruePovOverlay(QWidget):
                 self._last_frame_floor = -1
 
         if gsi_ok and gsi_live:
-            self._sync_tick_from_gsi(now, gsi_live, pos_seq, timer_seq, timer_delta_sec, timer_wall_dt)
+            self._sync_tick_from_gsi(
+                now,
+                gsi_live,
+                pos_seq,
+                timer_seq,
+                timer_delta_sec,
+                timer_wall_dt,
+                gsi_phase,
+                gsi_phase_ends_in,
+                gsi_phase_fresh,
+            )
 
             interval = max(0.005, min(0.10, curr_ts - prev_ts)) if prev_ts > 0.0 else 0.01
             t = max(0.0, min(1.0, (now - curr_ts) / interval))
@@ -3197,7 +3353,17 @@ class TruePovOverlay(QWidget):
             self._update_last_seen_and_deaths(cur_floor)
 
         self._refresh_hud_overlays()
-        self._update_player_lock(now, gsi_ok, activity, obs_sid, obs_slots, p_names)
+        self._update_player_lock(
+            now,
+            gsi_ok,
+            activity,
+            obs_sid,
+            obs_slots,
+            p_names,
+            gsi_phase,
+            gsi_phase_ends_in,
+            gsi_phase_fresh,
+        )
         if self.calib_mode:
             self.remote_win.refresh_info()
         if not self.calib_mode and cs_rect:
