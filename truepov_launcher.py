@@ -728,10 +728,13 @@ class LauncherWindow(QWidget):
         self.calib_btn.setEnabled(True)
 
         if is_netcon_alive():
+            radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
+            radar_cvar = "cl_drawhud_force_radar -1" if radar_on else "cl_drawhud_force_radar 0"
             if self.netcon.send_cmd(
-                f"cl_demo_predict 1; playdemo {rel_demo}; cl_drawhud_force_radar -1; spec_show_xray 0; cl_spec_show_bindings 0"
+                f"cl_demo_predict 1; playdemo {rel_demo}; {radar_cvar}; spec_show_xray 0; cl_spec_show_bindings 0"
             ):
-                self.netcon.mark_radar_hidden()
+                if radar_on:
+                    self.netcon.mark_radar_hidden()
             self._watch_state = "launching"
             self._set_status("Switching demo...")
         elif _is_cs2_running():
@@ -769,7 +772,8 @@ class LauncherWindow(QWidget):
 
         if gsi_ok and activity != "menu":
             if self._watch_state != "watching":
-                self.netcon.hide_radar()
+                radar_on = True if self.overlay is None else bool(self.overlay.cfg.get("radar_enabled", True))
+                self.netcon.sync_radar_cvar(radar_on, in_menu=False)
             self._watch_state = "watching"
             self._set_status("Watching demo...")
         elif netcon_ok or gsi_ok:

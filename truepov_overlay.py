@@ -625,6 +625,7 @@ class NetconWorker(threading.Thread):
         self._sock: socket.socket | None = None
         self._send_lock = threading.Lock()
         self._radar_hidden = False
+        self.auto_hide_radar = True
         self._voice_modified = False
 
     def send_cmd(self, cmd: str) -> bool:
@@ -641,10 +642,25 @@ class NetconWorker(threading.Thread):
         with self._send_lock:
             self._radar_hidden = True
 
+    def set_auto_hide_radar(self, enabled: bool):
+        with self._send_lock:
+            self.auto_hide_radar = bool(enabled)
+
     def hide_radar(self) -> bool:
         sent = self.send_cmd("cl_drawhud_force_radar -1")
         if sent:
             self.mark_radar_hidden()
+        return sent
+
+    def sync_radar_cvar(self, hide: bool, in_menu: bool = False) -> bool:
+        hide = bool(hide)
+        self.set_auto_hide_radar(hide)
+        if hide:
+            return self.hide_radar() if not in_menu else False
+        sent = self.send_cmd("cl_drawhud_force_radar 0")
+        if sent:
+            with self._send_lock:
+                self._radar_hidden = False
         return sent
 
     def restore_radar(self) -> bool:
@@ -697,10 +713,14 @@ class NetconWorker(threading.Thread):
                     self.sync_state.netcon_connected = True
 
                 if self.auto_cvars:
+                    with self._send_lock:
+                        hide_r = self.auto_hide_radar
+                    radar_cvar = "cl_drawhud_force_radar -1" if hide_r else "cl_drawhud_force_radar 0"
                     if self.send_cmd(
-                        "cl_drawhud_force_radar -1; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
+                        f"{radar_cvar}; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
                     ):
-                        self.mark_radar_hidden()
+                        if hide_r:
+                            self.mark_radar_hidden()
 
                 while not self.stop_flag:
                     try:
@@ -1633,6 +1653,8 @@ class RadarSettingsWindow(QWidget):
         sec_radar.setProperty("class", "sec")
         root.addWidget(sec_radar)
 
+        self.chk_radar = QCheckBox("Show Radar")
+        self.chk_radar.setToolTip("Show TruePOV radar overlay (when unchecked, restores CS2's default radar).")
         self.chk_rotate = QCheckBox("Rotate")
         self.chk_centered = QCheckBox("Always Centered")
         self.chk_square = QCheckBox("Square")
@@ -1640,20 +1662,22 @@ class RadarSettingsWindow(QWidget):
         self.chk_utility = QCheckBox("Smokes / Fire")
 
         r_row1 = QHBoxLayout()
+        r_row1.addWidget(self.chk_radar, 1)
         r_row1.addWidget(self.chk_rotate, 1)
-        r_row1.addWidget(self.chk_centered, 1)
         root.addLayout(r_row1)
 
         r_row2 = QHBoxLayout()
+        r_row2.addWidget(self.chk_centered, 1)
         r_row2.addWidget(self.chk_square, 1)
-        r_row2.addWidget(self.chk_stretch, 1)
         root.addLayout(r_row2)
 
         r_row3 = QHBoxLayout()
+        r_row3.addWidget(self.chk_stretch, 1)
         r_row3.addWidget(self.chk_utility, 1)
         root.addLayout(r_row3)
 
         for chk, key in (
+            (self.chk_radar, "radar_enabled"),
             (self.chk_rotate, "rotate"),
             (self.chk_centered, "always_centered"),
             (self.chk_square, "square"),
@@ -1704,7 +1728,7 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v}px",
             self._on_size_slider,
         )
-        add_slider(
+        self.sld_zoom, _ = add_slider(
             "Zoom",
             25,
             100,
@@ -1712,7 +1736,7 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v / 100:.2f}",
             lambda v: self._set_cfg("radar_scale", round(v / 100.0, 2)),
         )
-        add_slider(
+        self.sld_icons, _ = add_slider(
             "Icons",
             40,
             140,
@@ -1720,7 +1744,7 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v / 100:.2f}",
             lambda v: self._set_cfg("icon_scale", round(v / 100.0, 2)),
         )
-        add_slider(
+        self.sld_opacity, _ = add_slider(
             "Opacity",
             10,
             95,
@@ -1843,6 +1867,7 @@ class RadarSettingsWindow(QWidget):
             self.btn_key_settings.setText(k_settings)
 
         for chk, key in (
+            (self.chk_radar, "radar_enabled"),
             (self.chk_stretch, "stretch_43"),
             (self.chk_utility, "radar_utility"),
             (self.chk_keys, "keys_enabled"),
@@ -1852,6 +1877,22 @@ class RadarSettingsWindow(QWidget):
             chk.blockSignals(True)
             chk.setChecked(bool(self.overlay.cfg.get(key, False)))
             chk.blockSignals(False)
+
+        radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
+        for w in (
+            self.mode_btn,
+            self.chk_rotate,
+            self.chk_centered,
+            self.chk_square,
+            self.chk_stretch,
+            self.chk_utility,
+            self.cmb_hud_color,
+            self.sld_size,
+            self.sld_zoom,
+            self.sld_icons,
+            self.sld_opacity,
+        ):
+            w.setEnabled(radar_on)
 
         active_cid = self.overlay._active_hud_color_id()
         cmb_idx = self.cmb_hud_color.findData(active_cid)
@@ -1891,6 +1932,9 @@ class RadarSettingsWindow(QWidget):
         self.lbl_strafe_time_val.setText(f"{st_ds / 10:.1f}s")
 
     def _on_toggle(self, key: str, val: bool):
+        if key == "radar_enabled":
+            self.overlay.set_radar_enabled(val)
+            return
         self.overlay.cfg[key] = val
         if key == "stretch_43":
             self.overlay._resize_by_height(self.overlay.height())
@@ -2464,6 +2508,7 @@ class TruePovOverlay(QWidget):
             "rel_size": 350.0 / 1080.0,
             "radar_scale": 0.40,
             "icon_scale": 1.00,
+            "radar_enabled": True,
             "rotate": True,
             "always_centered": True,
             "square": False,
@@ -2503,6 +2548,7 @@ class TruePovOverlay(QWidget):
         self.cfg["player_lock_delay"] = max(2, min(5, int(self.cfg.get("player_lock_delay", 3))))
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
+        self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
 
         self.pov_mode = True
         self.calib_mode = False
@@ -2565,8 +2611,12 @@ class TruePovOverlay(QWidget):
         self.voice_overlay = VoiceOverlay(self)
         self.settings_win = RadarSettingsWindow(self)
         self.remote_win = DemoRemoteWindow(self)
-        self.show()
-        self._apply_win32_styles(click_through=True)
+        int(self.winId())
+        if self.cfg.get("radar_enabled", True):
+            self.show()
+            self._apply_win32_styles(click_through=True)
+        else:
+            self.hide()
         self._register_hotkeys()
 
         self.timer = QTimer(self)
@@ -3226,12 +3276,32 @@ class TruePovOverlay(QWidget):
         self.settings_win._positioned_once = True
         self.remote_win._positioned_once = True
 
+    def set_radar_enabled(self, enabled: bool):
+        enabled = bool(enabled)
+        self.cfg["radar_enabled"] = enabled
+        self._save_cfg()
+        self.netcon.sync_radar_cvar(enabled, in_menu=self._last_voice_in_menu)
+        if enabled:
+            if self.calib_mode:
+                self.setWindowFlag(Qt.WindowTransparentForInput, False)
+                self.show()
+                self._apply_win32_styles(click_through=False)
+                self._register_hotkeys()
+                self.update()
+        elif self.isVisible():
+            self.hide()
+        self.settings_win.refresh_labels()
+
     def _toggle_calib_mode(self):
         self.calib_mode = not self.calib_mode
         self.drag_mode = None
-        self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
-        self.show()
-        self._apply_win32_styles(click_through=not self.calib_mode)
+        radar_on = bool(self.cfg.get("radar_enabled", True))
+        if radar_on:
+            self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
+            self.show()
+            self._apply_win32_styles(click_through=not self.calib_mode)
+        elif self.isVisible():
+            self.hide()
         self._register_hotkeys()
         self.keystroke_overlay.sync_calib_mode(self.calib_mode)
         self.strafe_overlay.sync_calib_mode(self.calib_mode)
@@ -3251,7 +3321,10 @@ class TruePovOverlay(QWidget):
             self.settings_win.raise_()
             self.remote_win.show()
             self.remote_win.raise_()
-            self.activateWindow()
+            if radar_on:
+                self.activateWindow()
+            else:
+                self.settings_win.activateWindow()
         else:
             self.settings_win.hide()
             self.remote_win.hide()
@@ -4056,16 +4129,19 @@ class TruePovOverlay(QWidget):
                     self._sync_voice_cvars(netcon_ok=netcon_ok, in_menu=True)
                 return
 
-            cx, cy, cw, ch, _ = cs_rect
-            px = int(cx + cw * self.cfg["rel_x"])
-            py = int(cy + ch * self.cfg["rel_y"])
-            psize = max(160, int(round(ch * self.cfg["rel_size"])))
-            pw = int(round(psize * self._x_stretch()))
-            if self.x() != px or self.y() != py or self.width() != pw or self.height() != psize:
-                self.setGeometry(px, py, pw, psize)
-            if not self.isVisible():
-                self.show()
-                self._apply_win32_styles(click_through=True)
+            if self.cfg.get("radar_enabled", True):
+                cx, cy, cw, ch, _ = cs_rect
+                px = int(cx + cw * self.cfg["rel_x"])
+                py = int(cy + ch * self.cfg["rel_y"])
+                psize = max(160, int(round(ch * self.cfg["rel_size"])))
+                pw = int(round(psize * self._x_stretch()))
+                if self.x() != px or self.y() != py or self.width() != pw or self.height() != psize:
+                    self.setGeometry(px, py, pw, psize)
+                if not self.isVisible():
+                    self.show()
+                    self._apply_win32_styles(click_through=True)
+            elif self.isVisible():
+                self.hide()
 
             if self.cfg.get("keys_enabled", True) and self.has_keystrokes:
                 self.keystroke_overlay.update_placement(cs_rect)
@@ -4083,6 +4159,8 @@ class TruePovOverlay(QWidget):
             elif self.strafe_overlay.isVisible():
                 self.strafe_overlay.hide()
         else:
+            if not self.cfg.get("radar_enabled", True) and self.isVisible():
+                self.hide()
             for child in (self.keystroke_overlay, self.strafe_overlay, self.flash_overlay, self.voice_overlay):
                 if child.is_enabled() and not child.isVisible():
                     child.sync_calib_mode(True)
@@ -4406,6 +4484,8 @@ class TruePovOverlay(QWidget):
         painter.restore()
 
     def paintEvent(self, event):
+        if not self.cfg.get("radar_enabled", True):
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
