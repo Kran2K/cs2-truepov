@@ -460,7 +460,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v12:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v13:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -809,17 +809,27 @@ def parse_demo(
             sid_to_idx[sid_raw] = p_idx
             sid_to_idx[str(sid_raw)] = p_idx
             t_num = int(team_raw) if (team_raw is not None and team_raw == team_raw) else 0
+            n_str = "" if _is_na(name_raw) else str(name_raw)
+            n_norm = n_str.strip()
+            init_name = n_str if (n_norm and n_norm.lower() != "unconnected") else "Player"
             players.append(
                 {
                     "idx": p_idx,
                     "steamid": str(sid_raw),
-                    "name": "Player" if (name_raw is None or name_raw != name_raw) else str(name_raw),
+                    "name": init_name,
                     "init_team": t_num,
                 }
             )
             slot_counts.append({})
-        elif players[p_idx]["init_team"] not in (2, 3) and team_raw in (2, 3):
-            players[p_idx]["init_team"] = int(team_raw)
+        else:
+            pl = players[p_idx]
+            if name_raw is not None and name_raw != pl["name"] and name_raw == name_raw:
+                n_str = str(name_raw)
+                n_norm = n_str.strip()
+                if n_norm and n_norm.lower() != "unconnected":
+                    pl["name"] = n_str
+            if pl["init_team"] not in (2, 3) and team_raw in (2, 3):
+                pl["init_team"] = int(team_raw)
         if not _is_na(uid_raw):
             uid_i = int(uid_raw)
             if 0 <= uid_i < 64:
