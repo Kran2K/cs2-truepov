@@ -775,6 +775,7 @@ class LauncherWindow(QWidget):
         elif netcon_ok or gsi_ok:
             if self._watch_state == "watching" and activity == "menu":
                 self.netcon.restore_radar()
+                self.netcon.restore_voice()
             if self._watch_state == "launching" or (self._watch_state == "watching" and activity == "menu"):
                 self._watch_state = "connected"
                 self._set_status("CS2 Connected")

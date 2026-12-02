@@ -31,6 +31,7 @@ KEY_SPACE = 1 << 6
 KEY_LMB = 1 << 7
 KEY_RMB = 1 << 8
 ACCURATE_SPEED_RATIO = 0.34
+VOICE_MERGE_GAP_TICKS = 20
 
 _FIREARM_SPEEDS: dict[str, tuple[int, int]] = {
     "deagle": (230, 230),
@@ -459,7 +460,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v11:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v12:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -707,6 +708,7 @@ def parse_demo(
             "active_weapon_name",
             "is_scoped",
             "is_airborne",
+            "user_id",
             "CCSPlayerPawn.m_flEmitSoundTime",
         ]
     )
@@ -792,11 +794,13 @@ def parse_demo(
     weapons_col = _take_list(wanted_ticks_tbl.get("active_weapon_name"), sampled_indices, pa_idx)
     scoped_col = _take_list(wanted_ticks_tbl.get("is_scoped"), sampled_indices, pa_idx)
     air_col = _take_list(wanted_ticks_tbl.get("is_airborne"), sampled_indices, pa_idx)
+    user_ids_col = _take_list(wanted_ticks_tbl.get("user_id"), sampled_indices, pa_idx)
     _report_progress(progress_cb, 60, last_pct)
 
     players = []
     sid_to_idx: dict = {}
-    for sid_raw, name_raw, team_raw in zip(sids_col, names_col, teams_col):
+    slot_counts: list[dict[int, int]] = []
+    for sid_raw, name_raw, team_raw, uid_raw in zip(sids_col, names_col, teams_col, user_ids_col):
         if sid_raw is None:
             continue
         p_idx = sid_to_idx.get(sid_raw)
@@ -813,8 +817,18 @@ def parse_demo(
                     "init_team": t_num,
                 }
             )
+            slot_counts.append({})
         elif players[p_idx]["init_team"] not in (2, 3) and team_raw in (2, 3):
             players[p_idx]["init_team"] = int(team_raw)
+        if not _is_na(uid_raw):
+            uid_i = int(uid_raw)
+            if 0 <= uid_i < 64:
+                counts = slot_counts[p_idx]
+                counts[uid_i] = counts.get(uid_i, 0) + 1
+
+    for p_idx, pl in enumerate(players):
+        counts = slot_counts[p_idx]
+        pl["voice_slot"] = max(counts, key=counts.get) if counts else -1
 
     init_teams = [pl["init_team"] for pl in players]
     frames = []
@@ -1251,6 +1265,42 @@ def parse_demo(
 
     _report_progress(progress_cb, 97, last_pct)
 
+    voice_intervals: list[list[list[int]]] = [[] for _ in range(n_players)]
+    if n_players > 0:
+        try:
+            raw_voice = parser.parse_voice() or []
+        except Exception:
+            raw_voice = []
+        ticks_by_player: list[list[int]] = [[] for _ in range(n_players)]
+        for item in raw_voice:
+            if not isinstance(item, dict):
+                continue
+            v_sid = item.get("steamid")
+            v_tick = item.get("tick")
+            if _is_na(v_sid) or _is_na(v_tick):
+                continue
+            p_idx = sid_get(v_sid)
+            if p_idx is None:
+                p_idx = sid_get(str(v_sid))
+            if p_idx is not None:
+                ticks_by_player[p_idx].append(int(v_tick))
+        for p_idx, tks in enumerate(ticks_by_player):
+            if not tks:
+                continue
+            tks.sort()
+            ivs: list[list[int]] = []
+            s_t = e_t = tks[0]
+            for tk in tks[1:]:
+                if tk <= e_t + VOICE_MERGE_GAP_TICKS:
+                    if tk > e_t:
+                        e_t = tk
+                else:
+                    ivs.append([s_t, e_t])
+                    s_t = e_t = tk
+            ivs.append([s_t, e_t])
+            voice_intervals[p_idx] = ivs
+    has_voice = any(bool(ivs) for ivs in voice_intervals)
+
     c4_timeline = _collect_c4_timeline(c4_proc, sid_to_idx)
 
     default_pov_idx = players[0]["idx"] if players else 0
@@ -1273,6 +1323,8 @@ def parse_demo(
         "fires": fires,
         "flashes": flashes,
         "kills": kills,
+        "voice_intervals": voice_intervals,
+        "has_voice": has_voice,
     }
 
     if async_cache:

@@ -67,6 +67,24 @@ POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
 STEAMID64_BASE = 76561197960265728
 HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
+VOICE_MODES = ("off", "team", "all")
+VOICE_HOLD_SEC = 0.25
+VOICE_FADE_SEC = 0.18
+VOICE_MAX_ROWS = 5
+VOICE_PLAYER_COLORS: dict[str, QColor] = {
+    "yellow": QColor(246, 238, 72),
+    "purple": QColor(186, 128, 245),
+    "green": QColor(42, 206, 148),
+    "blue": QColor(126, 206, 252),
+    "orange": QColor(255, 166, 62),
+    "gray": QColor(218, 224, 232),
+}
+VOICE_ENEMY_COLOR = QColor(242, 102, 102)
+
+
+def _u32_to_i32(val: int) -> int:
+    val &= 0xFFFFFFFF
+    return val - 0x100000000 if val >= 0x80000000 else val
 
 CS_COLORS = {
     "green": QColor(14, 158, 118),
@@ -604,6 +622,7 @@ class NetconWorker(threading.Thread):
         self._sock: socket.socket | None = None
         self._send_lock = threading.Lock()
         self._radar_hidden = False
+        self._voice_modified = False
 
     def send_cmd(self, cmd: str) -> bool:
         with self._send_lock:
@@ -636,10 +655,31 @@ class NetconWorker(threading.Thread):
                     pass
         return False
 
+    def set_voice_indices(self, lo: int, hi: int) -> bool:
+        lo_i = int(lo)
+        hi_i = int(hi)
+        sent = self.send_cmd(f"tv_listen_voice_indices {lo_i}; tv_listen_voice_indices_h {hi_i}")
+        if sent:
+            with self._send_lock:
+                self._voice_modified = (lo_i != 0 or hi_i != 0)
+        return sent
+
+    def restore_voice(self) -> bool:
+        with self._send_lock:
+            if self._voice_modified and self._sock:
+                try:
+                    self._sock.sendall(b"tv_listen_voice_indices 0; tv_listen_voice_indices_h 0\n")
+                    self._voice_modified = False
+                    return True
+                except OSError:
+                    pass
+        return False
+
     def stop_and_restore(self):
-        restored = self.restore_radar()
+        restored_r = self.restore_radar()
+        restored_v = self.restore_voice()
         self.stop_flag = True
-        if restored:
+        if restored_r or restored_v:
             time.sleep(0.05)
 
     def run(self):
@@ -1257,6 +1297,154 @@ class FlashOverlay(_DraggableHudOverlay):
         self._draw_calib_chrome(painter, s)
 
 
+class VoiceOverlay(_DraggableHudOverlay):
+    BASE_W = 248
+    BASE_H = 128
+    REL_X_KEY = "voice_rel_x"
+    REL_Y_KEY = "voice_rel_y"
+    SCALE_KEY = "voice_scale"
+    ENABLED_KEY = "voice_hud_enabled"
+    HUD_TITLE = "Voice"
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        super().__init__(overlay)
+        self.active_speakers: list[tuple[int, str, QColor, bool, float]] = []
+
+    def is_enabled(self) -> bool:
+        return bool(self.overlay.cfg.get("voice_hud_enabled", True)) and str(self.overlay.cfg.get("voice_mode", "team")) != "off"
+
+    def _draw_speaker_icon(
+        self,
+        painter: QPainter,
+        x: float,
+        y: float,
+        size: float,
+        color: QColor,
+        alpha: float,
+        wave_pulse: float = 1.0,
+    ):
+        u = size / 16.0
+        cone = QPolygonF(
+            [
+                QPointF(x + 1.0 * u, y + 5.4 * u),
+                QPointF(x + 4.6 * u, y + 5.4 * u),
+                QPointF(x + 8.8 * u, y + 2.0 * u),
+                QPointF(x + 8.8 * u, y + 14.0 * u),
+                QPointF(x + 4.6 * u, y + 10.6 * u),
+                QPointF(x + 1.0 * u, y + 10.6 * u),
+            ]
+        )
+        inner_rect = QRectF(x + 7.2 * u, y + 4.4 * u, 5.2 * u, 7.2 * u)
+        outer_rect = QRectF(x + 8.6 * u, y + 2.0 * u, 7.4 * u, 12.0 * u)
+
+        sh_col = QColor(0, 0, 0, max(10, int(195 * alpha)))
+        painter.save()
+        painter.translate(1.1, 1.1)
+        painter.setBrush(sh_col)
+        painter.setPen(Qt.NoPen)
+        painter.drawPolygon(cone)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(sh_col, 1.5 * u, Qt.SolidLine, Qt.RoundCap))
+        painter.drawArc(inner_rect, -46 * 16, 92 * 16)
+        painter.drawArc(outer_rect, -48 * 16, 96 * 16)
+        painter.restore()
+
+        fg_col = QColor(color.red(), color.green(), color.blue(), max(15, int(248 * alpha)))
+        outer_col = QColor(color.red(), color.green(), color.blue(), max(15, int(248 * alpha * wave_pulse)))
+        painter.setBrush(fg_col)
+        painter.setPen(Qt.NoPen)
+        painter.drawPolygon(cone)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(fg_col, 1.5 * u, Qt.SolidLine, Qt.RoundCap))
+        painter.drawArc(inner_rect, -46 * 16, 92 * 16)
+        painter.setPen(QPen(outer_col, 1.5 * u, Qt.SolidLine, Qt.RoundCap))
+        painter.drawArc(outer_rect, -48 * 16, 96 * 16)
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        speakers = self.active_speakers
+        if not speakers:
+            if not self.overlay.calib_mode:
+                return
+            speakers = [
+                (0, "Teammate", VOICE_PLAYER_COLORS["purple"], False, 1.0),
+                (1, "Teammate 2", VOICE_PLAYER_COLORS["blue"], False, 1.0),
+            ]
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        s = max(0.01, self.width() / float(self.BASE_W))
+        painter.scale(s, s)
+
+        row_h = 23.0
+        base_y = self.BASE_H - 6.0
+        now = time.monotonic()
+
+        font = QFont()
+        font.setFamilies(HUD_FONT_FAMILIES)
+        font.setWeight(QFont.Bold)
+        font.setPixelSize(max(7, int(round(14.0 * s))))
+        font.setStyleStrategy(QFont.PreferAntialias)
+        fm = QFontMetricsF(font)
+        max_text_w_px = (self.BASE_W - 33.0) * s
+
+        for idx, (p_idx, name, col, is_enemy, alpha) in enumerate(speakers[:VOICE_MAX_ROWS]):
+            ry = base_y - (idx + 1) * row_h
+            icon_col = VOICE_ENEMY_COLOR if is_enemy else QColor(255, 255, 255)
+            wave_pulse = (
+                0.70 + 0.30 * abs(math.sin(now * 6.5 + p_idx * 1.3))
+                if (self.overlay._is_playing and not self.overlay.calib_mode)
+                else 1.0
+            )
+            self._draw_speaker_icon(painter, 6.0, ry + 3.5, 16.0, icon_col, alpha, wave_pulse)
+
+            elided = fm.elidedText(name, Qt.ElideRight, max_text_w_px)
+            name_rect = QRectF(27.0, ry + 1.0, self.BASE_W - 33.0, 21.0)
+            self._draw_hud_text(
+                painter,
+                name_rect.translated(1.2, 1.2),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                elided,
+                14.0,
+                QFont.Bold,
+                QColor(0, 0, 0, max(15, int(210 * alpha))),
+                s,
+            )
+            self._draw_hud_text(
+                painter,
+                name_rect,
+                Qt.AlignLeft | Qt.AlignVCenter,
+                elided,
+                14.0,
+                QFont.Bold,
+                QColor(col.red(), col.green(), col.blue(), max(20, int(252 * alpha))),
+                s,
+            )
+
+        if self.overlay.calib_mode and not self.overlay.has_voice:
+            self._draw_hud_text(
+                painter,
+                QRectF(140.0, 2.0, 102.0, 14.0),
+                Qt.AlignRight | Qt.AlignTop,
+                "No voice data",
+                9.0,
+                QFont.Normal,
+                QColor("#e5a95c"),
+                s,
+            )
+
+        self._draw_calib_chrome(
+            painter,
+            s,
+            title_rect=QRectF(6.0, 2.0, 100.0, 14.0),
+            title_align=Qt.AlignLeft | Qt.AlignTop,
+        )
+
+
 class RadarSettingsWindow(QWidget):
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
@@ -1482,6 +1670,42 @@ class RadarSettingsWindow(QWidget):
             lambda v: self._set_hud_cfg("strafe_window_sec", round(v / 10.0, 1)),
         )
 
+        sep_voice = QWidget()
+        sep_voice.setFixedHeight(1)
+        sep_voice.setStyleSheet("background-color: #2a2f38;")
+        root.addWidget(sep_voice)
+
+        sec_voice = QLabel("Voice")
+        sec_voice.setProperty("class", "sec")
+        root.addWidget(sec_voice)
+
+        voice_row = QHBoxLayout()
+        voice_row.setSpacing(4)
+        lbl_comms = QLabel("Comms")
+        lbl_comms.setMinimumWidth(68)
+        voice_row.addWidget(lbl_comms)
+        self._voice_mode_btns: dict[str, QPushButton] = {}
+        for v_mode, v_label, v_tip in (
+            ("off", "Off", "Disable demo voice chat"),
+            ("team", "Team", "Listen to current POV player and teammates only"),
+            ("all", "All", "Listen to all players on both teams"),
+        ):
+            btn = QPushButton(v_label)
+            btn.setToolTip(v_tip)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, m=v_mode: self.overlay.set_voice_mode(m))
+            self._voice_mode_btns[v_mode] = btn
+            voice_row.addWidget(btn, 1)
+        root.addLayout(voice_row)
+
+        self.chk_voice_hud = QCheckBox("Speaker HUD")
+        self.chk_voice_hud.setToolTip("Show bottom-left speaker indicator (drag or scroll in Settings to move/resize).")
+        self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
+        self.chk_voice_hud.toggled.connect(lambda val: self._on_toggle("voice_hud_enabled", bool(val)))
+        voice_hud_row = QHBoxLayout()
+        voice_hud_row.addWidget(self.chk_voice_hud, 1)
+        root.addLayout(voice_hud_row)
+
         self.btn_key_enemies = _HotkeyButton(self, "key_enemies")
         self.btn_key_settings = _HotkeyButton(self, "key_settings")
         for label_txt, key_btn in (("Enemies Key", self.btn_key_enemies), ("Settings Key", self.btn_key_settings)):
@@ -1539,10 +1763,24 @@ class RadarSettingsWindow(QWidget):
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
             (self.chk_flash, "flash_enabled"),
+            (self.chk_voice_hud, "voice_hud_enabled"),
         ):
             chk.blockSignals(True)
             chk.setChecked(bool(self.overlay.cfg.get(key, False)))
             chk.blockSignals(False)
+
+        active_vmode = str(self.overlay.cfg.get("voice_mode", "team"))
+        for v_mode, btn in self._voice_mode_btns.items():
+            if v_mode == active_vmode:
+                btn.setStyleSheet(
+                    "QPushButton { background: #335d8a; border: 1px solid #487bb0; color: #f0f4f8; font-weight: 600; padding: 3px 6px; }"
+                    "QPushButton:hover { background: #3d6da1; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background: #1f2329; border: 1px solid #303640; color: #b8c2d0; font-weight: normal; padding: 3px 6px; }"
+                    "QPushButton:hover { background: #282d35; border-color: #487bb0; }"
+                )
 
         active_cid = self.overlay._active_hud_color_id()
         cmb_idx = self.cmb_hud_color.findData(active_cid)
@@ -1593,6 +1831,8 @@ class RadarSettingsWindow(QWidget):
             self.overlay.keystroke_overlay.update()
         elif key == "flash_enabled":
             self.overlay.flash_overlay.sync_calib_mode(self.overlay.calib_mode)
+        elif key == "voice_hud_enabled":
+            self.overlay.voice_overlay.sync_calib_mode(self.overlay.calib_mode)
         else:
             self.overlay.update()
 
@@ -1926,6 +2166,11 @@ class TruePovOverlay(QWidget):
             "flash_rel_x": 0.45,
             "flash_rel_y": 0.74,
             "flash_scale": 1.00,
+            "voice_mode": "team",
+            "voice_hud_enabled": True,
+            "voice_rel_x": 0.014,
+            "voice_rel_y": 0.70,
+            "voice_scale": 1.00,
             "hud_color": 1,
             "player_lock_delay": 3,
         }
@@ -1936,6 +2181,8 @@ class TruePovOverlay(QWidget):
             except Exception:
                 pass
         self.cfg["player_lock_delay"] = max(2, min(5, int(self.cfg.get("player_lock_delay", 3))))
+        if self.cfg.get("voice_mode") not in VOICE_MODES:
+            self.cfg["voice_mode"] = "team"
 
         self.pov_mode = True
         self.calib_mode = False
@@ -1973,6 +2220,9 @@ class TruePovOverlay(QWidget):
         self._lock_last_enforce_ts: float = 0.0
         self._lock_last_mode_ts: float = 0.0
         self._lock_spec_attempt: int = 0
+        self._last_voice_mask: tuple[int, int] | None = None
+        self._last_voice_netcon: bool = False
+        self._last_voice_in_menu: bool = True
 
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
 
@@ -1989,6 +2239,7 @@ class TruePovOverlay(QWidget):
         self.keystroke_overlay = KeystrokeOverlay(self)
         self.strafe_overlay = StrafeOverlay(self)
         self.flash_overlay = FlashOverlay(self)
+        self.voice_overlay = VoiceOverlay(self)
         self.settings_win = RadarSettingsWindow(self)
         self.remote_win = DemoRemoteWindow(self)
         self.show()
@@ -2296,6 +2547,7 @@ class TruePovOverlay(QWidget):
             if self.frames:
                 cur_floor = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
                 self._update_last_seen_and_deaths(cur_floor)
+            self._sync_voice_cvars(in_menu=self._last_voice_in_menu)
             self._refresh_hud_overlays()
             self.update()
             with self.sync_state.lock:
@@ -2480,6 +2732,16 @@ class TruePovOverlay(QWidget):
         self.flashes = data.get("flashes") or []
         self._flash_ticks = [[fl[0] for fl in p_fl] for p_fl in self.flashes]
         self.kills = data.get("kills") or []
+        self.voice_intervals = data.get("voice_intervals") or []
+        self.has_voice = bool(data.get("has_voice", False))
+        self._voice_starts = [[int(iv[0]) for iv in p_ivs] for p_ivs in self.voice_intervals]
+        self._player_names = {int(p["idx"]): str(p.get("name", "Player")) for p in self.players}
+        self._player_voice_slots = {
+            int(p["idx"]): int(p["voice_slot"])
+            for p in self.players
+            if isinstance(p.get("voice_slot"), int) and 0 <= int(p["voice_slot"]) < 64
+        }
+        self._last_voice_mask = None
         self._noise_circle: tuple[float, float] | None = None
         self.exact_frame = 0.0
         self._frame_ticks = [f[0] for f in self.frames]
@@ -2616,6 +2878,7 @@ class TruePovOverlay(QWidget):
         self.keystroke_overlay.close()
         self.strafe_overlay.close()
         self.flash_overlay.close()
+        self.voice_overlay.close()
         self.close()
         QApplication.quit()
 
@@ -2647,6 +2910,7 @@ class TruePovOverlay(QWidget):
         self.keystroke_overlay.sync_calib_mode(self.calib_mode)
         self.strafe_overlay.sync_calib_mode(self.calib_mode)
         self.flash_overlay.sync_calib_mode(self.calib_mode)
+        self.voice_overlay.sync_calib_mode(self.calib_mode)
         if self.calib_mode:
             self.settings_win.refresh_labels()
             self.remote_win.refresh_state()
@@ -2669,6 +2933,8 @@ class TruePovOverlay(QWidget):
         self._refresh_hud_overlays()
         if not self.calib_mode and self.flash_overlay.active_flash is None and self.flash_overlay.isVisible():
             self.flash_overlay.hide()
+        if not self.calib_mode and (not self.voice_overlay.is_enabled() or not self.voice_overlay.active_speakers) and self.voice_overlay.isVisible():
+            self.voice_overlay.hide()
         self.update()
 
     def nativeEvent(self, eventType, message):
@@ -3051,6 +3317,122 @@ class TruePovOverlay(QWidget):
         else:
             self.flash_overlay.active_flash = None
 
+        if self.voice_overlay.is_enabled():
+            self.voice_overlay.active_speakers = self._get_active_speakers(display_tick)
+            if self.voice_overlay.isVisible():
+                self.voice_overlay.update()
+        else:
+            self.voice_overlay.active_speakers = []
+
+    def _compute_voice_mask(self) -> tuple[int, int]:
+        mode = str(self.cfg.get("voice_mode", "team"))
+        if mode == "off":
+            return (0, 0)
+        if mode == "all":
+            return (-1, -1)
+
+        p_states = []
+        if self.frames:
+            fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+            p_states = self.frames[fi][2]
+
+        pov_st = next((p for p in p_states if p[0] == self.pov_idx), None)
+        if pov_st is not None:
+            pov_team = int(pov_st[5])
+            team_pidxs = {int(p[0]) for p in p_states if int(p[5]) == pov_team}
+        else:
+            pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
+            init_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
+            if init_team in (2, 3):
+                team_pidxs = {int(p["idx"]) for p in self.players if int(p.get("init_team", 0)) == init_team}
+            else:
+                team_pidxs = {self.pov_idx}
+        team_pidxs.add(self.pov_idx)
+
+        mask = 0
+        for p_idx in team_pidxs:
+            slot = self._player_voice_slots.get(p_idx)
+            if slot is not None and 0 <= slot < 64:
+                mask |= 1 << slot
+        return (_u32_to_i32(mask & 0xFFFFFFFF), _u32_to_i32((mask >> 32) & 0xFFFFFFFF))
+
+    def _sync_voice_cvars(self, force: bool = False, netcon_ok: bool | None = None, in_menu: bool = False):
+        if netcon_ok is None:
+            with self.sync_state.lock:
+                netcon_ok = self.sync_state.netcon_connected
+        if not netcon_ok or in_menu:
+            self._last_voice_mask = None
+            return
+        mask = self._compute_voice_mask()
+        if force or mask != self._last_voice_mask:
+            if self.netcon.set_voice_indices(mask[0], mask[1]):
+                self._last_voice_mask = mask
+
+    def set_voice_mode(self, mode: str):
+        if mode not in VOICE_MODES:
+            return
+        self.cfg["voice_mode"] = mode
+        self._save_cfg()
+        self._sync_voice_cvars(force=True, in_menu=self._last_voice_in_menu)
+        self.voice_overlay.sync_calib_mode(self.calib_mode)
+        self._refresh_hud_overlays()
+        self.settings_win.refresh_labels()
+
+    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, QColor, bool, float]]:
+        mode = str(self.cfg.get("voice_mode", "team"))
+        if mode == "off" or not self.voice_intervals or not self.frames:
+            return []
+
+        fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+        p_states = self.frames[fi][2]
+        state_by_idx = {int(p[0]): (int(p[5]), str(p[7])) for p in p_states}
+        if self.pov_idx in state_by_idx:
+            pov_team = state_by_idx[self.pov_idx][0]
+        else:
+            pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
+            pov_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
+
+        hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
+        fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
+
+        active: list[tuple[int, int, str, QColor, bool, float]] = []
+        for p_idx, p_ivs in enumerate(self.voice_intervals):
+            if not p_ivs or p_idx >= len(self._voice_starts):
+                continue
+            if p_idx in state_by_idx:
+                p_team, p_color = state_by_idx[p_idx]
+            else:
+                pl = next((p for p in self.players if int(p.get("idx", -1)) == p_idx), None)
+                p_team = int(pl.get("init_team", 0)) if pl else 0
+                p_color = "gray"
+            is_enemy = pov_team in (2, 3) and p_team in (2, 3) and p_team != pov_team
+            if mode == "team" and is_enemy:
+                continue
+
+            starts = self._voice_starts[p_idx]
+            pos = bisect.bisect_right(starts, cur_tick) - 1
+            if pos < 0:
+                continue
+            iv_start, iv_end = p_ivs[pos]
+            if cur_tick < iv_start or cur_tick > iv_end + hold_ticks + fade_ticks:
+                continue
+            if cur_tick <= iv_end + hold_ticks:
+                alpha = 1.0
+            else:
+                alpha = max(0.0, 1.0 - (cur_tick - (iv_end + hold_ticks)) / float(fade_ticks))
+            if alpha <= 0.02:
+                continue
+            col = VOICE_ENEMY_COLOR if is_enemy else VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
+            name = self._player_names.get(p_idx, "Player")
+            active.append((int(iv_start), p_idx, name, col, is_enemy, alpha))
+
+        active.sort(key=lambda item: (item[0], item[1]))
+        if len(active) > VOICE_MAX_ROWS:
+            active.sort(key=lambda item: (1 if item[4] else 0, item[0], item[1]))
+            active = active[:VOICE_MAX_ROWS]
+            active.sort(key=lambda item: (item[0], item[1]))
+        return [(p_idx, name, col, is_enemy, alpha) for _, p_idx, name, col, is_enemy, alpha in active]
+
     def _update_last_seen_and_deaths(self, f_idx: int):
         cur_tick = self.frames[f_idx][0]
         round_start_tick = self._current_round_start_tick(cur_tick)
@@ -3235,12 +3617,17 @@ class TruePovOverlay(QWidget):
             self._live_has_weapons = self.sync_state.gsi_has_weapons if gsi_ok else False
             obs_slots = dict(self.sync_state.gsi_observer_slots)
             p_names = dict(self.sync_state.gsi_player_names)
+            netcon_ok = self.sync_state.netcon_connected
         gsi_phase_fresh = bool(gsi_ok and gsi_phase_ts > 0.0 and (now - gsi_phase_ts) < 1.5)
+        in_menu = gsi_ok and (activity == "menu")
+        just_connected = netcon_ok and not self._last_voice_netcon
+        just_entered_demo = (gsi_ok and not in_menu) and self._last_voice_in_menu
+        self._last_voice_netcon = netcon_ok
+        self._last_voice_in_menu = in_menu or not gsi_ok
 
         cs_rect = find_cs2_client_rect()
 
         if not self.calib_mode:
-            in_menu = gsi_ok and (activity == "menu")
             if in_menu:
                 self._menu_clear_streak = 0
             else:
@@ -3256,18 +3643,33 @@ class TruePovOverlay(QWidget):
                     self.strafe_overlay.hide()
                 if self.flash_overlay.isVisible():
                     self.flash_overlay.hide()
-                if gsi_ok and not in_menu and gsi_live:
-                    self._sync_tick_from_gsi(
-                        now,
-                        gsi_live,
-                        pos_seq,
-                        timer_seq,
-                        timer_delta_sec,
-                        timer_wall_dt,
-                        gsi_phase,
-                        gsi_phase_ends_in,
-                        gsi_phase_fresh,
-                    )
+                if self.voice_overlay.isVisible():
+                    self.voice_overlay.hide()
+                if gsi_ok and not in_menu:
+                    if self._lock_enabled and self._lock_target_idx is not None:
+                        if self.pov_idx != self._lock_target_idx:
+                            self.pov_idx = self._lock_target_idx
+                            self._last_frame_floor = -1
+                    elif obs_sid and obs_sid in self.sid_to_idx:
+                        new_pov = self.sid_to_idx[obs_sid]
+                        if new_pov != self.pov_idx:
+                            self.pov_idx = new_pov
+                            self._last_frame_floor = -1
+                    if gsi_live:
+                        self._sync_tick_from_gsi(
+                            now,
+                            gsi_live,
+                            pos_seq,
+                            timer_seq,
+                            timer_delta_sec,
+                            timer_wall_dt,
+                            gsi_phase,
+                            gsi_phase_ends_in,
+                            gsi_phase_fresh,
+                        )
+                    self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
+                else:
+                    self._sync_voice_cvars(netcon_ok=netcon_ok, in_menu=True)
                 return
 
             cx, cy, cw, ch, _ = cs_rect
@@ -3297,7 +3699,7 @@ class TruePovOverlay(QWidget):
             elif self.strafe_overlay.isVisible():
                 self.strafe_overlay.hide()
         else:
-            for child in (self.keystroke_overlay, self.strafe_overlay, self.flash_overlay):
+            for child in (self.keystroke_overlay, self.strafe_overlay, self.flash_overlay, self.voice_overlay):
                 if child.is_enabled() and not child.isVisible():
                     child.sync_calib_mode(True)
                 elif not child.is_enabled() and child.isVisible():
@@ -3353,6 +3755,7 @@ class TruePovOverlay(QWidget):
             self._update_last_seen_and_deaths(cur_floor)
 
         self._refresh_hud_overlays()
+        self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
         self._update_player_lock(
             now,
             gsi_ok,
@@ -3374,6 +3777,13 @@ class TruePovOverlay(QWidget):
                     _apply_win32_overlay_styles(int(self.flash_overlay.winId()), click_through=True)
             elif self.flash_overlay.isVisible():
                 self.flash_overlay.hide()
+            if self.voice_overlay.is_enabled() and self.voice_overlay.active_speakers:
+                self.voice_overlay.update_placement(cs_rect)
+                if not self.voice_overlay.isVisible():
+                    self.voice_overlay.show()
+                    _apply_win32_overlay_styles(int(self.voice_overlay.winId()), click_through=True)
+            elif self.voice_overlay.isVisible():
+                self.voice_overlay.hide()
         self.update()
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
