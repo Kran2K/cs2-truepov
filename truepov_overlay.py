@@ -21,6 +21,7 @@ from PySide6.QtGui import (
     QFontMetricsF,
     QIcon,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -1310,7 +1311,7 @@ class VoiceOverlay(_DraggableHudOverlay):
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__(overlay)
-        self.active_speakers: list[tuple[int, str, int, QColor, bool, float]] = []
+        self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float]] = []
 
     def is_enabled(self) -> bool:
         return bool(self.overlay.cfg.get("voice_hud_enabled", True)) and str(self.overlay.cfg.get("voice_mode", "team")) != "off"
@@ -1362,21 +1363,38 @@ class VoiceOverlay(_DraggableHudOverlay):
         painter.setPen(QPen(outer_col, 1.5 * u, Qt.SolidLine, Qt.RoundCap))
         painter.drawArc(outer_rect, -48 * 16, 96 * 16)
 
-    def _draw_alive_avatar(self, painter: QPainter, x: float, y: float, size: float, alpha: float):
+    def _draw_alive_avatar(
+        self,
+        painter: QPainter,
+        x: float,
+        y: float,
+        size: float,
+        alpha: float,
+        highlighted: bool = False,
+    ):
         box = QRectF(x, y, size, size)
         painter.save()
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(0, 0, 0, max(10, int(170 * alpha))))
         painter.drawRect(box.translated(1.0, 1.0))
 
-        painter.setBrush(QColor(34, 40, 48, max(20, int(225 * alpha))))
-        painter.setPen(QPen(QColor(82, 92, 106, max(20, int(190 * alpha))), 0.9))
+        painter.setBrush(QColor(38, 45, 54, max(20, int(235 * alpha))) if highlighted else QColor(34, 40, 48, max(20, int(225 * alpha))))
+        border_pen = (
+            QPen(QColor(240, 245, 252, max(25, int(235 * alpha))), 1.1)
+            if highlighted
+            else QPen(QColor(82, 92, 106, max(20, int(190 * alpha))), 0.9)
+        )
+        painter.setPen(border_pen)
         painter.drawRect(box)
 
         clip = QPainterPath()
         clip.addRect(QRectF(x + 0.5, y + 0.5, size - 1.0, size - 1.0))
         painter.setClipPath(clip)
-        sil_col = QColor(186, 196, 208, max(20, int(235 * alpha)))
+        sil_col = (
+            QColor(214, 222, 232, max(20, int(245 * alpha)))
+            if highlighted
+            else QColor(186, 196, 208, max(20, int(235 * alpha)))
+        )
         painter.setBrush(sil_col)
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(QPointF(x + size * 0.50, y + size * 0.35), size * 0.19, size * 0.19)
@@ -1434,8 +1452,8 @@ class VoiceOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             speakers = [
-                (0, "Teammate", 3, VOICE_PLAYER_COLORS["blue"], True, 1.0),
-                (1, "Teammate 2", 3, VOICE_PLAYER_COLORS["purple"], False, 1.0),
+                (0, "You", 3, VOICE_PLAYER_COLORS["blue"], True, True, 1.0),
+                (1, "Teammate", 3, VOICE_PLAYER_COLORS["purple"], False, False, 1.0),
             ]
 
         painter = QPainter(self)
@@ -1456,8 +1474,26 @@ class VoiceOverlay(_DraggableHudOverlay):
         fm = QFontMetricsF(font)
         max_text_w_px = (self.BASE_W - 67.0) * s
 
-        for idx, (p_idx, name, team_num, dot_col, is_alive, alpha) in enumerate(speakers[:VOICE_MAX_ROWS]):
+        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha) in enumerate(speakers[:VOICE_MAX_ROWS]):
             ry = base_y - (idx + 1) * row_h
+            team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
+            elided = fm.elidedText(name, Qt.ElideRight, max_text_w_px)
+            text_w = fm.horizontalAdvance(elided) / s
+
+            if is_pov:
+                pill_w = min(self.BASE_W - 4.0, max(110.0, 61.0 + text_w + 10.0))
+                pill_rect = QRectF(2.0, ry + 0.5, pill_w, row_h - 1.0)
+                grad = QLinearGradient(pill_rect.left(), 0.0, pill_rect.right(), 0.0)
+                grad.setColorAt(0.0, QColor(18, 22, 28, max(15, int(155 * alpha))))
+                grad.setColorAt(1.0, QColor(18, 22, 28, max(8, int(40 * alpha))))
+                painter.setBrush(grad)
+                painter.setPen(QPen(QColor(team_col.red(), team_col.green(), team_col.blue(), max(10, int(90 * alpha))), 0.8))
+                painter.drawRoundedRect(pill_rect, 3.5, 3.5)
+
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(team_col.red(), team_col.green(), team_col.blue(), max(20, int(240 * alpha))))
+                painter.drawRoundedRect(QRectF(2.0, ry + 2.5, 2.5, row_h - 5.0), 1.2, 1.2)
+
             wave_pulse = (
                 0.70 + 0.30 * abs(math.sin(now * 6.5 + p_idx * 1.3))
                 if (self.overlay._is_playing and not self.overlay.calib_mode)
@@ -1466,7 +1502,7 @@ class VoiceOverlay(_DraggableHudOverlay):
             self._draw_speaker_icon(painter, 6.0, ry + 4.0, 16.0, QColor(255, 255, 255), alpha, wave_pulse)
 
             if is_alive:
-                self._draw_alive_avatar(painter, 26.0, ry + 3.0, 18.0, alpha)
+                self._draw_alive_avatar(painter, 26.0, ry + 3.0, 18.0, alpha, highlighted=is_pov)
             else:
                 self._draw_dead_skull(painter, 26.0, ry + 3.0, 18.0, alpha)
 
@@ -1478,8 +1514,16 @@ class VoiceOverlay(_DraggableHudOverlay):
             painter.setPen(QPen(QColor(0, 0, 0, max(15, int(150 * alpha))), 0.8))
             painter.drawEllipse(dot_c, 3.6, 3.6)
 
-            team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
-            elided = fm.elidedText(name, Qt.ElideRight, max_text_w_px)
+            if is_pov:
+                name_col = QColor(
+                    min(255, int(round(lerp(team_col.red(), 255, 0.25)))),
+                    min(255, int(round(lerp(team_col.green(), 255, 0.25)))),
+                    min(255, int(round(lerp(team_col.blue(), 255, 0.25)))),
+                    max(20, int(255 * alpha)),
+                )
+            else:
+                name_col = QColor(team_col.red(), team_col.green(), team_col.blue(), max(20, int(252 * alpha)))
+
             name_rect = QRectF(61.0, ry + 1.5, self.BASE_W - 67.0, 21.0)
             self._draw_hud_text(
                 painter,
@@ -1498,7 +1542,7 @@ class VoiceOverlay(_DraggableHudOverlay):
                 elided,
                 14.0,
                 QFont.Bold,
-                QColor(team_col.red(), team_col.green(), team_col.blue(), max(20, int(252 * alpha))),
+                name_col,
                 s,
             )
 
@@ -2501,6 +2545,7 @@ class TruePovOverlay(QWidget):
         self._last_voice_in_menu: bool = True
         self._voice_muted: set[int] = set()
         self._voice_solo: set[int] = set()
+        self._voice_spectating_player: bool = True
 
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
 
@@ -3021,6 +3066,7 @@ class TruePovOverlay(QWidget):
         }
         self._voice_muted.clear()
         self._voice_solo.clear()
+        self._voice_spectating_player = True
         self._last_voice_mask = None
         self._noise_circle: tuple[float, float] | None = None
         self.exact_frame = 0.0
@@ -3715,7 +3761,7 @@ class TruePovOverlay(QWidget):
         self._voice_solo.clear()
         self._apply_voice_change()
 
-    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, float]]:
+    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float]]:
         allowed, use_all = self._effective_voice_pidxs()
         if (not use_all and not allowed) or not self.voice_intervals or not self.frames:
             return []
@@ -3730,7 +3776,7 @@ class TruePovOverlay(QWidget):
         hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
         fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
 
-        active: list[tuple[int, int, str, int, QColor, bool, bool, float]] = []
+        active: list[tuple[int, int, str, int, QColor, bool, bool, bool, float]] = []
         for p_idx, p_ivs in enumerate(self.voice_intervals):
             if not p_ivs or p_idx >= len(self._voice_starts):
                 continue
@@ -3744,6 +3790,7 @@ class TruePovOverlay(QWidget):
                 is_alive = False
                 p_color = "gray"
             is_enemy = pov_team in (2, 3) and p_team in (2, 3) and p_team != pov_team
+            is_pov = bool(self._voice_spectating_player and p_idx == self.pov_idx)
 
             starts = self._voice_starts[p_idx]
             pos = bisect.bisect_right(starts, cur_tick) - 1
@@ -3760,14 +3807,14 @@ class TruePovOverlay(QWidget):
                 continue
             dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
             name = self._player_names.get(p_idx, "Player")
-            active.append((int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_enemy, alpha))
+            active.append((int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha))
 
         active.sort(key=lambda item: (item[0], item[1]))
         if len(active) > VOICE_MAX_ROWS:
-            active.sort(key=lambda item: (1 if item[6] else 0, item[0], item[1]))
+            active.sort(key=lambda item: (1 if item[7] else 0, item[0], item[1]))
             active = active[:VOICE_MAX_ROWS]
             active.sort(key=lambda item: (item[0], item[1]))
-        return [(p_idx, name, p_team, dot_col, is_alive, alpha) for _, p_idx, name, p_team, dot_col, is_alive, _, alpha in active]
+        return [(p_idx, name, p_team, dot_col, is_alive, is_pov, alpha) for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha in active]
 
     def _update_last_seen_and_deaths(self, f_idx: int):
         cur_tick = self.frames[f_idx][0]
@@ -3960,6 +4007,7 @@ class TruePovOverlay(QWidget):
         just_entered_demo = (gsi_ok and not in_menu) and self._last_voice_in_menu
         self._last_voice_netcon = netcon_ok
         self._last_voice_in_menu = in_menu or not gsi_ok
+        self._voice_spectating_player = bool(self._lock_enabled or not gsi_ok or (obs_sid and obs_sid in self.sid_to_idx))
 
         cs_rect = find_cs2_client_rect()
 
