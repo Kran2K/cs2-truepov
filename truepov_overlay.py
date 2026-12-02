@@ -82,6 +82,10 @@ VOICE_MODES = ("off", "team", "all")
 VOICE_HOLD_SEC = 0.25
 VOICE_FADE_SEC = 0.18
 VOICE_MAX_ROWS = 5
+VOICE_REACTION_SEC_MIN = 1
+VOICE_REACTION_SEC_MAX = 15
+VOICE_REACTION_SEC_DEFAULT = 3
+VOICE_REACTION_MAX_EXTEND_SEC = 20.0
 VOICE_PLAYER_COLORS: dict[str, QColor] = {
     "yellow": QColor(246, 238, 72),
     "purple": QColor(186, 128, 245),
@@ -1338,7 +1342,7 @@ class VoiceOverlay(_DraggableHudOverlay):
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__(overlay)
-        self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float]] = []
+        self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float, bool, float]] = []
 
     def is_enabled(self) -> bool:
         return bool(self.overlay.cfg.get("voice_hud_enabled", True)) and str(self.overlay.cfg.get("voice_mode", "team")) != "off"
@@ -1479,9 +1483,16 @@ class VoiceOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             speakers = [
-                (0, "You", 3, VOICE_PLAYER_COLORS["blue"], True, True, 1.0),
-                (1, "Teammate", 3, VOICE_PLAYER_COLORS["purple"], False, False, 1.0),
+                (0, "You", 3, VOICE_PLAYER_COLORS["blue"], True, True, 1.0, False, 0.0),
+                (1, "Teammate", 3, VOICE_PLAYER_COLORS["purple"], False, False, 1.0, False, 0.0),
             ]
+            if (
+                bool(self.overlay.cfg.get("voice_enemy_reaction", False))
+                and str(self.overlay.cfg.get("voice_mode", "team")) == "team"
+            ):
+                speakers.append(
+                    (2, "Enemy", 2, VOICE_PLAYER_COLORS["yellow"], False, False, 1.0, True, 0.68)
+                )
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -1501,32 +1512,63 @@ class VoiceOverlay(_DraggableHudOverlay):
         fm = QFontMetricsF(font)
         max_text_w_px = (self.BASE_W - 67.0) * s
 
-        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha) in enumerate(speakers[:VOICE_MAX_ROWS]):
+        badge_font = QFont()
+        badge_font.setFamilies(HUD_FONT_FAMILIES)
+        badge_font.setWeight(QFont.Bold)
+        badge_font.setPixelSize(max(6, int(round(8.5 * s))))
+        badge_font.setStyleStrategy(QFont.PreferAntialias)
+        badge_fm = QFontMetricsF(badge_font)
+
+        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac) in enumerate(speakers[:VOICE_MAX_ROWS]):
             ry = base_y - (idx + 1) * row_h
             team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
-            elided = fm.elidedText(name, Qt.ElideRight, max_text_w_px)
-            text_w = fm.horizontalAdvance(elided) / s
+            if is_reaction:
+                badge_text = "ENEMY"
+                badge_w = badge_fm.horizontalAdvance(badge_text) / s + 9.0
+                max_name_w_px = max(24.0, self.BASE_W - 61.0 - badge_w - 14.0) * s
+                elided = fm.elidedText(name, Qt.ElideRight, max_name_w_px)
+                text_w = fm.horizontalAdvance(elided) / s
+                badge_x = 61.0 + text_w + 6.0
+                box_w = min(self.BASE_W - 4.0, max(124.0, badge_x + badge_w + 4.0))
+                box_rect = QRectF(2.0, ry + 0.5, box_w, row_h - 1.0)
+                painter.setBrush(QColor(21, 23, 26, max(15, int(180 * alpha))))
+                painter.setPen(QPen(QColor(215, 68, 68, max(18, int(215 * alpha))), 1.1))
+                painter.drawRoundedRect(box_rect, 2.0, 2.0)
 
-            if is_pov:
-                pill_w = min(self.BASE_W - 4.0, max(110.0, 61.0 + text_w + 10.0))
-                pill_rect = QRectF(2.0, ry + 0.5, pill_w, row_h - 1.0)
-                grad = QLinearGradient(pill_rect.left(), 0.0, pill_rect.right(), 0.0)
-                grad.setColorAt(0.0, QColor(18, 22, 28, max(15, int(155 * alpha))))
-                grad.setColorAt(1.0, QColor(18, 22, 28, max(8, int(40 * alpha))))
-                painter.setBrush(grad)
-                painter.setPen(QPen(QColor(team_col.red(), team_col.green(), team_col.blue(), max(10, int(90 * alpha))), 0.8))
-                painter.drawRoundedRect(pill_rect, 3.5, 3.5)
+                bar_track_w = max(0.0, box_rect.right() - 6.0)
+                if bar_track_w > 2.0:
+                    bar_y = ry + row_h - 2.3
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(255, 255, 255, max(8, int(24 * alpha))))
+                    painter.drawRoundedRect(QRectF(4.0, bar_y, bar_track_w, 1.4), 0.7, 0.7)
+                    fill_w = bar_track_w * max(0.0, min(1.0, reaction_frac))
+                    if fill_w > 0.5:
+                        painter.setBrush(QColor(215, 68, 68, max(20, int(225 * alpha))))
+                        painter.drawRoundedRect(QRectF(4.0, bar_y, fill_w, 1.4), 0.7, 0.7)
+            else:
+                elided = fm.elidedText(name, Qt.ElideRight, max_text_w_px)
+                text_w = fm.horizontalAdvance(elided) / s
+                if is_pov:
+                    pill_w = min(self.BASE_W - 4.0, max(110.0, 61.0 + text_w + 10.0))
+                    pill_rect = QRectF(2.0, ry + 0.5, pill_w, row_h - 1.0)
+                    grad = QLinearGradient(pill_rect.left(), 0.0, pill_rect.right(), 0.0)
+                    grad.setColorAt(0.0, QColor(18, 22, 28, max(15, int(155 * alpha))))
+                    grad.setColorAt(1.0, QColor(18, 22, 28, max(8, int(40 * alpha))))
+                    painter.setBrush(grad)
+                    painter.setPen(QPen(QColor(team_col.red(), team_col.green(), team_col.blue(), max(10, int(90 * alpha))), 0.8))
+                    painter.drawRoundedRect(pill_rect, 3.5, 3.5)
 
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor(team_col.red(), team_col.green(), team_col.blue(), max(20, int(240 * alpha))))
-                painter.drawRoundedRect(QRectF(2.0, ry + 2.5, 2.5, row_h - 5.0), 1.2, 1.2)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(team_col.red(), team_col.green(), team_col.blue(), max(20, int(240 * alpha))))
+                    painter.drawRoundedRect(QRectF(2.0, ry + 2.5, 2.5, row_h - 5.0), 1.2, 1.2)
 
             wave_pulse = (
                 0.70 + 0.30 * abs(math.sin(now * 6.5 + p_idx * 1.3))
                 if (self.overlay._is_playing and not self.overlay.calib_mode)
                 else 1.0
             )
-            self._draw_speaker_icon(painter, 6.0, ry + 4.0, 16.0, QColor(255, 255, 255), alpha, wave_pulse)
+            spk_col = QColor(225, 86, 86) if is_reaction else QColor(255, 255, 255)
+            self._draw_speaker_icon(painter, 6.0, ry + 4.0, 16.0, spk_col, alpha, wave_pulse)
 
             if is_alive:
                 self._draw_alive_avatar(painter, 26.0, ry + 3.0, 18.0, alpha, highlighted=is_pov)
@@ -1551,7 +1593,7 @@ class VoiceOverlay(_DraggableHudOverlay):
             else:
                 name_col = QColor(team_col.red(), team_col.green(), team_col.blue(), max(20, int(252 * alpha)))
 
-            name_rect = QRectF(61.0, ry + 1.5, self.BASE_W - 67.0, 21.0)
+            name_rect = QRectF(61.0, ry + (1.0 if is_reaction else 1.5), self.BASE_W - 67.0, 20.0 if is_reaction else 21.0)
             self._draw_hud_text(
                 painter,
                 name_rect.translated(1.2, 1.2),
@@ -1572,6 +1614,23 @@ class VoiceOverlay(_DraggableHudOverlay):
                 name_col,
                 s,
             )
+
+            if is_reaction:
+                badge_rect = QRectF(badge_x, ry + 5.0, badge_w, 12.5)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(185, 48, 48, max(20, int(220 * alpha))))
+                painter.drawRoundedRect(badge_rect, 2.0, 2.0)
+                self._draw_hud_text(
+                    painter,
+                    badge_rect,
+                    Qt.AlignCenter,
+                    badge_text,
+                    8.5,
+                    QFont.Bold,
+                    QColor(255, 255, 255, max(20, int(248 * alpha))),
+                    s,
+                    tight_vcenter=True,
+                )
 
         if self.overlay.calib_mode and not self.overlay.has_voice:
             self._draw_hud_text(
@@ -2221,6 +2280,32 @@ class DemoRemoteWindow(QWidget):
         self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
         root.addWidget(self.chk_voice_hud)
 
+        reaction_row = QHBoxLayout()
+        reaction_row.setSpacing(6)
+        self.chk_voice_reaction = QCheckBox("Enemy Reaction")
+        self.chk_voice_reaction.setToolTip(
+            "In Team mode, temporarily unmute enemies you kill so you can hear their reaction (waits until they finish speaking)."
+        )
+        self.chk_voice_reaction.setChecked(bool(self.overlay.cfg.get("voice_enemy_reaction", False)))
+        self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
+        reaction_row.addWidget(self.chk_voice_reaction, 1)
+
+        self.cmb_voice_reaction_sec = QComboBox()
+        self.cmb_voice_reaction_sec.setFixedWidth(68)
+        self.cmb_voice_reaction_sec.setToolTip(
+            "Seconds after a kill to listen for the killed enemy's reaction (waits for an active utterance to finish)."
+        )
+        for sec in range(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX + 1):
+            self.cmb_voice_reaction_sec.addItem(f"{sec}s", sec)
+        r_idx = self.cmb_voice_reaction_sec.findData(
+            int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))
+        )
+        if r_idx >= 0:
+            self.cmb_voice_reaction_sec.setCurrentIndex(r_idx)
+        self.cmb_voice_reaction_sec.currentIndexChanged.connect(self._on_voice_reaction_sec_changed)
+        reaction_row.addWidget(self.cmb_voice_reaction_sec)
+        root.addLayout(reaction_row)
+
         self.voice_scroll = QScrollArea()
         self.voice_scroll.setObjectName("voiceMixerScroll")
         self.voice_scroll.setWidgetResizable(True)
@@ -2312,15 +2397,40 @@ class DemoRemoteWindow(QWidget):
         content_h = row_count * 23 + gap_count * 6 + 6
         self.voice_scroll.setFixedHeight(min(252, max(28, content_h)))
 
+    def _on_voice_reaction_sec_changed(self):
+        val = self.cmb_voice_reaction_sec.currentData()
+        if val is not None:
+            self.overlay.set_voice_enemy_reaction_sec(int(val))
+
     def refresh_voice_ui(self):
         vmode = str(self.overlay.cfg.get("voice_mode", "team"))
         hud_on = bool(self.overlay.cfg.get("voice_hud_enabled", True))
+        reaction_on = bool(self.overlay.cfg.get("voice_enemy_reaction", False))
+        reaction_sec = max(
+            VOICE_REACTION_SEC_MIN,
+            min(
+                VOICE_REACTION_SEC_MAX,
+                int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
+            ),
+        )
         muted = frozenset(self.overlay._voice_muted)
         solo = frozenset(self.overlay._voice_solo)
         allowed, use_all = self.overlay._effective_voice_pidxs()
+        reaction_map = self.overlay._active_enemy_reaction_map()
         meta = self.overlay._get_player_frame_meta()
         meta_sig = tuple(sorted((pid, meta[pid][0], meta[pid][2]) for pid in meta))
-        sig = (vmode, hud_on, muted, solo, frozenset(allowed), use_all, meta_sig)
+        sig = (
+            vmode,
+            hud_on,
+            reaction_on,
+            reaction_sec,
+            muted,
+            solo,
+            frozenset(allowed),
+            frozenset(reaction_map.keys()),
+            use_all,
+            meta_sig,
+        )
         if sig == self._last_voice_ui_sig:
             return
         self._last_voice_ui_sig = sig
@@ -2346,12 +2456,25 @@ class DemoRemoteWindow(QWidget):
         self.chk_voice_hud.setChecked(hud_on)
         self.chk_voice_hud.blockSignals(False)
 
+        self.chk_voice_reaction.blockSignals(True)
+        self.chk_voice_reaction.setChecked(reaction_on)
+        self.chk_voice_reaction.blockSignals(False)
+
+        r_idx = self.cmb_voice_reaction_sec.findData(reaction_sec)
+        if r_idx >= 0 and self.cmb_voice_reaction_sec.currentIndex() != r_idx:
+            self.cmb_voice_reaction_sec.blockSignals(True)
+            self.cmb_voice_reaction_sec.setCurrentIndex(r_idx)
+            self.cmb_voice_reaction_sec.blockSignals(False)
+        self.cmb_voice_reaction_sec.setEnabled(reaction_on)
+
         self.btn_voice_reset.setEnabled(bool(muted or solo))
         status_parts: list[str] = []
         if solo:
             status_parts.append(f"Solo: {len(solo)}")
         if muted:
             status_parts.append(f"Muted: {len(muted)}")
+        if reaction_map:
+            status_parts.append(f"Reaction: {len(reaction_map)}")
         self.voice_status_lbl.setText(" · ".join(status_parts))
 
         m_off_css = (
@@ -2386,7 +2509,11 @@ class DemoRemoteWindow(QWidget):
                 f"background: rgba({dot_col.red()},{dot_col.green()},{dot_col.blue()},{dot_a}); border-radius: 4px;"
             )
 
-            if audible:
+            if p_idx in reaction_map:
+                name_lbl.setStyleSheet(
+                    "color: #ff747c; font-size: 11px; font-weight: 600;"
+                )
+            elif audible:
                 t_col = HUD_TEAM_COLORS.get(p_team, QColor(220, 224, 232))
                 name_lbl.setStyleSheet(
                     f"color: rgb({t_col.red()},{t_col.green()},{t_col.blue()}); font-size: 11px; font-weight: 600;"
@@ -2608,6 +2735,8 @@ class TruePovOverlay(QWidget):
             "voice_rel_x": 0.014,
             "voice_rel_y": 0.70,
             "voice_scale": 1.00,
+            "voice_enemy_reaction": False,
+            "voice_enemy_reaction_sec": VOICE_REACTION_SEC_DEFAULT,
             "hud_color": 1,
             "player_lock_delay": PLAYER_LOCK_DEATH_DELAY_DEFAULT,
             "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
@@ -2634,6 +2763,17 @@ class TruePovOverlay(QWidget):
             self.cfg["player_lock_round_lead"] = PLAYER_LOCK_ROUND_LEAD_DEFAULT
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
+        self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
+        try:
+            self.cfg["voice_enemy_reaction_sec"] = max(
+                VOICE_REACTION_SEC_MIN,
+                min(
+                    VOICE_REACTION_SEC_MAX,
+                    int(self.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
+                ),
+            )
+        except (ValueError, TypeError):
+            self.cfg["voice_enemy_reaction_sec"] = VOICE_REACTION_SEC_DEFAULT
         self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
 
         self.pov_mode = True
@@ -3214,6 +3354,12 @@ class TruePovOverlay(QWidget):
         self.flashes = data.get("flashes") or []
         self._flash_ticks = [[fl[0] for fl in p_fl] for p_fl in self.flashes]
         self.kills = data.get("kills") or []
+        raw_kill_events = data.get("kill_events") or []
+        self.kill_events: list[list[tuple[int, int]]] = [
+            [(int(ev[0]), int(ev[1])) for ev in p_evs if isinstance(ev, (list, tuple)) and len(ev) >= 2]
+            for p_evs in raw_kill_events
+        ]
+        self._kill_event_ticks: list[list[int]] = [[ev[0] for ev in p_evs] for p_evs in self.kill_events]
         self.voice_intervals = data.get("voice_intervals") or []
         self.has_voice = bool(data.get("has_voice", False))
         self._voice_starts = [[int(iv[0]) for iv in p_ivs] for p_ivs in self.voice_intervals]
@@ -3838,7 +3984,82 @@ class TruePovOverlay(QWidget):
         fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
         return {int(p[0]): (int(p[5]), bool(p[6]), str(p[7])) for p in self.frames[fi][2]}
 
-    def _effective_voice_pidxs(self) -> tuple[set[int], bool]:
+    def _pov_team_pidxs(self, meta: dict[int, tuple[int, bool, str]] | None = None) -> tuple[int, set[int]]:
+        if meta is None:
+            meta = self._get_player_frame_meta()
+        if self.pov_idx in meta:
+            pov_team = meta[self.pov_idx][0]
+            team_pidxs = {pid for pid, (tm, _, _) in meta.items() if tm == pov_team}
+        else:
+            pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
+            pov_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
+            if pov_team in (2, 3):
+                team_pidxs = {int(p["idx"]) for p in self.players if int(p.get("init_team", 0)) == pov_team}
+            else:
+                team_pidxs = {self.pov_idx}
+        team_pidxs.add(self.pov_idx)
+        return (pov_team, team_pidxs)
+
+    def _active_enemy_reaction_map(
+        self,
+        cur_tick: int | None = None,
+        team_pidxs: set[int] | None = None,
+    ) -> dict[int, float]:
+        if not bool(self.cfg.get("voice_enemy_reaction", False)):
+            return {}
+        if str(self.cfg.get("voice_mode", "team")) != "team":
+            return {}
+        if self._voice_solo or not self._voice_spectating_player:
+            return {}
+        if not (0 <= self.pov_idx < len(self.kill_events)):
+            return {}
+        p_kills = self.kill_events[self.pov_idx]
+        if not p_kills:
+            return {}
+
+        tick = int(round(self._exact_tick)) if cur_tick is None else int(cur_tick)
+        dur_sec = max(
+            VOICE_REACTION_SEC_MIN,
+            min(VOICE_REACTION_SEC_MAX, int(self.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))),
+        )
+        dur_ticks = max(1, int(round(dur_sec * self.tickrate)))
+        hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
+        fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
+        tail_ticks = hold_ticks + fade_ticks
+        max_ext_ticks = int(round(VOICE_REACTION_MAX_EXTEND_SEC * self.tickrate))
+        max_span_ticks = dur_ticks + max_ext_ticks + tail_ticks
+
+        starts = self._kill_event_ticks[self.pov_idx]
+        lo = bisect.bisect_left(starts, tick - max_span_ticks)
+        hi = bisect.bisect_right(starts, tick)
+        if lo >= hi:
+            return {}
+
+        if team_pidxs is None:
+            _, team_pidxs = self._pov_team_pidxs()
+
+        result: dict[int, float] = {}
+        for k_tick, v_idx in p_kills[lo:hi]:
+            if v_idx == self.pov_idx or v_idx in self._voice_muted or v_idx in team_pidxs:
+                continue
+            base_end = k_tick + dur_ticks
+            eff_end = base_end
+            if 0 <= v_idx < len(self._voice_starts) and self._voice_starts[v_idx]:
+                pos = bisect.bisect_right(self._voice_starts[v_idx], base_end) - 1
+                if pos >= 0:
+                    _, iv_end = self.voice_intervals[v_idx][pos]
+                    if iv_end >= k_tick:
+                        tail_end = min(int(iv_end) + tail_ticks, base_end + max_ext_ticks)
+                        if tail_end > eff_end:
+                            eff_end = tail_end
+            if tick > eff_end:
+                continue
+            rem = max(0.0, min(1.0, (eff_end - tick) / float(max(1, eff_end - k_tick))))
+            if v_idx not in result or rem > result[v_idx]:
+                result[v_idx] = rem
+        return result
+
+    def _effective_voice_pidxs(self, cur_tick: int | None = None) -> tuple[set[int], bool]:
         mode = str(self.cfg.get("voice_mode", "team"))
         if mode == "off":
             return (set(), False)
@@ -3850,19 +4071,9 @@ class TruePovOverlay(QWidget):
                 return (all_idxs, True)
             return (all_idxs - self._voice_muted, False)
 
-        meta = self._get_player_frame_meta()
-        if self.pov_idx in meta:
-            pov_team = meta[self.pov_idx][0]
-            team_pidxs = {pid for pid, (tm, _, _) in meta.items() if tm == pov_team}
-        else:
-            pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
-            init_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
-            if init_team in (2, 3):
-                team_pidxs = {int(p["idx"]) for p in self.players if int(p.get("init_team", 0)) == init_team}
-            else:
-                team_pidxs = {self.pov_idx}
-        team_pidxs.add(self.pov_idx)
-        return (team_pidxs - self._voice_muted, False)
+        _, team_pidxs = self._pov_team_pidxs()
+        reaction_map = self._active_enemy_reaction_map(cur_tick=cur_tick, team_pidxs=team_pidxs)
+        return ((team_pidxs | set(reaction_map.keys())) - self._voice_muted, False)
 
     def _compute_voice_mask(self) -> tuple[int, int]:
         allowed, use_all = self._effective_voice_pidxs()
@@ -3915,6 +4126,19 @@ class TruePovOverlay(QWidget):
         if hasattr(self, "remote_win"):
             self.remote_win.refresh_voice_ui()
 
+    def set_voice_enemy_reaction(self, enabled: bool):
+        self.cfg["voice_enemy_reaction"] = bool(enabled)
+        self._save_cfg()
+        self._apply_voice_change()
+        if self.calib_mode:
+            self.voice_overlay.update()
+
+    def set_voice_enemy_reaction_sec(self, sec: int):
+        clamped = max(VOICE_REACTION_SEC_MIN, min(VOICE_REACTION_SEC_MAX, int(sec)))
+        self.cfg["voice_enemy_reaction_sec"] = clamped
+        self._save_cfg()
+        self._apply_voice_change()
+
     def toggle_voice_mute(self, p_idx: int):
         p_idx = int(p_idx)
         if p_idx in self._voice_muted:
@@ -3943,22 +4167,19 @@ class TruePovOverlay(QWidget):
         self._voice_solo.clear()
         self._apply_voice_change()
 
-    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float]]:
-        allowed, use_all = self._effective_voice_pidxs()
+    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float, bool, float]]:
+        allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)
         if (not use_all and not allowed) or not self.voice_intervals or not self.frames:
             return []
 
         state_by_idx = self._get_player_frame_meta()
-        if self.pov_idx in state_by_idx:
-            pov_team = state_by_idx[self.pov_idx][0]
-        else:
-            pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
-            pov_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
+        pov_team, team_pidxs = self._pov_team_pidxs(state_by_idx)
+        reaction_map = self._active_enemy_reaction_map(cur_tick=cur_tick, team_pidxs=team_pidxs)
 
         hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
         fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
 
-        active: list[tuple[int, int, str, int, QColor, bool, bool, bool, float]] = []
+        active: list[tuple[int, int, str, int, QColor, bool, bool, bool, float, bool, float]] = []
         for p_idx, p_ivs in enumerate(self.voice_intervals):
             if not p_ivs or p_idx >= len(self._voice_starts):
                 continue
@@ -3973,6 +4194,8 @@ class TruePovOverlay(QWidget):
                 p_color = "gray"
             is_enemy = pov_team in (2, 3) and p_team in (2, 3) and p_team != pov_team
             is_pov = bool(self._voice_spectating_player and p_idx == self.pov_idx)
+            is_reaction = p_idx in reaction_map
+            reaction_frac = reaction_map.get(p_idx, 0.0)
 
             starts = self._voice_starts[p_idx]
             pos = bisect.bisect_right(starts, cur_tick) - 1
@@ -3989,14 +4212,19 @@ class TruePovOverlay(QWidget):
                 continue
             dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
             name = self._player_names.get(p_idx, "Player")
-            active.append((int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha))
+            active.append(
+                (int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha, is_reaction, reaction_frac)
+            )
 
         active.sort(key=lambda item: (item[0], item[1]))
         if len(active) > VOICE_MAX_ROWS:
-            active.sort(key=lambda item: (1 if item[7] else 0, item[0], item[1]))
+            active.sort(key=lambda item: (0 if (item[9] or item[6]) else (2 if item[7] else 1), item[0], item[1]))
             active = active[:VOICE_MAX_ROWS]
             active.sort(key=lambda item: (item[0], item[1]))
-        return [(p_idx, name, p_team, dot_col, is_alive, is_pov, alpha) for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha in active]
+        return [
+            (p_idx, name, p_team, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac)
+            for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha, is_reaction, reaction_frac in active
+        ]
 
     def _update_last_seen_and_deaths(self, f_idx: int):
         cur_tick = self.frames[f_idx][0]

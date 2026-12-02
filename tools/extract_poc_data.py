@@ -460,7 +460,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v13:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v14:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -1190,6 +1190,7 @@ def parse_demo(
         return init_teams[p_idx]
 
     kills: list[list[int]] = [[] for _ in range(n_players)]
+    kill_events_raw: list[set[tuple[int, int]]] = [set() for _ in range(n_players)]
     if "player_death" in ev_map and n_players > 0:
         pd_tbl = ev_map["player_death"]
         pd_ticks = _to_list(pd_tbl.get("tick"))
@@ -1224,9 +1225,14 @@ def parse_demo(
             ):
                 continue
             kills[a_idx].append(t_i)
+            kill_events_raw[a_idx].add((t_i, v_idx))
         for i in range(n_players):
             if kills[i]:
                 kills[i] = sorted(set(kills[i]))
+    kill_events: list[list[list[int]]] = [
+        [[t_i, v_idx] for t_i, v_idx in sorted(evs)]
+        for evs in kill_events_raw
+    ]
 
     flashes: list[list[list]] = [[] for _ in range(n_players)]
     if "player_blind" in ev_map and n_players > 0:
@@ -1333,6 +1339,7 @@ def parse_demo(
         "fires": fires,
         "flashes": flashes,
         "kills": kills,
+        "kill_events": kill_events,
         "voice_intervals": voice_intervals,
         "has_voice": has_voice,
     }
