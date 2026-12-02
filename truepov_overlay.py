@@ -81,7 +81,7 @@ HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
 VOICE_MODES = ("off", "team", "all")
 VOICE_HOLD_SEC = 0.25
 VOICE_FADE_SEC = 0.18
-VOICE_MAX_ROWS = 5
+VOICE_MAX_ROWS = 10
 VOICE_REACTION_SEC_MIN = 1
 VOICE_REACTION_SEC_MAX = 15
 VOICE_REACTION_SEC_DEFAULT = 3
@@ -1341,11 +1341,35 @@ class VoiceOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Voice"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        super().__init__(overlay)
         self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float, bool, float]] = []
+        super().__init__(overlay)
 
     def is_enabled(self) -> bool:
         return bool(self.overlay.cfg.get("voice_hud_enabled", True)) and str(self.overlay.cfg.get("voice_mode", "team")) != "off"
+
+    def _logical_height(self) -> float:
+        if self.overlay.calib_mode:
+            return float(self.BASE_H)
+        rows = min(VOICE_MAX_ROWS, len(self.active_speakers))
+        return max(float(self.BASE_H), rows * 24.0 + 12.0)
+
+    def apply_scale(self):
+        s = self._scale()
+        w = max(80, int(round(self.BASE_W * s)))
+        h = max(40, int(round(self._logical_height() * s)))
+        if self.width() != w or self.height() != h:
+            self.resize(w, h)
+
+    def update_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
+        cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
+        s = self._scale()
+        base_h = max(40, int(round(self.BASE_H * s)))
+        self.apply_scale()
+        px = int(round(cx + cw * float(self.overlay.cfg[self.REL_X_KEY])))
+        base_py = int(round(cy + ch * float(self.overlay.cfg[self.REL_Y_KEY])))
+        py = max(cy, base_py - max(0, self.height() - base_h))
+        if self.x() != px or self.y() != py:
+            self.move(px, py)
 
     def _draw_speaker_icon(
         self,
@@ -1501,7 +1525,7 @@ class VoiceOverlay(_DraggableHudOverlay):
         painter.scale(s, s)
 
         row_h = 24.0
-        base_y = self.BASE_H - 6.0
+        base_y = max(float(self.BASE_H), self.height() / s) - 6.0
         now = time.monotonic()
 
         font = QFont()
@@ -1519,7 +1543,8 @@ class VoiceOverlay(_DraggableHudOverlay):
         badge_font.setStyleStrategy(QFont.PreferAntialias)
         badge_fm = QFontMetricsF(badge_font)
 
-        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac) in enumerate(speakers[:VOICE_MAX_ROWS]):
+        max_rows = 5 if self.overlay.calib_mode else VOICE_MAX_ROWS
+        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac) in enumerate(speakers[:max_rows]):
             ry = base_y - (idx + 1) * row_h
             team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
             if is_reaction:
