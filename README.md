@@ -18,6 +18,7 @@ Use it to review your own demos, study your favorite players' POVs, or record de
 - **Flash hit** — shows whether your flashes actually blinded enemies
 - **Player lock** — lock onto one player and auto skip
 - **Demo remote** — jump between rounds and kills or manage player lock in game
+- **Voice comms** — listen to team or all-player voice chat in FACEIT/SourceTV demos with an on-screen speaker indicator and per-player Mute / Solo controls
 
 ## Download:
 
@@ -66,10 +67,10 @@ See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for details on build proven
 
 ## Support
 
+If you use this tool in videos or streams, linking [truepov.app](https://truepov.app/) is appreciated.
+
 If you find TruePOV useful, you can support development on [Ko-fi](https://ko-fi.com/kran2k).
 
 ## License
 
 Licensed under the [GPL-3.0](LICENSE) license.
-
-If you use this tool in videos or streams, linking [truepov.app](https://truepov.app/) is appreciated.
