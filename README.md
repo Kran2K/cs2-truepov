@@ -19,6 +19,7 @@ Use it to review your own demos, study your favorite players' POVs, or record de
 - **Player lock** — lock onto one player and auto skip
 - **Demo remote** — jump between rounds and kills or manage player lock in game
 - **Voice comms** — listen to team or all-player voice chat in FACEIT/SourceTV demos with an on-screen speaker indicator and per-player Mute / Solo controls
+- **Enemy reaction** — briefly unmute enemies you kill in Team voice mode to hear their reaction
 
 ## Download:
 
