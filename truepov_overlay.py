@@ -4339,13 +4339,13 @@ class TruePovOverlay(QWidget):
         painter.rotate(-yaw)
         poly = QPolygonF(
             [
-                QPointF(dist + size * 1.18, 0.0),
-                QPointF(dist - size * 0.25, -size * 0.68),
-                QPointF(dist - size * 0.25, size * 0.68),
+                QPointF(dist + size * 1.14, 0.0),
+                QPointF(dist - size * 0.28, -size * 0.78),
+                QPointF(dist - size * 0.28, size * 0.78),
             ]
         )
         painter.setBrush(color)
-        painter.setPen(QPen(QColor(15, 18, 22, 130), size * 0.12))
+        painter.setPen(QPen(QColor(15, 18, 22, 120), size * 0.08))
         painter.drawPolygon(poly)
         painter.restore()
 
@@ -4600,9 +4600,10 @@ class TruePovOverlay(QWidget):
         painter.scale(zoom, zoom)
         painter.translate(-cam_mx, -cam_my)
 
-        ref_zoom = 0.5 * ((372.0 * 0.44 * 2.0) / 1024.0) * 2.15
+        ui_scale = H / 372.0
+        icon_ref_zoom = max(1e-6, zoom) / max(1e-6, ui_scale)
         icon_mul = self.cfg["icon_scale"]
-        dot_r = (7.2 * icon_mul) / ref_zoom
+        dot_r = (5.76 * icon_mul) / icon_ref_zoom
 
         teammates = {p[0] for p in p_states if p[5] == pov_team}
         dead_clamps: list[tuple[float, float, QColor]] = []
@@ -4775,7 +4776,7 @@ class TruePovOverlay(QWidget):
                     ux, uy = self._world_to_map_px(fx, fy)
                     r_u = 135.0 / map_scale
                     painter.setBrush(QColor(232, 118, 46, int(115 * a)))
-                    painter.setPen(QPen(QColor(246, 152, 68, int(185 * a)), 1.2 / ref_zoom))
+                    painter.setPen(QPen(QColor(246, 152, 68, int(185 * a)), 1.2 / icon_ref_zoom))
                     painter.drawEllipse(QPointF(ux, uy), r_u, r_u)
             for st_s, et_s, sx_w, sy_w, sz_w in self.smokes:
                 if st_s <= cur_tick <= et_s:
@@ -4786,7 +4787,7 @@ class TruePovOverlay(QWidget):
                     ux, uy = self._world_to_map_px(sx_w, sy_w)
                     r_u = 144.0 / map_scale
                     painter.setBrush(QColor(214, 222, 232, int(125 * a)))
-                    painter.setPen(QPen(QColor(238, 242, 248, int(185 * a)), 1.2 / ref_zoom))
+                    painter.setPen(QPen(QColor(238, 242, 248, int(185 * a)), 1.2 / icon_ref_zoom))
                     painter.drawEllipse(QPointF(ux, uy), r_u, r_u)
 
         hud_col, is_white_hud = self._resolve_hud_color(pov_team, pov_st[7])
@@ -4795,14 +4796,14 @@ class TruePovOverlay(QWidget):
             world_r, n_alpha = self._noise_circle
             r_map = world_r / max(0.1, float(self.overview.get("scale", 5.5)))
             painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), int(105 * n_alpha)), 1.2 / ref_zoom))
+            painter.setPen(QPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), int(105 * n_alpha)), 1.2 / icon_ref_zoom))
             painter.drawEllipse(QPointF(pov_mx, pov_my), r_map, r_map)
 
         if pov_st[6] == 1 and not is_outside_circle(pov_mx, pov_my)[0]:
             painter.save()
             painter.translate(pov_mx, pov_my)
             painter.rotate(-pov_yaw)
-            cone_r = 56.0 / ref_zoom
+            cone_r = 48.0 / icon_ref_zoom
             grad = QRadialGradient(0, 0, cone_r)
             grad.setColorAt(0.0, QColor(255, 255, 255, 42))
             grad.setColorAt(1.0, QColor(255, 255, 255, 0))
@@ -4822,34 +4823,35 @@ class TruePovOverlay(QWidget):
             painter.save()
             painter.translate(mx, my)
             painter.rotate(-rot_deg)
-            painter.setPen(QPen(x_color, 3.2 / ref_zoom, Qt.SolidLine, Qt.FlatCap))
+            painter.setPen(QPen(x_color, 2.6 / icon_ref_zoom, Qt.SolidLine, Qt.FlatCap))
             s = dot_r * 0.88
             painter.drawLine(QPointF(-s, -s), QPointF(s, s))
             painter.drawLine(QPointF(s, -s), QPointF(-s, s))
             painter.restore()
 
-        q_pt = max(8, int(round(16 * icon_mul / ref_zoom)))
-        q_path = self._get_glyph_path("?", q_pt) if unspotted_q_list else None
+        q_scale = (12.8 * icon_mul / 24.0) / icon_ref_zoom
+        q_path = self._get_glyph_path("?", 24) if unspotted_q_list else None
         for ex, ey, alpha in unspotted_q_list:
             painter.save()
             painter.translate(ex, ey)
             painter.rotate(-rot_deg)
+            painter.scale(q_scale, q_scale)
             painter.setPen(Qt.NoPen)
             painter.fillPath(q_path, QColor(255, 70, 70, alpha))
             painter.restore()
 
         for p_id, mx, my, pyaw, pz, color in teammate_list:
-            self._draw_chevron(painter, mx, my, pyaw, dot_r * 0.92, dot_r * 0.82, QColor(255, 255, 255, 220))
+            self._draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 240))
             painter.setBrush(color)
             painter.setPen(Qt.NoPen)
             painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
-            self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, ref_zoom)
+            self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
 
         if pov_draw is not None:
             _, mx, my, pyaw, _, color = pov_draw
-            self._draw_chevron(painter, mx, my, pyaw, dot_r * 0.92, dot_r * 0.82, QColor(255, 255, 255, 240))
+            self._draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 255))
             painter.setBrush(color)
-            painter.setPen(QPen(QColor(255, 255, 255, 200), 1.3 / ref_zoom))
+            painter.setPen(QPen(QColor(255, 255, 255, 200), 1.1 / icon_ref_zoom))
             painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
 
         for p_id, mx, my, pz, color in enemy_list:
@@ -4859,16 +4861,16 @@ class TruePovOverlay(QWidget):
             dr = dot_r * 1.18
             diamond = QPolygonF([QPointF(0, -dr), QPointF(dr, 0), QPointF(0, dr), QPointF(-dr, 0)])
             painter.setBrush(color)
-            painter.setPen(QPen(QColor(15, 18, 22, 160), 1.1 / ref_zoom))
+            painter.setPen(QPen(QColor(15, 18, 22, 160), 1.0 / icon_ref_zoom))
             painter.drawPolygon(diamond)
             painter.restore()
-            self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, ref_zoom)
+            self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
 
         if carried_c4_player is not None:
             is_teammate, p_id, mx, my, pyaw, pz, color = carried_c4_player
             if is_teammate:
                 self._draw_chevron(
-                    painter, mx, my, pyaw, dot_r * 0.92, dot_r * 0.82, QColor(255, 255, 255, 240 if p_id == pov_id else 220)
+                    painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 255 if p_id == pov_id else 240)
                 )
                 painter.save()
                 painter.translate(mx, my)
@@ -4882,7 +4884,7 @@ class TruePovOverlay(QWidget):
                 self._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_enemy", tick)
                 painter.restore()
             if p_id != pov_id:
-                self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, ref_zoom)
+                self._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
 
         if c4_info is not None and c4_state in ("dropped", "planted"):
             _, c4_x, c4_y, c4_z, _ = c4_info
@@ -4940,7 +4942,7 @@ class TruePovOverlay(QWidget):
             self._draw_site_label(painter, sx_pos, sy_pos, site_label, out_pt, True)
 
         rim_x_s = max(4.0, dot_r * 0.88 * zoom)
-        rim_x_pen = max(2.0, (3.2 / ref_zoom) * zoom)
+        rim_x_pen = max(2.0, (2.6 / icon_ref_zoom) * zoom)
         for sx_c, sy_c, x_color in dead_clamps:
             ang = math.atan2(sy_c, sx_c)
             ex = W / 2 + math.cos(ang) * (radius * 0.98)
