@@ -2,6 +2,8 @@
 
 POV radar and input overlays for Counter Strike 2 demos. Drop a `.dem` file into the launcher to start.
 
+[Website](https://truepov.app/) · [Releases](../../releases) · [YouTube](https://www.youtube.com/@TruePOV-CS)
+
 <img width="1330" height="453" alt="image" src="https://github.com/user-attachments/assets/4d78dc1a-2f36-49ca-a339-a677d690bdf7" />
 CS2's default demo viewer shows a radar with both teams visible. TruePOV hides it via console and draws a simulated player radar on top, so you can see the exact radar info a player actually had in game.
 
