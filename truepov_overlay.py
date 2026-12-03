@@ -91,7 +91,6 @@ VOICE_MAX_ROWS = 10
 VOICE_REACTION_SEC_MIN = 1
 VOICE_REACTION_SEC_MAX = 15
 VOICE_REACTION_SEC_DEFAULT = 3
-VOICE_REACTION_MAX_EXTEND_SEC = 20.0
 VOICE_PLAYER_COLORS: dict[str, QColor] = {
     "yellow": QColor(246, 238, 72),
     "purple": QColor(186, 128, 245),
@@ -2324,7 +2323,7 @@ class DemoRemoteWindow(QWidget):
         reaction_row.setSpacing(6)
         self.chk_voice_reaction = QCheckBox("Enemy Reaction")
         self.chk_voice_reaction.setToolTip(
-            "In Team mode, temporarily unmute enemies you kill so you can hear their reaction (waits until they finish speaking)."
+            "Briefly unmute enemies you kill in Team mode to hear their reaction."
         )
         self.chk_voice_reaction.setChecked(bool(self.overlay.cfg.get("voice_enemy_reaction", False)))
         self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
@@ -2332,9 +2331,7 @@ class DemoRemoteWindow(QWidget):
 
         self.cmb_voice_reaction_sec = QComboBox()
         self.cmb_voice_reaction_sec.setFixedWidth(68)
-        self.cmb_voice_reaction_sec.setToolTip(
-            "Seconds after a kill to listen for the killed enemy's reaction"
-        )
+        self.cmb_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy.")
         for sec in range(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX + 1):
             self.cmb_voice_reaction_sec.addItem(f"{sec}s", sec)
         r_idx = self.cmb_voice_reaction_sec.findData(
@@ -4169,14 +4166,9 @@ class TruePovOverlay(QWidget):
             min(VOICE_REACTION_SEC_MAX, int(self.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))),
         )
         dur_ticks = max(1, int(round(dur_sec * self.tickrate)))
-        hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
-        fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
-        tail_ticks = hold_ticks + fade_ticks
-        max_ext_ticks = int(round(VOICE_REACTION_MAX_EXTEND_SEC * self.tickrate))
-        max_span_ticks = dur_ticks + max_ext_ticks + tail_ticks
 
         starts = self._kill_event_ticks[self.pov_idx]
-        lo = bisect.bisect_left(starts, tick - max_span_ticks)
+        lo = bisect.bisect_left(starts, tick - dur_ticks)
         hi = bisect.bisect_right(starts, tick)
         if lo >= hi:
             return {}
@@ -4188,19 +4180,10 @@ class TruePovOverlay(QWidget):
         for k_tick, v_idx in p_kills[lo:hi]:
             if v_idx == self.pov_idx or v_idx in self._voice_muted or v_idx in team_pidxs:
                 continue
-            base_end = k_tick + dur_ticks
-            eff_end = base_end
-            if 0 <= v_idx < len(self._voice_starts) and self._voice_starts[v_idx]:
-                pos = bisect.bisect_right(self._voice_starts[v_idx], base_end) - 1
-                if pos >= 0:
-                    _, iv_end = self.voice_intervals[v_idx][pos]
-                    if iv_end >= k_tick:
-                        tail_end = min(int(iv_end) + tail_ticks, base_end + max_ext_ticks)
-                        if tail_end > eff_end:
-                            eff_end = tail_end
-            if tick > eff_end:
+            end_tick = k_tick + dur_ticks
+            if tick >= end_tick:
                 continue
-            rem = max(0.0, min(1.0, (eff_end - tick) / float(max(1, eff_end - k_tick))))
+            rem = max(0.0, min(1.0, (end_tick - tick) / float(dur_ticks)))
             if v_idx not in result or rem > result[v_idx]:
                 result[v_idx] = rem
         return result
