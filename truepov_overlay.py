@@ -70,9 +70,15 @@ DEATH_X_DYING_FADE_SEC = 5.5
 PLAYER_LOCK_DEATH_DELAY_MIN = 2
 PLAYER_LOCK_DEATH_DELAY_MAX = 5
 PLAYER_LOCK_DEATH_DELAY_DEFAULT = 3
+PLAYER_LOCK_ROUND_LEAD_AUTO = "auto"
 PLAYER_LOCK_ROUND_LEAD_MIN = 0
 PLAYER_LOCK_ROUND_LEAD_MAX = 20
-PLAYER_LOCK_ROUND_LEAD_DEFAULT = 5
+PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC = 3
+PLAYER_LOCK_ROUND_LEAD_VOICE_PRE_SEC = 1.0
+PLAYER_LOCK_ROUND_LEAD_DEFAULT = PLAYER_LOCK_ROUND_LEAD_AUTO
+PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP = (
+    "Jumps to 1s before the first freezetime voice comm, or 3s before round start if no one speaks."
+)
 PLAYER_LOCK_KILL_LEAD_SEC = 3.0
 POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
@@ -99,6 +105,15 @@ VOICE_PLAYER_COLORS: dict[str, QColor] = {
 def _u32_to_i32(val: int) -> int:
     val &= 0xFFFFFFFF
     return val - 0x100000000 if val >= 0x80000000 else val
+
+
+def _normalize_round_lead(val) -> str | int:
+    if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
+        return PLAYER_LOCK_ROUND_LEAD_AUTO
+    try:
+        return max(PLAYER_LOCK_ROUND_LEAD_MIN, min(PLAYER_LOCK_ROUND_LEAD_MAX, int(val)))
+    except (ValueError, TypeError):
+        return PLAYER_LOCK_ROUND_LEAD_DEFAULT
 
 CS_COLORS = {
     "green": QColor(14, 158, 118),
@@ -2207,9 +2222,8 @@ class DemoRemoteWindow(QWidget):
 
         self.cmb_round_lead = QComboBox()
         self.cmb_round_lead.setFixedWidth(116)
-        self.cmb_round_lead.setToolTip(
-            "Freezetime seconds remaining when jumping into a round (0s = instant start, 20s = don't skip freezetime)."
-        )
+        self.cmb_round_lead.addItem("Auto", PLAYER_LOCK_ROUND_LEAD_AUTO)
+        self.cmb_round_lead.setItemData(0, PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP, Qt.ToolTipRole)
         for sec in range(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX + 1):
             if sec == 0:
                 label = "0s (Instant)"
@@ -2219,10 +2233,11 @@ class DemoRemoteWindow(QWidget):
                 label = f"{sec}s"
             self.cmb_round_lead.addItem(label, sec)
         rl_idx = self.cmb_round_lead.findData(
-            int(self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT))
+            _normalize_round_lead(self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT))
         )
         if rl_idx >= 0:
             self.cmb_round_lead.setCurrentIndex(rl_idx)
+        self._update_round_lead_tooltip()
         self.cmb_round_lead.currentIndexChanged.connect(self._on_player_lock_changed)
         round_lead_row.addWidget(self.cmb_round_lead)
         root.addLayout(round_lead_row)
@@ -2318,7 +2333,7 @@ class DemoRemoteWindow(QWidget):
         self.cmb_voice_reaction_sec = QComboBox()
         self.cmb_voice_reaction_sec.setFixedWidth(68)
         self.cmb_voice_reaction_sec.setToolTip(
-            "Seconds after a kill to listen for the killed enemy's reaction (waits for an active utterance to finish)."
+            "Seconds after a kill to listen for the killed enemy's reaction"
         )
         for sec in range(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX + 1):
             self.cmb_voice_reaction_sec.addItem(f"{sec}s", sec)
@@ -2587,14 +2602,21 @@ class DemoRemoteWindow(QWidget):
         self._sync_player_lock()
         self.refresh_voice_ui()
 
+    def _update_round_lead_tooltip(self):
+        if self.cmb_round_lead.currentData() == PLAYER_LOCK_ROUND_LEAD_AUTO:
+            self.cmb_round_lead.setToolTip(f"Auto: {PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP}")
+        else:
+            self.cmb_round_lead.setToolTip(
+                "Freezetime seconds remaining when jumping into a round (Auto = 1s before first voice comm, 0s = instant start, 20s = don't skip freezetime)."
+            )
+
     def _sync_player_lock(self):
         enabled = self.chk_player_lock.isChecked()
         sid = str(self.cmb_lock_player.currentData() or "")
         delay_raw = self.cmb_lock_delay.currentData()
         delay_sec = PLAYER_LOCK_DEATH_DELAY_DEFAULT if delay_raw is None else int(delay_raw)
-        lead_raw = self.cmb_round_lead.currentData()
-        round_lead_sec = PLAYER_LOCK_ROUND_LEAD_DEFAULT if lead_raw is None else int(lead_raw)
-        self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec), float(round_lead_sec))
+        round_lead = _normalize_round_lead(self.cmb_round_lead.currentData())
+        self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec), round_lead)
         self._update_buttons()
         self.refresh_info()
         self.refresh_voice_ui()
@@ -2609,10 +2631,11 @@ class DemoRemoteWindow(QWidget):
                 changed = True
         lead_val = self.cmb_round_lead.currentData()
         if lead_val is not None:
-            clamped_lead = max(PLAYER_LOCK_ROUND_LEAD_MIN, min(PLAYER_LOCK_ROUND_LEAD_MAX, int(lead_val)))
-            if int(self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)) != clamped_lead:
-                self.overlay.cfg["player_lock_round_lead"] = clamped_lead
+            norm_lead = _normalize_round_lead(lead_val)
+            if self.overlay.cfg.get("player_lock_round_lead") != norm_lead:
+                self.overlay.cfg["player_lock_round_lead"] = norm_lead
                 changed = True
+        self._update_round_lead_tooltip()
         if changed:
             self.overlay._save_cfg()
         self._feedback_text = ""
@@ -2666,18 +2689,15 @@ class DemoRemoteWindow(QWidget):
             self.cmb_lock_delay.setCurrentIndex(d_idx)
             self.cmb_lock_delay.blockSignals(False)
 
-        round_lead_sec = max(
-            PLAYER_LOCK_ROUND_LEAD_MIN,
-            min(
-                PLAYER_LOCK_ROUND_LEAD_MAX,
-                int(self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)),
-            ),
+        round_lead = _normalize_round_lead(
+            self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
         )
-        rl_idx = self.cmb_round_lead.findData(round_lead_sec)
+        rl_idx = self.cmb_round_lead.findData(round_lead)
         if rl_idx >= 0 and self.cmb_round_lead.currentIndex() != rl_idx:
             self.cmb_round_lead.blockSignals(True)
             self.cmb_round_lead.setCurrentIndex(rl_idx)
             self.cmb_round_lead.blockSignals(False)
+        self._update_round_lead_tooltip()
 
         self._update_buttons()
         self.refresh_info()
@@ -2779,13 +2799,9 @@ class TruePovOverlay(QWidget):
             )
         except (ValueError, TypeError):
             self.cfg["player_lock_delay"] = PLAYER_LOCK_DEATH_DELAY_DEFAULT
-        try:
-            self.cfg["player_lock_round_lead"] = max(
-                PLAYER_LOCK_ROUND_LEAD_MIN,
-                min(PLAYER_LOCK_ROUND_LEAD_MAX, int(self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT))),
-            )
-        except (ValueError, TypeError):
-            self.cfg["player_lock_round_lead"] = PLAYER_LOCK_ROUND_LEAD_DEFAULT
+        self.cfg["player_lock_round_lead"] = _normalize_round_lead(
+            self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
+        )
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
         self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
@@ -2823,7 +2839,15 @@ class TruePovOverlay(QWidget):
         self._lock_target_name: str = ""
         self._lock_target_accid: int | None = None
         self._lock_death_delay: float = float(self.cfg["player_lock_delay"])
-        self._lock_round_lead: float = float(self.cfg["player_lock_round_lead"])
+        init_round_lead = self.cfg["player_lock_round_lead"]
+        self._lock_round_lead_auto: bool = init_round_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
+        self._lock_round_lead: float = (
+            float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
+            if self._lock_round_lead_auto
+            else float(init_round_lead)
+        )
+        self._round_entry_cache_key: tuple | None = None
+        self._round_entry_cache: list[int] = []
         self._round_next_starts: list[int | None] = []
         self._round_start_ticks: list[int] = []
         self._lock_rounds: list[tuple[int, int, int | None, bool, int | None]] = []
@@ -2989,20 +3013,106 @@ class TruePovOverlay(QWidget):
         return self._round_start_ticks[pos] if pos >= 0 else 0
 
     def _skip_freezetime_enabled(self) -> bool:
-        return self._lock_round_lead < float(PLAYER_LOCK_ROUND_LEAD_MAX)
+        return self._lock_round_lead_auto or self._lock_round_lead < float(PLAYER_LOCK_ROUND_LEAD_MAX)
 
-    def _round_entry_tick(self, ri: int) -> int:
+    def _round_freeze_window(self, ri: int) -> tuple[int, int]:
         r = self.rounds[ri]
         freeze_end = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
-        lead = int(round(self._lock_round_lead * self.tickrate))
-        entry = max(1, freeze_end - lead)
+        max_lead = int(round(PLAYER_LOCK_ROUND_LEAD_MAX * self.tickrate))
+        freeze_start = max(1, freeze_end - max_lead)
         if ri > 0:
             prev_nrs = self._round_next_starts[ri - 1] if (ri - 1) < len(self._round_next_starts) else None
             if prev_nrs is not None and prev_nrs < freeze_end:
-                entry = max(entry, prev_nrs)
+                freeze_start = max(freeze_start, prev_nrs)
             else:
-                entry = max(entry, int(self.rounds[ri - 1]["end_tick"]) + 32)
-        return entry
+                freeze_start = max(freeze_start, int(self.rounds[ri - 1]["end_tick"]) + 32)
+        return (freeze_start, freeze_end)
+
+    def _round_auto_voice_pidxs(self, ri: int, freeze_end: int) -> set[int]:
+        mode = str(self.cfg.get("voice_mode", "team"))
+        if mode == "off":
+            return set()
+        if self._voice_solo:
+            return set(self._voice_solo)
+        if mode == "all":
+            return {int(p["idx"]) for p in self.players} - self._voice_muted
+        ref_idx = self._lock_target_idx if (self._lock_enabled and self._lock_target_idx is not None) else self.pov_idx
+        team_pidxs: set[int] = set()
+        if self.frames and self._frame_ticks:
+            fi = min(bisect.bisect_left(self._frame_ticks, freeze_end), len(self.frames) - 1)
+            p_states = self.frames[fi][2]
+            ref_st = next((p for p in p_states if int(p[0]) == ref_idx), None)
+            if ref_st is not None:
+                ref_team = int(ref_st[5])
+                team_pidxs = {int(p[0]) for p in p_states if int(p[5]) == ref_team}
+        if not team_pidxs:
+            ref_pl = next((p for p in self.players if int(p.get("idx", -1)) == ref_idx), None)
+            ref_team = int(ref_pl.get("init_team", 0)) if ref_pl else 0
+            if ref_team in (2, 3):
+                team_pidxs = {int(p["idx"]) for p in self.players if int(p.get("init_team", 0)) == ref_team}
+        team_pidxs.add(ref_idx)
+        return team_pidxs - self._voice_muted
+
+    def _compute_round_entry_tick(self, ri: int) -> int:
+        freeze_start, freeze_end = self._round_freeze_window(ri)
+        if not self._lock_round_lead_auto:
+            lead = int(round(self._lock_round_lead * self.tickrate))
+            return max(freeze_start, freeze_end - lead)
+        fallback_lead = int(round(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC * self.tickrate))
+        fallback_entry = max(freeze_start, freeze_end - fallback_lead)
+        if not self.has_voice or not self.voice_intervals or freeze_start >= freeze_end:
+            return fallback_entry
+        eligible = self._round_auto_voice_pidxs(ri, freeze_end)
+        if not eligible:
+            return fallback_entry
+        carry_min_ticks = int(round(0.5 * self.tickrate))
+        first_voice: int | None = None
+        for p_idx in eligible:
+            if not (0 <= p_idx < len(self.voice_intervals)) or p_idx >= len(self._voice_starts):
+                continue
+            starts = self._voice_starts[p_idx]
+            if not starts:
+                continue
+            p_ivs = self.voice_intervals[p_idx]
+            pos = bisect.bisect_left(starts, freeze_start)
+            if pos > 0 and int(p_ivs[pos - 1][1]) >= freeze_start + carry_min_ticks:
+                return freeze_start
+            if pos < len(starts):
+                v_start = int(starts[pos])
+                if v_start < freeze_end and (first_voice is None or v_start < first_voice):
+                    first_voice = v_start
+        if first_voice is None:
+            return fallback_entry
+        pre_ticks = int(round(PLAYER_LOCK_ROUND_LEAD_VOICE_PRE_SEC * self.tickrate))
+        return max(freeze_start, first_voice - pre_ticks)
+
+    def _round_entry_tick(self, ri: int) -> int:
+        if ri < 0 or ri >= len(self.rounds):
+            return 1
+        if self._lock_round_lead_auto:
+            ref_idx = self._lock_target_idx if (self._lock_enabled and self._lock_target_idx is not None) else self.pov_idx
+            cache_key: tuple = (
+                True,
+                ref_idx,
+                str(self.cfg.get("voice_mode", "team")),
+                frozenset(self._voice_muted),
+                frozenset(self._voice_solo),
+                len(self.rounds),
+            )
+        else:
+            cache_key = (False, self._lock_round_lead, len(self.rounds))
+        if self._round_entry_cache_key != cache_key or len(self._round_entry_cache) != len(self.rounds):
+            self._round_entry_cache = [self._compute_round_entry_tick(i) for i in range(len(self.rounds))]
+            self._round_entry_cache_key = cache_key
+        return self._round_entry_cache[ri]
+
+    def _round_lead_sec(self, ri: int) -> float:
+        if not self._lock_round_lead_auto:
+            return self._lock_round_lead
+        if ri < 0 or ri >= len(self.rounds):
+            return float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
+        freeze_end = int(self.rounds[ri].get("freeze_end_tick", int(self.rounds[ri]["start_tick"]) + 192))
+        return max(0.0, (freeze_end - self._round_entry_tick(ri)) / self.tickrate)
 
     def _jump_locked_to(
         self,
@@ -3170,7 +3280,7 @@ class TruePovOverlay(QWidget):
         enabled: bool,
         target_sid: str = "",
         death_delay_sec: float = PLAYER_LOCK_DEATH_DELAY_DEFAULT,
-        round_lead_sec: float = PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+        round_lead: str | int | float = PLAYER_LOCK_ROUND_LEAD_DEFAULT,
     ):
         was_enabled = self._lock_enabled
         self._lock_enabled = bool(enabled)
@@ -3179,10 +3289,14 @@ class TruePovOverlay(QWidget):
             float(PLAYER_LOCK_DEATH_DELAY_MIN),
             min(float(PLAYER_LOCK_DEATH_DELAY_MAX), float(death_delay_sec)),
         )
-        self._lock_round_lead = max(
-            float(PLAYER_LOCK_ROUND_LEAD_MIN),
-            min(float(PLAYER_LOCK_ROUND_LEAD_MAX), float(round_lead_sec)),
+        norm_lead = _normalize_round_lead(round_lead)
+        self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
+        self._lock_round_lead = (
+            float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
+            if self._lock_round_lead_auto
+            else float(norm_lead)
         )
+        self._round_entry_cache_key = None
         self._rebuild_lock_schedule()
         self._lock_last_enforce_ts = 0.0
         self._lock_last_mode_ts = 0.0
@@ -3284,17 +3398,21 @@ class TruePovOverlay(QWidget):
             return
 
         skip_freezetime = self._skip_freezetime_enabled()
-        in_target_freeze_lead = (
-            gsi_phase_fresh
-            and gsi_phase == "freezetime"
-            and 0.0 <= gsi_phase_ends_in <= (self._lock_round_lead + 1.5)
-        )
+
+        def _in_freeze_lead(target_ri: int, pad: float = 1.5) -> bool:
+            return (
+                gsi_phase_fresh
+                and gsi_phase == "freezetime"
+                and 0.0 <= gsi_phase_ends_in <= (self._round_lead_sec(target_ri) + pad)
+            )
 
         jump_target: int | None = None
+        jump_target_ri: int | None = None
         first_entry = self._round_entry_tick(0)
         if skip_freezetime and cur_tick < first_entry - 192:
-            if not in_target_freeze_lead:
+            if not _in_freeze_lead(0, 1.5):
                 jump_target = first_entry
+                jump_target_ri = 0
         else:
             ri = 0
             for idx_r, item in enumerate(self._lock_rounds):
@@ -3305,36 +3423,37 @@ class TruePovOverlay(QWidget):
                     break
             r_start, r_end, death_tick, ever_alive, next_round_start = self._lock_rounds[ri]
             if ri + 1 < len(self._lock_rounds):
-                next_entry = self._round_entry_tick(ri + 1)
+                next_ri = ri + 1
+                next_entry = self._round_entry_tick(next_ri)
+                in_next_freeze_lead = _in_freeze_lead(next_ri, 1.5)
                 delay_ticks = int(round(self._lock_death_delay * self.tickrate))
                 if not ever_alive and cur_tick >= r_start + 64:
                     jump_target = next_entry
+                    jump_target_ri = next_ri
                 elif (
-                    not in_target_freeze_lead
+                    not in_next_freeze_lead
                     and death_tick is not None
                     and cur_tick >= death_tick + delay_ticks
                     and (next_entry - cur_tick) > 128
                 ):
                     jump_target = next_entry
+                    jump_target_ri = next_ri
                 elif (
                     skip_freezetime
-                    and not in_target_freeze_lead
+                    and not in_next_freeze_lead
                     and next_round_start is not None
                     and cur_tick >= next_round_start + 16
                     and (next_entry - cur_tick) > 160
                 ):
                     jump_target = next_entry
+                    jump_target_ri = next_ri
 
         if jump_target is not None:
             if jump_target == self._lock_auto_jumped_target:
                 if (
                     self._lock_auto_jump_retries >= 1
                     or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_death_delay + 2.0)
-                    or (
-                        gsi_phase_fresh
-                        and gsi_phase == "freezetime"
-                        and 0.0 <= gsi_phase_ends_in <= (self._lock_round_lead + 2.0)
-                    )
+                    or (jump_target_ri is not None and _in_freeze_lead(jump_target_ri, 2.0))
                 ):
                     return
                 self._lock_auto_jump_retries += 1
@@ -3421,6 +3540,8 @@ class TruePovOverlay(QWidget):
         self._live_has_weapons = False
         self._round_next_starts = [self._infer_next_round_start_tick(ri) for ri in range(len(self.rounds))]
         self._round_start_ticks = sorted({t for t in self._round_next_starts if t is not None})
+        self._round_entry_cache_key = None
+        self._round_entry_cache = []
         self._build_c4_timeline(data.get("c4_timeline"))
         self._rebuild_lock_schedule()
         if hasattr(self, "keystroke_overlay"):
