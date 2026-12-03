@@ -77,9 +77,10 @@ kbd {
 /* Header */
 .site-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px 20px;
   padding: 20px 0;
   border-bottom: 1px solid var(--border-hairline);
 }
@@ -104,8 +105,9 @@ kbd {
 
 .site-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 22px;
+  gap: 8px 22px;
   font-size: 13.5px;
 }
 
@@ -420,8 +422,9 @@ kbd {
 
 .footer-links {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 8px 18px;
 }
 
 .footer-links a {
@@ -466,7 +469,7 @@ kbd {
   }
 
   .site-nav {
-    gap: 14px;
+    gap: 8px 14px;
     font-size: 13px;
   }
 
