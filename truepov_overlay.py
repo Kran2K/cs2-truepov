@@ -1667,69 +1667,218 @@ class StrafeOverlay(_DraggableHudOverlay):
         )
 
 
-class FlashOverlay(_DraggableHudOverlay):
-    BASE_W = 178
-    BASE_H = 40
+class UtilityHitOverlay(_DraggableHudOverlay):
+    BASE_W = 192
+    BASE_H = 138
     REL_X_KEY = "flash_rel_x"
     REL_Y_KEY = "flash_rel_y"
     SCALE_KEY = "flash_scale"
     ENABLED_KEY = "flash_enabled"
-    HUD_TITLE = ""
+    HUD_TITLE = "Utility Hit"
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__(overlay)
-        self.active_flash: tuple[int, float, float, float] | None = None
+        self.active_hits: list[tuple[str, int, int, float, float, float, int, bool]] = []
 
-    def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
-        if tab_held and not self.overlay.calib_mode:
-            return
+    def _draw_flash_icon(self, painter: QPainter, cx: float, cy: float, alpha: int):
+        star = QPolygonF(
+            [
+                QPointF(cx, cy - 5.4),
+                QPointF(cx + 1.5, cy - 1.5),
+                QPointF(cx + 5.4, cy),
+                QPointF(cx + 1.5, cy + 1.5),
+                QPointF(cx, cy + 5.4),
+                QPointF(cx - 1.5, cy + 1.5),
+                QPointF(cx - 5.4, cy),
+                QPointF(cx - 1.5, cy - 1.5),
+            ]
+        )
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(229, 201, 122, alpha))
+        painter.drawPolygon(star)
+        painter.setBrush(QColor(255, 244, 198, alpha))
+        painter.drawEllipse(QPointF(cx, cy), 1.4, 1.4)
 
-        info = self.active_flash
-        if info is None:
-            if not self.overlay.calib_mode:
-                return
-            info = (1, 3.2, 2.1, 1.0)
+    def _draw_he_icon(self, painter: QPainter, cx: float, cy: float, alpha: int):
+        pts: list[QPointF] = []
+        for i in range(16):
+            ang = -math.pi * 0.5 + i * (math.pi / 8.0)
+            r = 5.4 if (i % 2 == 0) else 2.5
+            pts.append(QPointF(cx + r * math.cos(ang), cy + r * math.sin(ang)))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(235, 92, 86, alpha))
+        painter.drawPolygon(QPolygonF(pts))
+        painter.setBrush(QColor(255, 204, 174, alpha))
+        painter.drawEllipse(QPointF(cx, cy), 1.6, 1.6)
 
-        count, total_dur, rem_sec, fade_alpha = info
+    def _draw_fire_icon(self, painter: QPainter, cx: float, cy: float, alpha: int):
+        outer = QPainterPath()
+        outer.moveTo(cx + 0.3, cy - 6.0)
+        outer.cubicTo(cx + 4.8, cy - 1.8, cx + 5.4, cy + 2.6, cx + 3.2, cy + 4.7)
+        outer.cubicTo(cx + 1.6, cy + 6.0, cx - 1.6, cy + 6.0, cx - 3.2, cy + 4.7)
+        outer.cubicTo(cx - 5.3, cy + 2.5, cx - 4.3, cy - 1.4, cx - 1.2, cy - 3.6)
+        outer.cubicTo(cx - 0.8, cy - 2.0, cx - 0.3, cy - 1.5, cx + 0.2, cy - 2.6)
+        outer.cubicTo(cx + 0.4, cy - 3.8, cx + 0.2, cy - 5.0, cx + 0.3, cy - 6.0)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(240, 152, 62, alpha))
+        painter.drawPath(outer)
+
+        inner = QPainterPath()
+        inner.moveTo(cx + 0.1, cy - 1.4)
+        inner.cubicTo(cx + 2.2, cy + 0.6, cx + 2.4, cy + 3.2, cx + 1.1, cy + 4.3)
+        inner.cubicTo(cx + 0.4, cy + 4.9, cx - 0.4, cy + 4.9, cx - 1.1, cy + 4.3)
+        inner.cubicTo(cx - 2.4, cy + 3.2, cx - 2.1, cy + 0.6, cx + 0.1, cy - 1.4)
+        painter.setBrush(QColor(255, 224, 130, alpha))
+        painter.drawPath(inner)
+
+    def _draw_mini_skull(self, painter: QPainter, cx: float, cy: float, alpha: int):
+        cranium = QPainterPath()
+        cranium.addEllipse(QRectF(cx - 3.2, cy - 3.5, 6.4, 4.9))
+        jaw = QPainterPath()
+        jaw.addRoundedRect(QRectF(cx - 1.7, cy + 0.5, 3.4, 2.5), 0.8, 0.8)
+        skull = cranium.united(jaw)
+        painter.setPen(QPen(QColor(14, 16, 19, max(20, int(round(alpha * 0.92)))), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(QColor(238, 78, 84, alpha))
+        painter.drawPath(skull)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(18, 20, 24, max(20, int(round(alpha * 0.96)))))
+        painter.drawEllipse(QPointF(cx - 1.15, cy - 0.95), 0.85, 0.85)
+        painter.drawEllipse(QPointF(cx + 1.15, cy - 0.95), 0.85, 0.85)
+
+    def _draw_utility_card(
+        self,
+        painter: QPainter,
+        s: float,
+        cy: float,
+        card_h: float,
+        info: tuple[str, int, int, float, float, float, int, bool],
+    ):
+        kind, _, count, primary_val, bar_frac, fade_alpha, kills, is_burning = info
         if fade_alpha <= 0.01:
             return
-
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.TextAntialiasing, True)
-        s = self.width() / float(self.BASE_W)
-        painter.scale(s, s)
 
         hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
         bg_alpha = max(15, min(240, int(round(255 * hud_alpha * fade_alpha))))
         bd_alpha = max(15, min(230, int(round((bg_alpha + 45) * fade_alpha))))
         fg_a = max(20, min(255, int(round(255 * fade_alpha))))
 
-        card = QRectF(1.0, 1.0, self.BASE_W - 2.0, self.BASE_H - 2.0)
+        card = QRectF(1.0, cy, self.BASE_W - 2.0, card_h)
         painter.setBrush(QColor(21, 23, 26, bg_alpha))
-        painter.setPen(QPen(QColor(54, 60, 71, bd_alpha), 1.0))
+        if kind == "fire" and is_burning:
+            bd_col = QColor(186, 108, 44, bd_alpha)
+        else:
+            bd_col = QColor(54, 60, 71, bd_alpha)
+        painter.setPen(QPen(bd_col, 1.0))
         painter.drawRoundedRect(card, 4.0, 4.0)
 
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(229, 201, 122, fg_a))
-        painter.drawRoundedRect(QRectF(9.0, 13.0, 6.0, 6.0), 1.5, 1.5)
+        icon_cx, icon_cy = 14.0, cy + 15.0
+        if kind == "flash":
+            self._draw_flash_icon(painter, icon_cx, icon_cy, fg_a)
+            title = "Flash Hit"
+            val_str = f"{primary_val:.1f}s"
+        elif kind == "he":
+            self._draw_he_icon(painter, icon_cx, icon_cy, fg_a)
+            title = "HE Hit"
+            val_str = f"-{int(round(primary_val))}"
+        else:
+            self._draw_fire_icon(painter, icon_cx, icon_cy, fg_a)
+            title = "Fire Hit"
+            val_str = f"-{int(round(primary_val))}"
 
-        self._draw_hud_text(painter, QRectF(20.0, 6.0, 58.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, "Flash Hit", 11.0, QFont.DemiBold, QColor(240, 244, 248, fg_a), s)
-        self._draw_hud_text(painter, QRectF(79.0, 7.0, 28.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, f"×{count}", 10.0, QFont.DemiBold, QColor(184, 198, 216, fg_a), s)
-        self._draw_hud_text(painter, QRectF(122.0, 6.0, 48.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, f"{total_dur:.1f}s", 11.0, QFont.DemiBold, QColor(240, 244, 248, fg_a), s)
+        self._draw_hud_text(painter, QRectF(24.0, cy + 5.5, 58.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, title, 11.0, QFont.DemiBold, QColor(240, 244, 248, fg_a), s)
+        self._draw_hud_text(painter, QRectF(82.0, cy + 6.5, 28.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, f"×{count}", 10.0, QFont.DemiBold, QColor(184, 198, 216, fg_a), s)
 
-        bar_x, bar_y, bar_w, bar_h = 8.0, 29.0, 162.0, 3.5
+        val_right = self.BASE_W - 9.0
+        self._draw_hud_text(painter, QRectF(110.0, cy + 5.5, val_right - 110.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, val_str, 11.0, QFont.DemiBold, QColor(244, 247, 250, fg_a), s)
+
+        if kills > 0:
+            vf = QFont()
+            vf.setFamilies(HUD_FONT_FAMILIES)
+            vf.setWeight(QFont.DemiBold)
+            vf.setPixelSize(max(7, int(round(11.0 * s))))
+            val_w = QFontMetricsF(vf).horizontalAdvance(val_str) / max(0.01, s)
+            kill_anchor_x = val_right - val_w - 5.0
+            if kills > 1:
+                kf = QFont()
+                kf.setFamilies(HUD_FONT_FAMILIES)
+                kf.setWeight(QFont.DemiBold)
+                kf.setPixelSize(max(7, int(round(9.5 * s))))
+                k_txt = f"×{kills}"
+                kw = QFontMetricsF(kf).horizontalAdvance(k_txt) / max(0.01, s)
+                self._draw_hud_text(
+                    painter,
+                    QRectF(kill_anchor_x - kw - 2.0, cy + 6.5, kw + 2.0, 16.0),
+                    Qt.AlignRight | Qt.AlignVCenter,
+                    k_txt,
+                    9.5,
+                    QFont.DemiBold,
+                    QColor(238, 108, 112, fg_a),
+                    s,
+                )
+                kill_anchor_x -= kw + 3.0
+            self._draw_mini_skull(painter, kill_anchor_x - 3.5, cy + 14.5, fg_a)
+
+        bar_x, bar_y, bar_w, bar_h = 9.0, cy + 28.5, self.BASE_W - 18.0, 3.5
         painter.setBrush(QColor(42, 46, 53, max(15, int(round(200 * fade_alpha)))))
         painter.setPen(Qt.NoPen)
         painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 1.5, 1.5)
 
-        frac = max(0.0, min(1.0, rem_sec / max(0.1, total_dur)))
+        frac = max(0.0, min(1.0, bar_frac))
         if frac > 0.005:
-            painter.setBrush(QColor(224, 197, 120, max(20, int(round(230 * fade_alpha)))))
-            painter.drawRoundedRect(QRectF(bar_x, bar_y, max(2.0, bar_w * frac), bar_h), 1.5, 1.5)
+            fill_w = max(2.0, bar_w * frac)
+            if kind == "flash":
+                painter.setBrush(QColor(224, 197, 120, max(20, int(round(230 * fade_alpha)))))
+            elif kind == "he":
+                painter.setBrush(QColor(232, 88, 82, max(20, int(round(230 * fade_alpha)))))
+            elif is_burning:
+                pulse = (
+                    0.84 + 0.16 * abs(math.sin(time.monotonic() * 7.5))
+                    if (self.overlay._is_playing and not self.overlay.calib_mode)
+                    else 1.0
+                )
+                bar_a = max(20, min(255, int(round(240 * fade_alpha * pulse))))
+                grad = QLinearGradient(bar_x, 0.0, bar_x + fill_w, 0.0)
+                grad.setColorAt(0.0, QColor(232, 108, 46, bar_a))
+                grad.setColorAt(1.0, QColor(250, 196, 78, bar_a))
+                painter.setBrush(grad)
+            else:
+                painter.setBrush(QColor(236, 146, 58, max(20, int(round(230 * fade_alpha)))))
+            painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 1.5, 1.5)
 
-        self._draw_calib_chrome(painter, s)
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        cards = self.active_hits
+        if not cards:
+            if not self.overlay.calib_mode:
+                return
+            cards = [
+                ("flash", 0, 2, 3.4, 0.68, 1.0, 0, False),
+                ("he", 1, 2, 118.0, 0.78, 1.0, 1, False),
+                ("fire", 2, 2, 64.0, 1.0, 1.0, 0, True),
+            ]
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        s = max(0.01, self.width() / float(self.BASE_W))
+        painter.scale(s, s)
+
+        card_h = 38.0
+        card_gap = 4.0
+        top_y = 14.0
+        for idx, card_info in enumerate(cards[:3]):
+            cy = top_y + idx * (card_h + card_gap)
+            self._draw_utility_card(painter, s, cy, card_h, card_info)
+
+        self._draw_calib_chrome(
+            painter,
+            s,
+            title_rect=QRectF(6.0, 2.0, 110.0, 12.0),
+            title_align=Qt.AlignLeft | Qt.AlignTop,
+        )
 
 
 class NextRoundOverlay(_DraggableHudOverlay):
@@ -1893,7 +2042,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
 
 class VoiceOverlay(_DraggableHudOverlay):
-    BASE_W = 248
+    BASE_W = 340
     BASE_H = 132
     REL_X_KEY = "voice_rel_x"
     REL_Y_KEY = "voice_rel_y"
@@ -1902,7 +2051,7 @@ class VoiceOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Voice"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float, bool, float]] = []
+        self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float, bool, float, str]] = []
         super().__init__(overlay)
 
     def is_enabled(self) -> bool:
@@ -2068,15 +2217,15 @@ class VoiceOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             speakers = [
-                (0, "You", 3, VOICE_PLAYER_COLORS["blue"], True, True, 1.0, False, 0.0),
-                (1, "Teammate", 3, VOICE_PLAYER_COLORS["purple"], False, False, 1.0, False, 0.0),
+                (0, "You", 3, VOICE_PLAYER_COLORS["blue"], True, True, 1.0, False, 0.0, "Long A"),
+                (1, "Teammate", 3, VOICE_PLAYER_COLORS["purple"], False, False, 1.0, False, 0.0, ""),
             ]
             if (
                 bool(self.overlay.cfg.get("voice_enemy_reaction", False))
                 and str(self.overlay.cfg.get("voice_mode", "team")) == "team"
             ):
                 speakers.append(
-                    (2, "Enemy", 2, VOICE_PLAYER_COLORS["yellow"], False, False, 1.0, True, 0.68)
+                    (2, "Enemy", 2, VOICE_PLAYER_COLORS["yellow"], False, False, 1.0, True, 0.68, "")
                 )
 
         painter = QPainter(self)
@@ -2105,9 +2254,12 @@ class VoiceOverlay(_DraggableHudOverlay):
         badge_fm = QFontMetricsF(badge_font)
 
         max_rows = 5 if self.overlay.calib_mode else VOICE_MAX_ROWS
-        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac) in enumerate(speakers[:max_rows]):
+        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac, place) in enumerate(speakers[:max_rows]):
             ry = base_y - (idx + 1) * row_h
             team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
+            place_txt = f"@{place}" if (not is_reaction and is_alive and place) else ""
+            place_w = fm.horizontalAdvance(place_txt) / s if place_txt else 0.0
+            place_gap = 5.0 if place_txt else 0.0
             if is_reaction:
                 badge_text = "ENEMY"
                 badge_w = badge_fm.horizontalAdvance(badge_text) / s + 9.0
@@ -2132,10 +2284,15 @@ class VoiceOverlay(_DraggableHudOverlay):
                         painter.setBrush(QColor(215, 68, 68, max(20, int(225 * alpha))))
                         painter.drawRoundedRect(QRectF(4.0, bar_y, fill_w, 1.4), 0.7, 0.7)
             else:
-                elided = fm.elidedText(name, Qt.ElideRight, max_text_w_px)
+                if place_txt:
+                    max_name_w_px = max(36.0, self.BASE_W - 67.0 - place_gap - place_w) * s
+                else:
+                    max_name_w_px = max_text_w_px
+                elided = fm.elidedText(name, Qt.ElideRight, max_name_w_px)
                 text_w = fm.horizontalAdvance(elided) / s
                 if is_pov:
-                    pill_w = min(self.BASE_W - 4.0, max(110.0, 61.0 + text_w + 10.0))
+                    suffix_w = (place_gap + place_w) if place_txt else 0.0
+                    pill_w = min(self.BASE_W - 4.0, max(110.0, 61.0 + text_w + suffix_w + 10.0))
                     pill_rect = QRectF(2.0, ry + 0.5, pill_w, row_h - 1.0)
                     grad = QLinearGradient(pill_rect.left(), 0.0, pill_rect.right(), 0.0)
                     grad.setColorAt(0.0, QColor(18, 22, 28, max(15, int(155 * alpha))))
@@ -2201,6 +2358,30 @@ class VoiceOverlay(_DraggableHudOverlay):
                 s,
             )
 
+            if place_txt:
+                place_rect = QRectF(61.0 + text_w + place_gap, ry + 1.5, place_w + 6.0, 21.0)
+                place_col = QColor(118, 224, 104, max(20, int(252 * alpha)))
+                self._draw_hud_text(
+                    painter,
+                    place_rect.translated(1.2, 1.2),
+                    Qt.AlignLeft | Qt.AlignVCenter,
+                    place_txt,
+                    14.0,
+                    QFont.Bold,
+                    QColor(0, 0, 0, max(15, int(210 * alpha))),
+                    s,
+                )
+                self._draw_hud_text(
+                    painter,
+                    place_rect,
+                    Qt.AlignLeft | Qt.AlignVCenter,
+                    place_txt,
+                    14.0,
+                    QFont.Bold,
+                    place_col,
+                    s,
+                )
+
             if is_reaction:
                 badge_rect = QRectF(badge_x, ry + 5.0, badge_w, 12.5)
                 painter.setPen(Qt.NoPen)
@@ -2221,7 +2402,7 @@ class VoiceOverlay(_DraggableHudOverlay):
         if self.overlay.calib_mode and not self.overlay.has_voice:
             self._draw_hud_text(
                 painter,
-                QRectF(140.0, 2.0, 102.0, 14.0),
+                QRectF(self.BASE_W - 108.0, 2.0, 102.0, 14.0),
                 Qt.AlignRight | Qt.AlignTop,
                 "No voice data",
                 9.0,
@@ -2239,7 +2420,7 @@ class VoiceOverlay(_DraggableHudOverlay):
 
 
 class NadeChatOverlay(_DraggableHudOverlay):
-    BASE_W = 300
+    BASE_W = 360
     BASE_H = 148
     REL_X_KEY = "nade_chat_rel_x"
     REL_Y_KEY = "nade_chat_rel_y"
@@ -2248,7 +2429,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Utility Chat"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        self.active_messages: list[tuple[int, QColor, str, str, float]] = []
+        self.active_messages: list[tuple[int, QColor, str, str, float, str]] = []
         super().__init__(overlay)
 
     def paintEvent(self, event):
@@ -2261,9 +2442,9 @@ class NadeChatOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             msgs = [
-                (3, VOICE_PLAYER_COLORS["blue"], "Player", "inc", 1.0),
-                (3, VOICE_PLAYER_COLORS["yellow"], "Teammate", "flash", 1.0),
-                (3, VOICE_PLAYER_COLORS["green"], "Teammate", "he", 1.0),
+                (3, VOICE_PLAYER_COLORS["blue"], "Player", "inc", 1.0, "Long A"),
+                (3, VOICE_PLAYER_COLORS["yellow"], "Teammate", "flash", 1.0, "Under A"),
+                (3, VOICE_PLAYER_COLORS["green"], "Teammate", "he", 1.0, "Bombsite B"),
             ]
 
         painter = QPainter(self)
@@ -2294,7 +2475,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
 
         n_msgs = min(NADE_CHAT_MAX_ROWS, len(msgs))
         shown = msgs[-n_msgs:]
-        for idx, (team_num, dot_col, name, nade_code, alpha) in enumerate(reversed(shown)):
+        for idx, (team_num, dot_col, name, nade_code, alpha, place) in enumerate(reversed(shown)):
             alpha = max(0.0, min(1.0, float(alpha)))
             if alpha <= 0.01:
                 continue
@@ -2305,12 +2486,15 @@ class NadeChatOverlay(_DraggableHudOverlay):
             team_col = QColor(154, 194, 236, a255) if team_num == 3 else QColor(232, 196, 118, a255)
             nade_txt, nade_base = NADE_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
             nade_col = QColor(nade_base.red(), nade_base.green(), nade_base.blue(), a255)
+            place_txt = f" @{place}" if place else ""
+            place_col = QColor(118, 224, 104, a255)
             colon_col = QColor(238, 242, 246, a255)
 
             tag_w = fm.horizontalAdvance(team_tag)
+            place_w = fm.horizontalAdvance(place_txt) if place_txt else 0.0
             nade_w = fm.horizontalAdvance(nade_txt)
             x = 4.0 * s
-            avail_name_w = max(20.0 * s, max_right - (x + tag_w + dot_pad + dot_d + dot_pad + colon_w + nade_w))
+            avail_name_w = max(20.0 * s, max_right - (x + tag_w + dot_pad + dot_d + dot_pad + place_w + colon_w + nade_w))
             elided_name = fm.elidedText(name, Qt.ElideRight, avail_name_w)
             name_w = fm.horizontalAdvance(elided_name)
 
@@ -2336,6 +2520,9 @@ class NadeChatOverlay(_DraggableHudOverlay):
 
             _draw_txt(x, elided_name, team_col)
             x += name_w
+            if place_txt:
+                _draw_txt(x, place_txt, place_col)
+                x += place_w
             _draw_txt(x, colon_txt, colon_col)
             x += colon_w
             _draw_txt(x, nade_txt, nade_col)
@@ -2498,7 +2685,7 @@ class RadarSettingsWindow(QWidget):
             "Size",
             160,
             720,
-            self.overlay.height(),
+            self.overlay.radar_size(),
             lambda v: f"{v}px",
             self._on_size_slider,
         )
@@ -2538,7 +2725,8 @@ class RadarSettingsWindow(QWidget):
 
         self.chk_keys = QCheckBox("Keystrokes")
         self.chk_strafe = QCheckBox("Velocity / Strafe")
-        self.chk_flash = QCheckBox("Flash Hit")
+        self.chk_flash = QCheckBox("Utility Hit")
+        self.chk_flash.setToolTip("Show enemy Flash, HE Grenade, and Molotov/Incendiary hits.")
         self.chk_next_round = QCheckBox("Next Round")
         self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
         self.chk_nade_chat = QCheckBox("Utility Chat")
@@ -2720,7 +2908,7 @@ class RadarSettingsWindow(QWidget):
             self.cmb_hud_color.setCurrentIndex(cmb_idx)
             self.cmb_hud_color.blockSignals(False)
 
-        h = self.overlay.height()
+        h = self.overlay.radar_size()
         self.sld_size.blockSignals(True)
         self.sld_size.setValue(h)
         self.sld_size.blockSignals(False)
@@ -2777,7 +2965,7 @@ class RadarSettingsWindow(QWidget):
             return
         self.overlay.cfg[key] = val
         if key == "stretch_43":
-            self.overlay._resize_by_height(self.overlay.height())
+            self.overlay._resize_by_height(self.overlay.radar_size())
             self.overlay.update()
         elif key == "keys_enabled":
             self.overlay.keystroke_overlay.sync_calib_mode(self.overlay.calib_mode)
@@ -2843,7 +3031,7 @@ class RadarSettingsWindow(QWidget):
         cs_rect = find_cs2_client_rect()
         if cs_rect:
             _, _, _, ch, _ = cs_rect
-            self.overlay.cfg["rel_size"] = self.overlay.height() / max(1, ch)
+            self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
         self.overlay.update()
 
     def position_center(self):
@@ -3665,6 +3853,7 @@ class TruePovOverlay(QWidget):
         self._voice_muted: set[int] = set()
         self._voice_solo: set[int] = set()
         self._voice_spectating_player: bool = True
+        self._radar_size: int = 350
 
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
 
@@ -3677,10 +3866,11 @@ class TruePovOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
 
-        self.setGeometry(20, 20, int(round(350 * self._x_stretch())), 350)
+        self.move(20, 20)
+        self._resize_by_height(350)
         self.keystroke_overlay = KeystrokeOverlay(self)
         self.strafe_overlay = StrafeOverlay(self)
-        self.flash_overlay = FlashOverlay(self)
+        self.flash_overlay = UtilityHitOverlay(self)
         self.voice_overlay = VoiceOverlay(self)
         self.next_round_overlay = NextRoundOverlay(self)
         self.nade_chat_overlay = NadeChatOverlay(self)
@@ -3715,10 +3905,18 @@ class TruePovOverlay(QWidget):
         col = HUD_COLOR_BY_ID.get(cid) or QColor(232, 232, 232)
         return (col, cid in (1, 2))
 
+    @staticmethod
+    def _radar_extra_h(base_h: int) -> int:
+        return max(24, int(round(base_h * 0.098)))
+
+    def radar_size(self) -> int:
+        return int(self._radar_size)
+
     def _resize_by_height(self, base_h: int):
         h = max(160, min(720, int(base_h)))
+        self._radar_size = h
         w = int(round(h * self._x_stretch()))
-        self.resize(w, h)
+        self.resize(w, h + self._radar_extra_h(h))
 
     @staticmethod
     def _sanitize_spec_name(name: str) -> str:
@@ -4350,7 +4548,25 @@ class TruePovOverlay(QWidget):
         self.smokes = data.get("smokes") or []
         self.fires = data.get("fires") or []
         self.flashes = data.get("flashes") or []
-        self._flash_ticks = [[fl[0] for fl in p_fl] for p_fl in self.flashes]
+        self._flash_ticks = [[int(fl[0]) for fl in p_fl] for p_fl in self.flashes]
+        self.flash_hits = data.get("flash_hits") or []
+        self._flash_hit_ticks = [[int(ev[0]) for ev in p_ev] for p_ev in self.flash_hits]
+        raw_util_dmg = data.get("util_damage") or []
+        self._he_hits: list[list[tuple[int, int, int, int]]] = [[] for _ in range(len(self.players))]
+        self._fire_hits: list[list[tuple[int, int, int, int]]] = [[] for _ in range(len(self.players))]
+        for p_idx_u, p_uds in enumerate(raw_util_dmg):
+            if p_idx_u >= len(self._he_hits):
+                break
+            for ev in p_uds:
+                if not isinstance(ev, (list, tuple)) or len(ev) < 5:
+                    continue
+                tup = (int(ev[0]), int(ev[2]), int(ev[3]), int(ev[4]))
+                if ev[1] == "he":
+                    self._he_hits[p_idx_u].append(tup)
+                elif ev[1] == "fire":
+                    self._fire_hits[p_idx_u].append(tup)
+        self._he_hit_ticks: list[list[int]] = [[ev[0] for ev in p_evs] for p_evs in self._he_hits]
+        self._fire_hit_ticks: list[list[int]] = [[ev[0] for ev in p_evs] for p_evs in self._fire_hits]
         self.nade_throws = data.get("nade_throws") or []
         self._nade_throw_ticks = [int(ev[0]) for ev in self.nade_throws]
         self.kills = data.get("kills") or []
@@ -4363,6 +4579,9 @@ class TruePovOverlay(QWidget):
         self.voice_intervals = data.get("voice_intervals") or []
         self.has_voice = bool(data.get("has_voice", False))
         self._voice_starts = [[int(iv[0]) for iv in p_ivs] for p_ivs in self.voice_intervals]
+        self.places: list[str] = [str(p) for p in (data.get("places") or [""])]
+        self.player_places: list[list[list[int]]] = data.get("player_places") or []
+        self._player_place_ticks: list[list[int]] = [[int(ev[0]) for ev in p_evs] for p_evs in self.player_places]
         self._player_names = {int(p["idx"]): str(p.get("name", "Player")) for p in self.players}
         self._player_voice_slots = {
             int(p["idx"]): int(p["voice_slot"])
@@ -4591,7 +4810,7 @@ class TruePovOverlay(QWidget):
             self.remote_win.hide()
             self._save_cfg()
         self._refresh_hud_overlays()
-        if not self.calib_mode and self.flash_overlay.active_flash is None and self.flash_overlay.isVisible():
+        if not self.calib_mode and not self.flash_overlay.active_hits and self.flash_overlay.isVisible():
             self.flash_overlay.hide()
         if not self.calib_mode and (not self.voice_overlay.is_enabled() or not self.voice_overlay.active_speakers) and self.voice_overlay.isVisible():
             self.voice_overlay.hide()
@@ -4952,25 +5171,200 @@ class TruePovOverlay(QWidget):
             if e > s
         ]
 
-    def _get_active_flash(self, p_idx: int, cur_tick: int) -> tuple[int, float, float, float] | None:
-        if p_idx < 0 or p_idx >= len(self.flashes):
+    def _get_active_flash_card(
+        self, p_idx: int, cur_tick: int
+    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+        tr = max(1.0, self.tickrate)
+        events: list[tuple[int, int, float]] = []
+        if 0 <= p_idx < len(self.flash_hits) and self.flash_hits[p_idx]:
+            p_fh = self.flash_hits[p_idx]
+            p_fht = self._flash_hit_ticks[p_idx]
+            pos = bisect.bisect_right(p_fht, cur_tick) - 1
+            if pos < 0:
+                return None
+            max_lookback_ticks = int(round(16.0 * tr))
+            i = pos
+            while i >= 0 and (cur_tick - p_fht[i]) <= max_lookback_ticks:
+                ev = p_fh[i]
+                events.append((int(ev[0]), int(ev[1]), float(ev[2])))
+                i -= 1
+            events.reverse()
+        elif 0 <= p_idx < len(self.flashes) and self.flashes[p_idx]:
+            p_fl = self.flashes[p_idx]
+            p_ft = self._flash_ticks[p_idx]
+            pos = bisect.bisect_right(p_ft, cur_tick) - 1
+            if pos < 0:
+                return None
+            max_lookback_ticks = int(round(16.0 * tr))
+            i = pos
+            while i >= 0 and (cur_tick - p_ft[i]) <= max_lookback_ticks:
+                fl_tick, count, total_dur = p_fl[i]
+                for k in range(max(1, int(count))):
+                    events.append((int(fl_tick), -(i * 16 + k + 1), float(total_dur)))
+                i -= 1
+            events.sort(key=lambda e: e[0])
+        else:
             return None
-        p_fl = self.flashes[p_idx]
-        p_ft = self._flash_ticks[p_idx]
-        if not p_fl:
+
+        if not events:
             return None
-        pos = bisect.bisect_right(p_ft, cur_tick) - 1
+
+        cur_sec = cur_tick / tr
+        fade_sec = 0.5
+        bursts: list[tuple[int, list[tuple[int, int, float]], float, float, float]] = []
+        cur_start = events[0][0]
+        cur_evs: list[tuple[int, int, float]] = [events[0]]
+        cur_max_end = events[0][0] / tr + events[0][2]
+
+        for ev in events[1:]:
+            ev_sec = ev[0] / tr
+            if ev_sec <= cur_max_end + 0.1:
+                cur_evs.append(ev)
+                ev_end = ev_sec + ev[2]
+                if ev_end > cur_max_end:
+                    cur_max_end = ev_end
+            else:
+                vis_end = max(cur_max_end, cur_start / tr + 1.8)
+                bursts.append((cur_start, cur_evs, cur_max_end, vis_end, vis_end + fade_sec))
+                cur_start = ev[0]
+                cur_evs = [ev]
+                cur_max_end = ev_sec + ev[2]
+        vis_end = max(cur_max_end, cur_start / tr + 1.8)
+        bursts.append((cur_start, cur_evs, cur_max_end, vis_end, vis_end + fade_sec))
+
+        live = [b for b in bursts if cur_sec <= b[4]]
+        if not live:
+            return None
+
+        blinding_bursts = [b for b in live if b[2] > cur_sec]
+        if blinding_bursts:
+            burst_start, burst_evs, _, vis_end, _ = max(blinding_bursts, key=lambda b: (b[2], b[0]))
+        else:
+            burst_start, burst_evs, _, vis_end, _ = max(live, key=lambda b: (b[3], b[0]))
+
+        count = len({ev[1] for ev in burst_evs})
+        blinding_evs = [ev for ev in burst_evs if (ev[0] / tr + ev[2]) > cur_sec]
+        if blinding_evs:
+            gov = max(blinding_evs, key=lambda e: (e[0] / tr + e[2], e[2]))
+            display_dur = float(gov[2])
+            rem_sec = max(0.0, (gov[0] / tr + gov[2]) - cur_sec)
+            bar_frac = max(0.0, min(1.0, rem_sec / max(0.1, display_dur)))
+        else:
+            gov = max(burst_evs, key=lambda e: (e[0] / tr + e[2], e[2]))
+            display_dur = float(gov[2])
+            bar_frac = 0.0
+        fade_alpha = 1.0 if cur_sec <= vis_end else max(0.0, 1.0 - (cur_sec - vis_end) / fade_sec)
+        if fade_alpha <= 0.01:
+            return None
+        return ("flash", burst_start, count, display_dur, bar_frac, fade_alpha, 0, False)
+
+    def _get_active_he_card(
+        self, p_idx: int, cur_tick: int
+    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+        if p_idx < 0 or p_idx >= len(self._he_hits):
+            return None
+        evs = self._he_hits[p_idx]
+        ticks = self._he_hit_ticks[p_idx]
+        if not evs:
+            return None
+        pos = bisect.bisect_right(ticks, cur_tick) - 1
         if pos < 0:
             return None
-        fl_tick, count, total_dur = p_fl[pos]
-        age_sec = (cur_tick - fl_tick) / max(1.0, self.tickrate)
-        show_dur = max(1.8, float(total_dur))
+
+        tr = max(1.0, self.tickrate)
+        hold_sec = 2.6
         fade_sec = 0.5
-        if age_sec < 0.0 or age_sec > show_dur + fade_sec:
+        last_tick = ticks[pos]
+        age_last = (cur_tick - last_tick) / tr
+        if age_last < 0.0 or age_last > hold_sec + fade_sec:
             return None
-        rem_sec = max(0.0, float(total_dur) - age_sec)
-        fade_alpha = 1.0 if age_sec <= show_dur else max(0.0, 1.0 - (age_sec - show_dur) / fade_sec)
-        return (int(count), float(total_dur), rem_sec, fade_alpha)
+
+        merge_gap_ticks = int(round(0.6 * tr))
+        start_idx = pos
+        while start_idx > 0 and (ticks[start_idx] - ticks[start_idx - 1]) <= merge_gap_ticks:
+            start_idx -= 1
+
+        start_tick = ticks[start_idx]
+        victims: set[int] = set()
+        killed_victims: set[int] = set()
+        total_dmg = 0
+        for tk, v_idx, dmg, killed in evs[start_idx : pos + 1]:
+            victims.add(v_idx)
+            total_dmg += dmg
+            if killed:
+                killed_victims.add(v_idx)
+
+        bar_frac = max(0.0, min(1.0, 1.0 - age_last / hold_sec))
+        fade_alpha = 1.0 if age_last <= hold_sec else max(0.0, 1.0 - (age_last - hold_sec) / fade_sec)
+        if fade_alpha <= 0.01:
+            return None
+        return ("he", start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), False)
+
+    def _get_active_fire_card(
+        self, p_idx: int, cur_tick: int
+    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+        if p_idx < 0 or p_idx >= len(self._fire_hits):
+            return None
+        evs = self._fire_hits[p_idx]
+        ticks = self._fire_hit_ticks[p_idx]
+        if not evs:
+            return None
+        pos = bisect.bisect_right(ticks, cur_tick) - 1
+        if pos < 0:
+            return None
+
+        tr = max(1.0, self.tickrate)
+        session_gap_ticks = int(round(2.2 * tr))
+        max_span_ticks = int(round(10.0 * tr))
+        burning_win_sec = 0.45
+        hold_sec = 2.2
+        fade_sec = 0.5
+
+        last_tick = ticks[pos]
+        age_last = (cur_tick - last_tick) / tr
+        if age_last < 0.0 or age_last > hold_sec + fade_sec:
+            return None
+
+        start_idx = pos
+        while start_idx > 0:
+            prev_tick = ticks[start_idx - 1]
+            if (ticks[start_idx] - prev_tick) > session_gap_ticks:
+                break
+            if (last_tick - prev_tick) > max_span_ticks:
+                break
+            start_idx -= 1
+
+        start_tick = ticks[start_idx]
+        victims: set[int] = set()
+        killed_victims: set[int] = set()
+        total_dmg = 0
+        for tk, v_idx, dmg, killed in evs[start_idx : pos + 1]:
+            victims.add(v_idx)
+            total_dmg += dmg
+            if killed:
+                killed_victims.add(v_idx)
+
+        is_burning = age_last <= burning_win_sec
+        if is_burning:
+            bar_frac = 1.0
+        else:
+            bar_frac = max(0.0, min(1.0, 1.0 - (age_last - burning_win_sec) / max(0.1, hold_sec - burning_win_sec)))
+        fade_alpha = 1.0 if age_last <= hold_sec else max(0.0, 1.0 - (age_last - hold_sec) / fade_sec)
+        if fade_alpha <= 0.01:
+            return None
+        return ("fire", start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), is_burning)
+
+    def _get_active_utility_hits(
+        self, p_idx: int, cur_tick: int
+    ) -> list[tuple[str, int, int, float, float, float, int, bool]]:
+        cards: list[tuple[str, int, int, float, float, float, int, bool]] = []
+        for fn in (self._get_active_flash_card, self._get_active_he_card, self._get_active_fire_card):
+            card = fn(p_idx, cur_tick)
+            if card is not None:
+                cards.append(card)
+        kind_order = {"flash": 0, "he": 1, "fire": 2}
+        cards.sort(key=lambda c: (c[1], kind_order.get(c[0], 9)))
+        return cards
 
     def _compute_noise_circle(self, display_tick: int) -> tuple[float, float] | None:
         pov_alive = False
@@ -5021,11 +5415,11 @@ class TruePovOverlay(QWidget):
             if self.strafe_overlay.isVisible():
                 self.strafe_overlay.update()
         if self.cfg.get("flash_enabled", True):
-            self.flash_overlay.active_flash = self._get_active_flash(self.pov_idx, display_tick)
+            self.flash_overlay.active_hits = self._get_active_utility_hits(self.pov_idx, display_tick)
             if self.flash_overlay.isVisible():
                 self.flash_overlay.update()
         else:
-            self.flash_overlay.active_flash = None
+            self.flash_overlay.active_hits = []
 
         if self.voice_overlay.is_enabled():
             self.voice_overlay.active_speakers = self._get_active_speakers(display_tick)
@@ -5070,7 +5464,21 @@ class TruePovOverlay(QWidget):
         team_pidxs.add(self.pov_idx)
         return (pov_team, team_pidxs)
 
-    def _get_active_nade_chat(self, cur_tick: int) -> list[tuple[int, QColor, str, str, float]]:
+    def _get_place_at(self, p_idx: int, tick: int) -> str:
+        if not (0 <= p_idx < len(self.player_places)):
+            return ""
+        ticks = self._player_place_ticks[p_idx]
+        if not ticks:
+            return ""
+        pos = bisect.bisect_right(ticks, tick) - 1
+        if pos < 0:
+            return ""
+        pid = int(self.player_places[p_idx][pos][1])
+        if 0 <= pid < len(self.places):
+            return self.places[pid]
+        return ""
+
+    def _get_active_nade_chat(self, cur_tick: int) -> list[tuple[int, QColor, str, str, float, str]]:
         if not self.nade_throws or not self.frames:
             return []
         meta = self._get_player_frame_meta()
@@ -5081,7 +5489,7 @@ class TruePovOverlay(QWidget):
         max_age_ticks = int(math.ceil(NADE_CHAT_FADE_OUT_END_SEC * rate))
         lo = bisect.bisect_left(self._nade_throw_ticks, cur_tick - max_age_ticks)
         hi = bisect.bisect_right(self._nade_throw_ticks, cur_tick)
-        active: list[tuple[int, QColor, str, str, float]] = []
+        active: list[tuple[int, QColor, str, str, float, str]] = []
         for ev in self.nade_throws[lo:hi]:
             ev_tick, p_idx, nade_code, ev_team = int(ev[0]), int(ev[1]), str(ev[2]), int(ev[3])
             if ev_team != pov_team:
@@ -5103,7 +5511,8 @@ class TruePovOverlay(QWidget):
             name = self._player_names.get(p_idx, "Player")
             p_color = meta[p_idx][2] if p_idx in meta else "gray"
             dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
-            active.append((ev_team, dot_col, name, nade_code, alpha))
+            place = self._get_place_at(p_idx, ev_tick)
+            active.append((ev_team, dot_col, name, nade_code, alpha, place))
         return active[-NADE_CHAT_MAX_ROWS:]
 
     def _active_enemy_reaction_map(
@@ -5259,7 +5668,7 @@ class TruePovOverlay(QWidget):
         self._voice_solo.clear()
         self._apply_voice_change()
 
-    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float, bool, float]]:
+    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float, bool, float, str]]:
         allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)
         if (not use_all and not allowed) or not self.voice_intervals or not self.frames:
             return []
@@ -5271,7 +5680,7 @@ class TruePovOverlay(QWidget):
         hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
         fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
 
-        active: list[tuple[int, int, str, int, QColor, bool, bool, bool, float, bool, float]] = []
+        active: list[tuple[int, int, str, int, QColor, bool, bool, bool, float, bool, float, str]] = []
         for p_idx, p_ivs in enumerate(self.voice_intervals):
             if not p_ivs or p_idx >= len(self._voice_starts):
                 continue
@@ -5304,8 +5713,9 @@ class TruePovOverlay(QWidget):
                 continue
             dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
             name = self._player_names.get(p_idx, "Player")
+            place = self._get_place_at(p_idx, cur_tick) if (is_alive and not is_reaction) else ""
             active.append(
-                (int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha, is_reaction, reaction_frac)
+                (int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha, is_reaction, reaction_frac, place)
             )
 
         active.sort(key=lambda item: (item[0], item[1]))
@@ -5314,8 +5724,8 @@ class TruePovOverlay(QWidget):
             active = active[:VOICE_MAX_ROWS]
             active.sort(key=lambda item: (item[0], item[1]))
         return [
-            (p_idx, name, p_team, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac)
-            for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha, is_reaction, reaction_frac in active
+            (p_idx, name, p_team, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac, place)
+            for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha, is_reaction, reaction_frac, place in active
         ]
 
     def _update_last_seen_and_deaths(self, f_idx: int):
@@ -5568,8 +5978,10 @@ class TruePovOverlay(QWidget):
                 py = int(cy + ch * self.cfg["rel_y"])
                 psize = max(160, int(round(ch * self.cfg["rel_size"])))
                 pw = int(round(psize * self._x_stretch()))
-                if self.x() != px or self.y() != py or self.width() != pw or self.height() != psize:
-                    self.setGeometry(px, py, pw, psize)
+                ph = psize + self._radar_extra_h(psize)
+                self._radar_size = psize
+                if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
+                    self.setGeometry(px, py, pw, ph)
                 if not self.isVisible():
                     self.show()
                     self._apply_win32_styles(click_through=True)
@@ -5673,7 +6085,7 @@ class TruePovOverlay(QWidget):
             self.remote_win.refresh_info()
             self.remote_win.refresh_voice_ui()
         if not self.calib_mode and cs_rect:
-            if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_flash is not None:
+            if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_hits:
                 self.flash_overlay.update_placement(cs_rect)
                 if not self.flash_overlay.isVisible():
                     self.flash_overlay.show()
@@ -5707,11 +6119,12 @@ class TruePovOverlay(QWidget):
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
         w, h = float(self.width()), float(self.height())
+        rh = float(self.radar_size())
         in_corner = pos.x() >= w - 34 and pos.y() >= h - 34
         dx = (pos.x() - w / 2.0) / self._x_stretch()
-        dy = pos.y() - h / 2.0
+        dy = pos.y() - rh / 2.0
         dist_center = math.hypot(dx, dy)
-        near_rim = abs(dist_center - h * 0.44) <= 14
+        near_rim = abs(dist_center - rh * 0.44) <= 14
         return in_corner or near_rim
 
     def mousePressEvent(self, event):
@@ -5720,7 +6133,7 @@ class TruePovOverlay(QWidget):
             if self._is_in_resize_zone(pos):
                 self.drag_mode = "resize"
                 self.resize_start_pos = event.globalPosition().toPoint()
-                self.resize_start_size = self.height()
+                self.resize_start_size = self.radar_size()
             else:
                 self.drag_mode = "move"
                 self.drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -5758,7 +6171,7 @@ class TruePovOverlay(QWidget):
         if not self.calib_mode:
             return
         delta = 16 if event.angleDelta().y() > 0 else -16
-        new_h = max(160, min(720, self.height() + delta))
+        new_h = max(160, min(720, self.radar_size() + delta))
         self._resize_by_height(new_h)
         self.settings_win.refresh_labels()
         cs_rect = find_cs2_client_rect()
@@ -5951,7 +6364,7 @@ class TruePovOverlay(QWidget):
             return
 
         sx = self._x_stretch()
-        H = float(self.height())
+        H = float(self.radar_size())
         W = H
         radius = H * 0.44
 
@@ -6454,6 +6867,24 @@ class TruePovOverlay(QWidget):
             painter.restore()
 
         painter.restore()
+
+        place_txt = self._get_place_at(pov_id, int(round(tick))) if pov_st[6] == 1 else ""
+        if not place_txt and self.calib_mode:
+            place_txt = "Middle"
+        if place_txt:
+            lbl_top = H * 0.965
+            lbl_h = max(16.0, float(self.height()) - lbl_top - 1.0)
+            lbl_rect = QRectF(4.0, lbl_top, max(10.0, float(self.width()) - 8.0), lbl_h)
+            pf = QFont()
+            pf.setFamilies(HUD_FONT_FAMILIES)
+            pf.setWeight(QFont.Bold)
+            pf.setPixelSize(max(11, int(round(H * 0.052))))
+            pf.setStyleStrategy(QFont.PreferAntialias)
+            painter.setFont(pf)
+            painter.setPen(QColor(0, 0, 0, 215))
+            painter.drawText(lbl_rect.translated(1.2, 1.2), Qt.AlignHCenter | Qt.AlignVCenter, place_txt)
+            painter.setPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), 245))
+            painter.drawText(lbl_rect, Qt.AlignHCenter | Qt.AlignVCenter, place_txt)
 
         if self.calib_mode:
             grip = QRectF(float(self.width()) - 26, float(self.height()) - 26, 22, 22)

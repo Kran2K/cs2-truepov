@@ -227,6 +227,46 @@ def get_cs2_pak01() -> Path | None:
     return pak if pak.exists() else None
 
 
+_CS2_ENGLISH_PLACES: dict[str, str] | None = None
+
+
+def _load_cs2_english_places() -> dict[str, str]:
+    global _CS2_ENGLISH_PLACES
+    if _CS2_ENGLISH_PLACES is not None:
+        return _CS2_ENGLISH_PLACES
+    lookup: dict[str, str] = {}
+    try:
+        pak_path = get_cs2_pak01()
+        if pak_path is not None:
+            pak = vpk.open(str(pak_path))
+            if "resource/csgo_english.txt" in pak:
+                raw = pak.get_file("resource/csgo_english.txt").read()
+                txt = (
+                    raw.decode("utf-16")
+                    if raw[:2] in (b"\xff\xfe", b"\xfe\xff")
+                    else raw.decode("utf-8", errors="replace")
+                )
+                for m in re.finditer(r'"([^"]+)"\s+"([^"]*)"', txt):
+                    k = m.group(1).strip().lower()
+                    v = m.group(2).strip()
+                    if k and v:
+                        lookup[k] = v
+    except Exception:
+        lookup = {}
+    _CS2_ENGLISH_PLACES = lookup
+    return lookup
+
+
+def _format_place_name(raw_token: str, lookup: dict[str, str]) -> str:
+    tok = raw_token.strip()
+    if not tok:
+        return ""
+    found = lookup.get(tok.lower())
+    if found:
+        return found
+    return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", tok)
+
+
 APP_DIR = get_app_dir()
 MAPS_DIR = APP_DIR / "maps"
 CACHE_DIR = APP_DIR / "cache"
@@ -470,7 +510,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v18:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v20:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -722,6 +762,7 @@ def parse_demo(
             "user_id",
             "CCSPlayerPawn.m_flEmitSoundTime",
             "CCSPlayerPawn.m_flVelocityModifier",
+            "last_place_name",
         ]
     )
     _report_progress(progress_cb, 45, last_pct)
@@ -928,6 +969,7 @@ def parse_demo(
     bullet_hits: list[list[int]] = [[] for _ in range(n_players)]
     hurt_candidates: set[tuple[int, int]] = set()
     enemy_hit_rows: list[tuple[int, int, int]] = []
+    raw_util_hurt_rows: list[tuple[int, str, int, int, int, int]] = []
     footsteps: list[list[int]] = [[] for _ in range(n_players)]
 
     if "player_hurt" in ev_map and n_players > 0:
@@ -957,6 +999,19 @@ def parse_demo(
                     a_idx = sid_get(str(asid))
             if a_idx is not None and a_idx == v_idx:
                 continue
+            w_norm = str(wname or "").strip().lower()
+            if w_norm.startswith("weapon_"):
+                w_norm = w_norm[7:]
+            u_kind: str | None = None
+            if w_norm == "hegrenade":
+                u_kind = "he"
+            elif w_norm in ("inferno", "molotov", "incgrenade"):
+                u_kind = "fire"
+            if u_kind is not None and a_idx is not None:
+                dh_u = 0 if _is_na(dh) else int(dh)
+                if dh_u > 0:
+                    hp_u = 0 if _is_na(hp) else int(hp)
+                    raw_util_hurt_rows.append((int(ht), u_kind, a_idx, v_idx, dh_u, 1 if hp_u <= 0 else 0))
             _, is_firearm = get_weapon_max_speed(wname)
             if not is_firearm:
                 continue
@@ -1022,6 +1077,11 @@ def parse_demo(
             )
         return [ti, shot_spd, shot_max_spd, acc_pct, shot_air, 0]
 
+    places: list[str] = [""]
+    place_to_id: dict[str, int] = {"": 0}
+    raw_place_to_id: dict[str, int] = {"": 0}
+    player_places: list[list[list[int]]] = [[] for _ in range(n_players)]
+
     if n_players > 0 and n_rows > 0:
         all_sids = _col(wanted_ticks_tbl, "steamid", n_rows, None)
         all_alives = _col(wanted_ticks_tbl, "is_alive", n_rows, False)
@@ -1035,6 +1095,26 @@ def parse_demo(
         all_lmb = _col(wanted_ticks_tbl, "FIRE", n_rows, False)
         all_rmb = _col(wanted_ticks_tbl, "RIGHTCLICK", n_rows, False)
         all_emit = _col(wanted_ticks_tbl, "CCSPlayerPawn.m_flEmitSoundTime", n_rows, None)
+        place_lookup = _load_cs2_english_places()
+        all_places = _col(wanted_ticks_tbl, "last_place_name", n_rows, "")
+
+        def _resolve_pid(alive_now: bool, raw_p) -> int:
+            if not alive_now or _is_na(raw_p):
+                return 0
+            raw_s = str(raw_p).strip()
+            if not raw_s:
+                return 0
+            cached = raw_place_to_id.get(raw_s)
+            if cached is not None:
+                return cached
+            disp = _format_place_name(raw_s, place_lookup)
+            pid = place_to_id.get(disp)
+            if pid is None:
+                pid = len(places)
+                places.append(disp)
+                place_to_id[disp] = pid
+            raw_place_to_id[raw_s] = pid
+            return pid
 
         has_fires = bool(fire_lookup)
         all_vx = _col(wanted_ticks_tbl, "velocity_X", n_rows, 0.0) if has_fires else None
@@ -1067,8 +1147,9 @@ def parse_demo(
                 prev_alive_fs[p_idx] = False
 
         last_mask = [-1] * n_players
+        last_place = [-1] * n_players
         if monotonic:
-            for row_i, (t_raw, sid_raw, alive_raw, kw, ka, ks, kd, ksh, kct, ksp, kl, kr, emit_raw) in enumerate(
+            for row_i, (t_raw, sid_raw, alive_raw, kw, ka, ks, kd, ksh, kct, ksp, kl, kr, emit_raw, raw_pl) in enumerate(
                 zip(
                     ticks_col,
                     all_sids,
@@ -1083,6 +1164,7 @@ def parse_demo(
                     all_lmb,
                     all_rmb,
                     all_emit,
+                    all_places,
                 )
             ):
                 if sid_raw is None:
@@ -1097,6 +1179,10 @@ def parse_demo(
                     if vm_r is not None and vm_r == vm_r:
                         vm_samples[(ti, p_idx)] = float(vm_r)
                 _track_sound_emit(p_idx, ti, alive_now, emit_raw)
+                pid = _resolve_pid(alive_now, raw_pl)
+                if pid != last_place[p_idx]:
+                    last_place[p_idx] = pid
+                    player_places[p_idx].append([ti, pid])
                 if alive_now:
                     mask = (
                         (KEY_W if kw else 0)
@@ -1124,8 +1210,8 @@ def parse_demo(
                     ks_ticks[p_idx].append(ti)
                     ks_masks[p_idx].append(mask)
         else:
-            per_player_raw: list[list[tuple[int, int, bool, object]]] = [[] for _ in range(n_players)]
-            for row_i, (t_raw, sid_raw, alive_raw, kw, ka, ks, kd, ksh, kct, ksp, kl, kr, emit_raw) in enumerate(
+            per_player_raw: list[list[tuple[int, int, bool, object, int]]] = [[] for _ in range(n_players)]
+            for row_i, (t_raw, sid_raw, alive_raw, kw, ka, ks, kd, ksh, kct, ksp, kl, kr, emit_raw, raw_pl) in enumerate(
                 zip(
                     ticks_col,
                     all_sids,
@@ -1140,6 +1226,7 @@ def parse_demo(
                     all_lmb,
                     all_rmb,
                     all_emit,
+                    all_places,
                 )
             ):
                 if sid_raw is None:
@@ -1153,6 +1240,7 @@ def parse_demo(
                     vm_r = all_vm[row_i]
                     if vm_r is not None and vm_r == vm_r:
                         vm_samples[(ti, p_idx)] = float(vm_r)
+                pid = _resolve_pid(alive_now, raw_pl)
                 if alive_now:
                     mask = (
                         (KEY_W if kw else 0)
@@ -1175,11 +1263,14 @@ def parse_demo(
                             )
                 else:
                     mask = 0
-                per_player_raw[p_idx].append((ti, mask, alive_now, emit_raw))
+                per_player_raw[p_idx].append((ti, mask, alive_now, emit_raw, pid))
             for p_idx, seq in enumerate(per_player_raw):
                 seq.sort(key=lambda item: item[0])
-                for ti, mask, alive_now, emit_raw in seq:
+                for ti, mask, alive_now, emit_raw, pid in seq:
                     _track_sound_emit(p_idx, ti, alive_now, emit_raw)
+                    if pid != last_place[p_idx]:
+                        last_place[p_idx] = pid
+                        player_places[p_idx].append([ti, pid])
                     if mask != last_mask[p_idx]:
                         last_mask[p_idx] = mask
                         ks_ticks[p_idx].append(ti)
@@ -1295,6 +1386,16 @@ def parse_demo(
         if shot_entry is not None and shot_entry[5] < 1:
             shot_entry[5] = 1
 
+    util_damage: list[list[list]] = [[] for _ in range(n_players)]
+    for t_i, u_kind, a_idx, v_idx, dh_i, killed_i in raw_util_hurt_rows:
+        a_team = _team_at_tick(a_idx, t_i)
+        v_team = _team_at_tick(v_idx, t_i)
+        if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
+            continue
+        util_damage[a_idx].append([t_i, u_kind, v_idx, dh_i, killed_i])
+    for ud_list in util_damage:
+        ud_list.sort(key=lambda item: (item[0], item[2]))
+
     if "player_death" in ev_map and n_players > 0:
         pd_tbl = ev_map["player_death"]
         pd_ticks = _to_list(pd_tbl.get("tick"))
@@ -1347,6 +1448,7 @@ def parse_demo(
     ]
 
     flashes: list[list[list]] = [[] for _ in range(n_players)]
+    flash_hits: list[list[list]] = [[] for _ in range(n_players)]
     if "player_blind" in ev_map and n_players > 0:
         pb_tbl = ev_map["player_blind"]
         pb_ticks = _to_list(pb_tbl.get("tick"))
@@ -1376,6 +1478,7 @@ def parse_demo(
             v_team = _team_at_tick(v_idx, t_i)
             if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
                 continue
+            flash_hits[a_idx].append([t_i, v_idx, round(dur_f, 2)])
             eid_i = 0 if _is_na(beid) else int(beid)
             key = (t_i, a_idx, eid_i)
             grp = flash_groups.get(key)
@@ -1390,6 +1493,8 @@ def parse_demo(
             flashes[a_idx].append([t_i, len(victims), round(max_dur, 1)])
         for f_list in flashes:
             f_list.sort(key=lambda item: item[0])
+        for fh_list in flash_hits:
+            fh_list.sort(key=lambda item: (item[0], item[1]))
 
     _report_progress(progress_cb, 97, last_pct)
 
@@ -1451,11 +1556,15 @@ def parse_demo(
         "smokes": smokes,
         "fires": fires,
         "flashes": flashes,
+        "flash_hits": flash_hits,
+        "util_damage": util_damage,
         "nade_throws": nade_throws,
         "kills": kills,
         "kill_events": kill_events,
         "voice_intervals": voice_intervals,
         "has_voice": has_voice,
+        "places": places,
+        "player_places": player_places,
     }
 
     if async_cache:
