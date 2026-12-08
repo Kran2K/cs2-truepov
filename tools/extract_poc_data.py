@@ -510,7 +510,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v20:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v21:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -670,6 +670,8 @@ def parse_demo(
                 "round_freeze_end",
                 "round_end",
                 "bomb_planted",
+                "bomb_beginplant",
+                "bomb_begindefuse",
                 "weapon_fire",
                 "player_death",
                 "player_hurt",
@@ -1053,6 +1055,19 @@ def parse_demo(
                 nade_code = _NADE_WEAPON_CODES.get(w_norm)
                 if nade_code is not None:
                     raw_nade_throws.append((int(wt), p_idx, nade_code))
+    for ev_name, radio_code in (("bomb_beginplant", "plant"), ("bomb_begindefuse", "defuse")):
+        if ev_name in ev_map and n_players > 0:
+            ev_tbl = ev_map[ev_name]
+            ev_ticks = _to_list(ev_tbl.get("tick"))
+            ev_sids = _col(ev_tbl, "user_steamid", len(ev_ticks), "")
+            for bt, bsid in zip(ev_ticks, ev_sids):
+                if _is_na(bt) or _is_na(bsid):
+                    continue
+                p_idx = sid_get(bsid)
+                if p_idx is None:
+                    p_idx = sid_get(str(bsid))
+                if p_idx is not None:
+                    raw_nade_throws.append((int(bt), p_idx, radio_code))
 
     def _build_shot_entry(
         ti: int, vx_r, vy_r, wpn_r, fallback_wpn: str, scoped_r, air_r

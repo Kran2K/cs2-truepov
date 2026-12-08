@@ -118,6 +118,8 @@ NADE_CHAT_STYLES: dict[str, tuple[str, QColor]] = {
     "inc": ("Incendiary!", QColor(228, 168, 72)),
     "molly": ("Molotov!", QColor(228, 168, 72)),
     "decoy": ("Decoy!", QColor(218, 222, 228)),
+    "plant": ("PLANTING!", QColor(232, 174, 68)),
+    "defuse": ("DEFUSING!", QColor(232, 174, 68)),
 }
 
 
@@ -2730,7 +2732,7 @@ class RadarSettingsWindow(QWidget):
         self.chk_next_round = QCheckBox("Next Round")
         self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
         self.chk_nade_chat = QCheckBox("Utility Chat")
-        self.chk_nade_chat.setToolTip("Simulate CS2 team grenade radio chat (Smoke, Flash, HE, Molotov, Decoy).")
+        self.chk_nade_chat.setToolTip("Simulate CS2 team radio chat (Smoke, Flash, HE, Molotov, Decoy, Planting, Defusing).")
         hud_row = QHBoxLayout()
         hud_row.addWidget(self.chk_keys, 1)
         hud_row.addWidget(self.chk_strafe, 1)
