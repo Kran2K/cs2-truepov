@@ -1148,7 +1148,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 
 class StrafeOverlay(_DraggableHudOverlay):
     BASE_W = 248
-    BASE_H = 58
+    BASE_H = 68
     REL_X_KEY = "strafe_rel_x"
     REL_Y_KEY = "strafe_rel_y"
     SCALE_KEY = "strafe_scale"
@@ -1161,7 +1161,22 @@ class StrafeOverlay(_DraggableHudOverlay):
         self.weapon_max_speed = 250
         self.is_airborne = False
         self.spans: list[tuple[float, float, int]] = []
-        self.recent_shots: list[tuple[float, int, int, int, int]] = []
+        self.recent_shots: list[tuple[float, int, int, int, int, int]] = []
+        self.recent_hits: list[float] = []
+
+    def _draw_kill_skull(self, painter: QPainter, cx: float, cy: float):
+        cranium = QPainterPath()
+        cranium.addEllipse(QRectF(cx - 3.1, cy - 3.4, 6.2, 4.8))
+        jaw = QPainterPath()
+        jaw.addRoundedRect(QRectF(cx - 1.65, cy + 0.5, 3.3, 2.5), 0.8, 0.8)
+        skull = cranium.united(jaw)
+        painter.setPen(QPen(QColor(14, 16, 19, 235), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(QColor(238, 78, 84, 255))
+        painter.drawPath(skull)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(18, 20, 24, 245))
+        painter.drawEllipse(QPointF(cx - 1.15, cy - 0.95), 0.85, 0.85)
+        painter.drawEllipse(QPointF(cx + 1.15, cy - 0.95), 0.85, 0.85)
 
     def paintEvent(self, event):
         tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
@@ -1211,7 +1226,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         self._draw_hud_text(painter, QRectF(208.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
         self._draw_hud_text(painter, QRectF(230.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
 
-        bar_x, bar_y, bar_w, bar_h = 8.0, 27.0, 232.0, 4.0
+        bar_x, bar_y, bar_w, bar_h = 8.0, 26.0, 232.0, 4.0
         painter.setBrush(QColor(42, 46, 53, 200))
         painter.setPen(Qt.NoPen)
         painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2.0, 2.0)
@@ -1236,7 +1251,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.setPen(QPen(QColor(224, 230, 238, 210), 1.2))
         painter.drawLine(QPointF(thresh_x, bar_y - 1.5), QPointF(thresh_x, bar_y + bar_h + 1.5))
 
-        tl_x, tl_y, tl_w, tl_h = 8.0, 36.0, 232.0, 14.0
+        tl_x, tl_y, tl_w, tl_h = 8.0, 42.0, 232.0, 14.0
         tl_rect = QRectF(tl_x, tl_y, tl_w, tl_h)
         painter.setBrush(QColor(26, 29, 34, 210))
         painter.setPen(QPen(QColor(46, 51, 60, 180), 1.0))
@@ -1266,11 +1281,50 @@ class StrafeOverlay(_DraggableHudOverlay):
             gx = tl_x + tl_w * frac_g
             painter.drawLine(QPointF(gx, tl_y), QPointF(gx, tl_y + tl_h))
 
-        for u_s, _, _, s_acc, s_air in self.recent_shots:
+        for u_h in self.recent_hits:
+            hx = tl_x + max(0.0, min(1.0, u_h)) * tl_w
+            painter.setPen(QPen(QColor(15, 17, 20, 150), 2.0))
+            painter.drawLine(QPointF(hx, tl_y + 0.5), QPointF(hx, tl_y + tl_h - 0.5))
+            hit_pen = QPen(QColor(214, 132, 255, 235), 1.2)
+            hit_pen.setDashPattern([2.0, 2.0])
+            painter.setPen(hit_pen)
+            painter.drawLine(QPointF(hx, tl_y + 0.5), QPointF(hx, tl_y + tl_h - 0.5))
+
+            hx_c = max(tl_x + 3.5, min(tl_x + tl_w - 3.5, hx))
+            tri = QPolygonF(
+                [
+                    QPointF(hx_c - 3.3, tl_y + tl_h + 2.0),
+                    QPointF(hx_c + 3.3, tl_y + tl_h + 2.0),
+                    QPointF(hx_c, tl_y + tl_h + 7.2),
+                ]
+            )
+            painter.setPen(QPen(QColor(15, 17, 20, 220), 0.85))
+            painter.setBrush(QColor(204, 114, 252, 245))
+            painter.drawPolygon(tri)
+
+        for u_s, _, _, s_acc, s_air, s_outcome in sorted(self.recent_shots, key=lambda sh: sh[5]):
             sx = tl_x + max(0.0, min(1.0, u_s)) * tl_w
             s_col = QColor(110, 200, 156, 245) if (not s_air and s_acc >= 100) else QColor(220, 102, 104, 245)
             painter.setPen(QPen(s_col, 1.8))
             painter.drawLine(QPointF(sx, tl_y - 1.5), QPointF(sx, tl_y + tl_h + 1.5))
+            if s_outcome == 1:
+                kx = max(tl_x + 3.0, min(tl_x + tl_w - 3.0, sx))
+                ky = tl_y - 5.2
+                dr = 2.3
+                diamond = QPolygonF(
+                    [
+                        QPointF(kx, ky - dr),
+                        QPointF(kx + dr, ky),
+                        QPointF(kx, ky + dr),
+                        QPointF(kx - dr, ky),
+                    ]
+                )
+                painter.setPen(QPen(QColor(15, 17, 20, 225), 0.95))
+                painter.setBrush(QColor(242, 246, 252, 255))
+                painter.drawPolygon(diamond)
+            elif s_outcome >= 2:
+                kx = max(tl_x + 3.6, min(tl_x + tl_w - 3.6, sx))
+                self._draw_kill_skull(painter, kx, tl_y - 5.6)
 
         self._draw_calib_chrome(
             painter,
@@ -3489,6 +3543,10 @@ class TruePovOverlay(QWidget):
         self.has_keystrokes = bool(data.get("has_keystrokes", False))
         self.shots = data.get("shots") or []
         self._shot_ticks = [[s[0] for s in p_shots] for p_shots in self.shots]
+        self.bullet_hits = [
+            [int(h[0]) if isinstance(h, (list, tuple)) else int(h) for h in p_hits]
+            for p_hits in (data.get("bullet_hits") or [])
+        ]
         self.footsteps = data.get("footsteps") or []
         self.smokes = data.get("smokes") or []
         self.fires = data.get("fires") or []
@@ -3992,7 +4050,7 @@ class TruePovOverlay(QWidget):
         sec = max(0.5, min(4.0, float(self.cfg.get("strafe_window_sec", 2.0))))
         return max(16, int(round(sec * self.tickrate)))
 
-    def _get_recent_shots(self, p_idx: int, cur_tick: int) -> list[tuple[float, int, int, int, int]]:
+    def _get_recent_shots(self, p_idx: int, cur_tick: int) -> list[tuple[float, int, int, int, int, int]]:
         if p_idx < 0 or p_idx >= len(self.shots):
             return []
         p_shots = self.shots[p_idx]
@@ -4003,12 +4061,29 @@ class TruePovOverlay(QWidget):
         tl_start = cur_tick - (win_ticks - 1)
         lo = bisect.bisect_left(p_ticks, tl_start)
         hi = bisect.bisect_right(p_ticks, cur_tick)
-        out: list[tuple[float, int, int, int, int]] = []
+        out: list[tuple[float, int, int, int, int, int]] = []
         for idx in range(lo, hi):
-            st, s_spd, s_max, s_acc, s_air = p_shots[idx]
+            shot = p_shots[idx]
+            st, s_spd, s_max, s_acc, s_air = shot[:5]
+            s_outcome = int(shot[5]) if len(shot) >= 6 else 0
             u = max(0.0, min(1.0, (st - tl_start) / float(win_ticks)))
-            out.append((u, s_spd, s_max, s_acc, s_air))
+            out.append((u, s_spd, s_max, s_acc, s_air, s_outcome))
         return out
+
+    def _get_recent_bullet_hits(self, p_idx: int, cur_tick: int) -> list[float]:
+        if p_idx < 0 or p_idx >= len(self.bullet_hits):
+            return []
+        p_hits = self.bullet_hits[p_idx]
+        if not p_hits:
+            return []
+        win_ticks = self._strafe_window_ticks()
+        tl_start = cur_tick - (win_ticks - 1)
+        lo = bisect.bisect_left(p_hits, tl_start)
+        hi = bisect.bisect_right(p_hits, cur_tick)
+        return [
+            max(0.0, min(1.0, (ht - tl_start) / float(win_ticks)))
+            for ht in p_hits[lo:hi]
+        ]
 
     def _get_strafe_spans(self, p_idx: int, cur_tick: int) -> list[tuple[float, float, int]]:
         if p_idx < 0 or p_idx >= len(self.keystrokes):
@@ -4105,6 +4180,7 @@ class TruePovOverlay(QWidget):
             self.strafe_overlay.is_airborne = is_air
             self.strafe_overlay.spans = self._get_strafe_spans(self.pov_idx, display_tick)
             self.strafe_overlay.recent_shots = self._get_recent_shots(self.pov_idx, display_tick)
+            self.strafe_overlay.recent_hits = self._get_recent_bullet_hits(self.pov_idx, display_tick)
             if self.strafe_overlay.isVisible():
                 self.strafe_overlay.update()
         if self.cfg.get("flash_enabled", True):

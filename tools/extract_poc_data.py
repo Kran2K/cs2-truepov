@@ -460,7 +460,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v14:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v17:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -622,6 +622,7 @@ def parse_demo(
                 "bomb_planted",
                 "weapon_fire",
                 "player_death",
+                "player_hurt",
                 "player_footstep",
                 "smokegrenade_detonate",
                 "smokegrenade_expired",
@@ -710,6 +711,7 @@ def parse_demo(
             "is_airborne",
             "user_id",
             "CCSPlayerPawn.m_flEmitSoundTime",
+            "CCSPlayerPawn.m_flVelocityModifier",
         ]
     )
     _report_progress(progress_cb, 45, last_pct)
@@ -913,7 +915,53 @@ def parse_demo(
     ks_ticks: list[list[int]] = [[] for _ in range(n_players)]
     ks_masks: list[list[int]] = [[] for _ in range(n_players)]
     shots: list[list[list[int]]] = [[] for _ in range(n_players)]
+    bullet_hits: list[list[int]] = [[] for _ in range(n_players)]
+    hurt_candidates: set[tuple[int, int]] = set()
+    enemy_hit_rows: list[tuple[int, int, int]] = []
     footsteps: list[list[int]] = [[] for _ in range(n_players)]
+
+    if "player_hurt" in ev_map and n_players > 0:
+        ph_tbl = ev_map["player_hurt"]
+        ph_ticks = _to_list(ph_tbl.get("tick"))
+        n_ph = len(ph_ticks)
+        ph_vics = _col(ph_tbl, "user_steamid", n_ph, "")
+        ph_atts = _col(ph_tbl, "attacker_steamid", n_ph, "")
+        ph_wpns = _col(ph_tbl, "weapon", n_ph, "")
+        ph_hps = _col(ph_tbl, "health", n_ph, 0)
+        ph_dhs = _col(ph_tbl, "dmg_health", n_ph, 0)
+        ph_das = _col(ph_tbl, "dmg_armor", n_ph, 0)
+        for ht, vsid, asid, wname, hp, dh, da in zip(
+            ph_ticks, ph_vics, ph_atts, ph_wpns, ph_hps, ph_dhs, ph_das
+        ):
+            if _is_na(ht) or _is_na(vsid):
+                continue
+            v_idx = sid_get(vsid)
+            if v_idx is None:
+                v_idx = sid_get(str(vsid))
+            if v_idx is None:
+                continue
+            a_idx = None
+            if not _is_na(asid):
+                a_idx = sid_get(asid)
+                if a_idx is None:
+                    a_idx = sid_get(str(asid))
+            if a_idx is not None and a_idx == v_idx:
+                continue
+            _, is_firearm = get_weapon_max_speed(wname)
+            if not is_firearm:
+                continue
+            ti_h = int(ht)
+            dh_i = 0 if _is_na(dh) else int(dh)
+            da_i = 0 if _is_na(da) else int(da)
+            if a_idx is not None and (dh_i > 0 or da_i > 0):
+                enemy_hit_rows.append((ti_h, a_idx, v_idx))
+            hp_i = 0 if _is_na(hp) else int(hp)
+            if hp_i > 0:
+                hurt_candidates.add((ti_h, v_idx))
+    hurt_watch_keys: set[tuple[int, int]] = {
+        (ht + d, v_idx) for ht, v_idx in hurt_candidates for d in (1, 2, 3, 4)
+    }
+    hurt_watch_ticks: set[int] = {t for t, _ in hurt_watch_keys}
 
     fire_lookup: dict[tuple[int, int], str] = {}
     if "weapon_fire" in ev_map and n_players > 0:
@@ -954,7 +1002,7 @@ def parse_demo(
                 0,
                 min(100, int(round(100.0 * (1.0 - (shot_spd - thresh) / max(1.0, shot_max_spd - thresh))))),
             )
-        return [ti, shot_spd, shot_max_spd, acc_pct, shot_air]
+        return [ti, shot_spd, shot_max_spd, acc_pct, shot_air, 0]
 
     if n_players > 0 and n_rows > 0:
         all_sids = _col(wanted_ticks_tbl, "steamid", n_rows, None)
@@ -976,6 +1024,9 @@ def parse_demo(
         all_wpn = _col(wanted_ticks_tbl, "active_weapon_name", n_rows, "") if has_fires else None
         all_scoped = _col(wanted_ticks_tbl, "is_scoped", n_rows, False) if has_fires else None
         all_air = _col(wanted_ticks_tbl, "is_airborne", n_rows, False) if has_fires else None
+        has_hurts = bool(hurt_watch_keys)
+        all_vm = _col(wanted_ticks_tbl, "CCSPlayerPawn.m_flVelocityModifier", n_rows, None) if has_hurts else None
+        vm_samples: dict[tuple[int, int], float] = {}
 
         prev_emit: list[float | None] = [None] * n_players
         prev_alive_fs: list[bool] = [False] * n_players
@@ -1023,6 +1074,10 @@ def parse_demo(
                     continue
                 ti = int(t_raw)
                 alive_now = bool(alive_raw)
+                if has_hurts and ti in hurt_watch_ticks and (ti, p_idx) in hurt_watch_keys:
+                    vm_r = all_vm[row_i]
+                    if vm_r is not None and vm_r == vm_r:
+                        vm_samples[(ti, p_idx)] = float(vm_r)
                 _track_sound_emit(p_idx, ti, alive_now, emit_raw)
                 if alive_now:
                     mask = (
@@ -1076,6 +1131,10 @@ def parse_demo(
                     continue
                 ti = int(t_raw)
                 alive_now = bool(alive_raw)
+                if has_hurts and ti in hurt_watch_ticks and (ti, p_idx) in hurt_watch_keys:
+                    vm_r = all_vm[row_i]
+                    if vm_r is not None and vm_r == vm_r:
+                        vm_samples[(ti, p_idx)] = float(vm_r)
                 if alive_now:
                     mask = (
                         (KEY_W if kw else 0)
@@ -1107,6 +1166,15 @@ def parse_demo(
                         last_mask[p_idx] = mask
                         ks_ticks[p_idx].append(ti)
                         ks_masks[p_idx].append(mask)
+
+        for ht, v_idx in hurt_candidates:
+            post_vms = [vm_samples[(ht + d, v_idx)] for d in (1, 2, 3, 4) if (ht + d, v_idx) in vm_samples]
+            if (not post_vms) or (min(post_vms) < 0.99):
+                bullet_hits[v_idx].append(ht)
+
+    for i in range(n_players):
+        if bullet_hits[i]:
+            bullet_hits[i] = sorted(set(bullet_hits[i]))
 
     for s_list in shots:
         s_list.sort(key=lambda item: item[0])
@@ -1191,13 +1259,26 @@ def parse_demo(
 
     kills: list[list[int]] = [[] for _ in range(n_players)]
     kill_events_raw: list[set[tuple[int, int]]] = [set() for _ in range(n_players)]
+    shot_by_tick: list[dict[int, list[int]]] = [{s[0]: s for s in s_list} for s_list in shots]
+    for t_i, a_idx, v_idx in enemy_hit_rows:
+        a_team = _team_at_tick(a_idx, t_i)
+        v_team = _team_at_tick(v_idx, t_i)
+        if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
+            continue
+        shot_entry = shot_by_tick[a_idx].get(t_i)
+        if shot_entry is None:
+            shot_entry = shot_by_tick[a_idx].get(t_i - 1)
+        if shot_entry is not None and shot_entry[5] < 1:
+            shot_entry[5] = 1
+
     if "player_death" in ev_map and n_players > 0:
         pd_tbl = ev_map["player_death"]
         pd_ticks = _to_list(pd_tbl.get("tick"))
         n_pd = len(pd_ticks)
         pd_att = _col(pd_tbl, "attacker_steamid", n_pd, "")
         pd_vic = _col(pd_tbl, "user_steamid", n_pd, "")
-        for dt, asid, vsid in zip(pd_ticks, pd_att, pd_vic):
+        pd_wpns = _col(pd_tbl, "weapon", n_pd, "")
+        for dt, asid, vsid, wname in zip(pd_ticks, pd_att, pd_vic, pd_wpns):
             if _is_na(dt) or _is_na(asid) or _is_na(vsid):
                 continue
             a_idx = sid_get(asid)
@@ -1213,6 +1294,13 @@ def parse_demo(
             v_team = _team_at_tick(v_idx, t_i)
             if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
                 continue
+            _, is_firearm_kill = get_weapon_max_speed(wname)
+            if is_firearm_kill:
+                shot_entry = shot_by_tick[a_idx].get(t_i)
+                if shot_entry is None:
+                    shot_entry = shot_by_tick[a_idx].get(t_i - 1)
+                if shot_entry is not None:
+                    shot_entry[5] = 2
             if rounds and not any(
                 r["start_tick"] - 320
                 <= t_i
@@ -1334,6 +1422,7 @@ def parse_demo(
         "keystrokes": keystrokes,
         "has_keystrokes": has_keystrokes,
         "shots": shots,
+        "bullet_hits": bullet_hits,
         "footsteps": footsteps,
         "smokes": smokes,
         "fires": fires,
