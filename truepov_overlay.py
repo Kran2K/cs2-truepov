@@ -68,8 +68,8 @@ Q_DECAY_SEC = 5.0
 C4_DECAY_SEC = 8.0
 DEATH_X_DECAY_SEC = 3.0
 DEATH_X_DYING_FADE_SEC = 5.5
-PLAYER_LOCK_DEATH_DELAY_MIN = 2
-PLAYER_LOCK_DEATH_DELAY_MAX = 5
+PLAYER_LOCK_DEATH_DELAY_MIN = 0
+PLAYER_LOCK_DEATH_DELAY_MAX = 10
 PLAYER_LOCK_DEATH_DELAY_DEFAULT = 3
 PLAYER_LOCK_ROUND_LEAD_AUTO = "auto"
 PLAYER_LOCK_ROUND_LEAD_MIN = 0
@@ -199,6 +199,8 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOPMOST = 0x00000008
 WS_EX_NOACTIVATE = 0x08000000
+WM_MOUSEACTIVATE = 0x0021
+MA_NOACTIVATE = 3
 WM_HOTKEY = 0x0312
 HOTKEY_SETTINGS = 101
 HOTKEY_ENEMIES = 103
@@ -320,13 +322,18 @@ kernel32 = ctypes.windll.kernel32
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
-def _apply_win32_overlay_styles(hwnd: int, click_through: bool):
+def _apply_win32_overlay_styles(hwnd: int, click_through: bool, no_activate: bool | None = None):
+    if no_activate is None:
+        no_activate = click_through
     ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
     ex |= WS_EX_LAYERED | WS_EX_TOPMOST
     if click_through:
-        ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+        ex |= WS_EX_TRANSPARENT
     else:
         ex &= ~WS_EX_TRANSPARENT
+    if no_activate:
+        ex |= WS_EX_NOACTIVATE
+    else:
         ex &= ~WS_EX_NOACTIVATE
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
 
@@ -1713,6 +1720,166 @@ class FlashOverlay(_DraggableHudOverlay):
         self._draw_calib_chrome(painter, s)
 
 
+class NextRoundOverlay(_DraggableHudOverlay):
+    BASE_W = 184
+    BASE_H = 40
+    REL_X_KEY = "next_round_rel_x"
+    REL_Y_KEY = "next_round_rel_y"
+    SCALE_KEY = "next_round_scale"
+    ENABLED_KEY = "next_round_enabled"
+    HUD_TITLE = ""
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        self.active_skip: tuple[int, int, float, float, float] | None = None
+        self._hovered: bool = False
+        super().__init__(overlay)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def sync_calib_mode(self, calib: bool):
+        self.setWindowFlag(Qt.WindowTransparentForInput, False)
+        if not self.is_enabled():
+            self.hide()
+            return
+        if calib:
+            self.update_placement(find_cs2_client_rect())
+            self.show()
+            _apply_win32_overlay_styles(int(self.winId()), click_through=False, no_activate=False)
+            self.update()
+        elif self.active_skip is not None:
+            self.show()
+            _apply_win32_overlay_styles(int(self.winId()), click_through=False, no_activate=True)
+            self.update()
+        else:
+            self.hide()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        if not self.overlay.calib_mode:
+            self.setCursor(Qt.PointingHandCursor)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if self.overlay.calib_mode:
+            super().mousePressEvent(event)
+        elif event.button() == Qt.LeftButton:
+            self.overlay.skip_death_wait_now()
+
+    def mouseMoveEvent(self, event):
+        if self.overlay.calib_mode:
+            super().mouseMoveEvent(event)
+        else:
+            self.setCursor(Qt.PointingHandCursor)
+
+    def nativeEvent(self, eventType, message):
+        if not self.overlay.calib_mode and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_MOUSEACTIVATE:
+                return (True, MA_NOACTIVATE)
+        return super().nativeEvent(eventType, message)
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        info = self.active_skip
+        if info is None:
+            if not self.overlay.calib_mode:
+                return
+            info = (1, 0, 0.38, 1.9, 3.0)
+
+        _, _, progress, rem_sec, _ = info
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        s = self.width() / float(self.BASE_W)
+        painter.scale(s, s)
+
+        hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
+        bg_alpha = max(30, min(240, int(round(255 * hud_alpha))))
+        bd_alpha = min(230, bg_alpha + 45)
+        hovered = self._hovered and not self.overlay.calib_mode
+
+        card = QRectF(1.0, 1.0, self.BASE_W - 2.0, self.BASE_H - 2.0)
+
+        painter.save()
+        clip_card = QPainterPath()
+        clip_card.addRoundedRect(card, 4.0, 4.0)
+        painter.setClipPath(clip_card)
+
+        unfilled_col = (
+            QColor(30, 34, 41, min(245, bg_alpha + 24))
+            if hovered
+            else QColor(21, 23, 26, bg_alpha)
+        )
+        painter.fillRect(card, unfilled_col)
+
+        fill_w = card.width() * max(0.0, min(1.0, progress))
+        if fill_w > 0.5:
+            fill_col = (
+                QColor(68, 114, 164, min(240, bg_alpha + 62))
+                if hovered
+                else QColor(54, 96, 142, min(230, bg_alpha + 52))
+            )
+            painter.fillRect(
+                QRectF(card.x(), card.y(), fill_w, card.height()),
+                fill_col,
+            )
+            if 1.0 < fill_w < card.width() - 1.0:
+                ex = card.x() + fill_w
+                painter.setPen(QPen(QColor(138, 184, 232, 185), 1.2))
+                painter.drawLine(QPointF(ex, card.y()), QPointF(ex, card.y() + card.height()))
+        painter.restore()
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(
+            QPen(QColor(72, 123, 176, 225) if hovered else QColor(54, 60, 71, bd_alpha), 1.0)
+        )
+        painter.drawRoundedRect(card, 4.0, 4.0)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(240, 244, 248, 245))
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(12.0, 15.2),
+                    QPointF(20.5, 20.0),
+                    QPointF(12.0, 24.8),
+                ]
+            )
+        )
+        self._draw_hud_text(
+            painter,
+            QRectF(28.0, 1.0, 100.0, 38.0),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            "Next Round",
+            11.5,
+            QFont.DemiBold,
+            QColor(240, 244, 248, 248),
+            s,
+        )
+        self._draw_hud_text(
+            painter,
+            QRectF(130.0, 1.0, 44.0, 38.0),
+            Qt.AlignRight | Qt.AlignVCenter,
+            f"{max(0.0, rem_sec):.1f}s",
+            11.0,
+            QFont.DemiBold,
+            QColor(184, 198, 216, 240),
+            s,
+        )
+
+        self._draw_calib_chrome(painter, s)
+
+
 class VoiceOverlay(_DraggableHudOverlay):
     BASE_W = 248
     BASE_H = 132
@@ -2248,6 +2415,8 @@ class RadarSettingsWindow(QWidget):
         self.chk_keys = QCheckBox("Keystrokes")
         self.chk_strafe = QCheckBox("Velocity / Strafe")
         self.chk_flash = QCheckBox("Flash Hit")
+        self.chk_next_round = QCheckBox("Next Round")
+        self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
         hud_row = QHBoxLayout()
         hud_row.addWidget(self.chk_keys, 1)
         hud_row.addWidget(self.chk_strafe, 1)
@@ -2255,6 +2424,7 @@ class RadarSettingsWindow(QWidget):
 
         hud_row2 = QHBoxLayout()
         hud_row2.addWidget(self.chk_flash, 1)
+        hud_row2.addWidget(self.chk_next_round, 1)
         root.addLayout(hud_row2)
 
         strafe_style_row = QHBoxLayout()
@@ -2272,6 +2442,7 @@ class RadarSettingsWindow(QWidget):
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
             (self.chk_flash, "flash_enabled"),
+            (self.chk_next_round, "next_round_enabled"),
         ):
             chk.setChecked(bool(self.overlay.cfg[key]))
             chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
@@ -2388,6 +2559,7 @@ class RadarSettingsWindow(QWidget):
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
             (self.chk_flash, "flash_enabled"),
+            (self.chk_next_round, "next_round_enabled"),
         ):
             chk.blockSignals(True)
             chk.setChecked(bool(self.overlay.cfg.get(key, False)))
@@ -2482,6 +2654,8 @@ class RadarSettingsWindow(QWidget):
             self.overlay.keystroke_overlay.update()
         elif key == "flash_enabled":
             self.overlay.flash_overlay.sync_calib_mode(self.overlay.calib_mode)
+        elif key == "next_round_enabled":
+            self.overlay.next_round_overlay.sync_calib_mode(self.overlay.calib_mode)
         else:
             self.overlay.update()
 
@@ -2666,7 +2840,8 @@ class DemoRemoteWindow(QWidget):
         self.cmb_lock_delay.setFixedWidth(116)
         self.cmb_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
         for sec in range(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX + 1):
-            self.cmb_lock_delay.addItem(f"{sec}s", sec)
+            label = "0s (Instant)" if sec == 0 else f"{sec}s"
+            self.cmb_lock_delay.addItem(label, sec)
         d_idx = self.cmb_lock_delay.findData(
             int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
         )
@@ -3237,6 +3412,10 @@ class TruePovOverlay(QWidget):
             "flash_rel_x": 0.45,
             "flash_rel_y": 0.74,
             "flash_scale": 1.00,
+            "next_round_enabled": True,
+            "next_round_rel_x": 0.83,
+            "next_round_rel_y": 0.84,
+            "next_round_scale": 1.00,
             "voice_mode": "team",
             "voice_hud_enabled": True,
             "voice_rel_x": 0.014,
@@ -3283,6 +3462,7 @@ class TruePovOverlay(QWidget):
         except (ValueError, TypeError):
             self.cfg["strafe_window_sec"] = STRAFE_TIME_DEFAULT
         self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
+        self.cfg["next_round_enabled"] = bool(self.cfg.get("next_round_enabled", True))
         try:
             self.cfg["voice_enemy_reaction_sec"] = max(
                 VOICE_REACTION_SEC_MIN,
@@ -3363,6 +3543,7 @@ class TruePovOverlay(QWidget):
         self.strafe_overlay = StrafeOverlay(self)
         self.flash_overlay = FlashOverlay(self)
         self.voice_overlay = VoiceOverlay(self)
+        self.next_round_overlay = NextRoundOverlay(self)
         self.settings_win = RadarSettingsWindow(self)
         self.remote_win = DemoRemoteWindow(self)
         int(self.winId())
@@ -3942,6 +4123,57 @@ class TruePovOverlay(QWidget):
             self._lock_last_kill_idx = None
             self._jump_locked_to(jump_target, now, obs_slots, p_names)
 
+    def _get_active_death_skip(self) -> tuple[int, int, float, float, float] | None:
+        if (
+            not self._lock_enabled
+            or self._lock_target_idx is None
+            or not self._lock_rounds
+            or not self.frames
+            or self._lock_death_delay <= 0.0
+        ):
+            return None
+        if self._lock_pending_target_tick is not None:
+            return None
+        cur_tick = int(round(self._exact_tick))
+        ri = 0
+        for idx_r, item in enumerate(self._lock_rounds):
+            round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
+            if round_floor <= cur_tick:
+                ri = idx_r
+            else:
+                break
+        if ri + 1 >= len(self._lock_rounds):
+            return None
+        _, _, death_tick, ever_alive, _ = self._lock_rounds[ri]
+        if not ever_alive or death_tick is None:
+            return None
+        next_ri = ri + 1
+        next_entry = self._round_entry_tick(next_ri)
+        if self._lock_auto_jumped_target == next_entry:
+            return None
+        total_ticks = max(1.0, self._lock_death_delay * self.tickrate)
+        elapsed_ticks = self._exact_tick - float(death_tick)
+        if elapsed_ticks < 0.0 or elapsed_ticks >= total_ticks or (next_entry - cur_tick) <= 128:
+            return None
+        progress = max(0.0, min(1.0, elapsed_ticks / total_ticks))
+        rem_sec = max(0.0, (total_ticks - elapsed_ticks) / max(1.0, self.tickrate))
+        return (next_ri, next_entry, progress, rem_sec, float(self._lock_death_delay))
+
+    def skip_death_wait_now(self):
+        info = self.next_round_overlay.active_skip or self._get_active_death_skip()
+        if info is None:
+            return
+        next_entry = info[1]
+        now = time.monotonic()
+        self._lock_auto_jumped_target = next_entry
+        self._lock_auto_jumped_ts = now
+        self._lock_auto_jump_retries = 0
+        self._lock_last_kill_idx = None
+        self._jump_locked_to(next_entry, now)
+        self.next_round_overlay.active_skip = None
+        if not self.calib_mode and self.next_round_overlay.isVisible():
+            self.next_round_overlay.hide()
+
     def _init_demo_state(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
         self.radar_pixmap = radar_pixmap
         self.lower_pixmap = lower_pixmap
@@ -4138,6 +4370,7 @@ class TruePovOverlay(QWidget):
         self.strafe_overlay.close()
         self.flash_overlay.close()
         self.voice_overlay.close()
+        self.next_round_overlay.close()
         self.close()
         QApplication.quit()
 
@@ -4190,6 +4423,7 @@ class TruePovOverlay(QWidget):
         self.strafe_overlay.sync_calib_mode(self.calib_mode)
         self.flash_overlay.sync_calib_mode(self.calib_mode)
         self.voice_overlay.sync_calib_mode(self.calib_mode)
+        self.next_round_overlay.sync_calib_mode(self.calib_mode)
         if self.calib_mode:
             self.settings_win.refresh_labels()
             self.remote_win.refresh_state()
@@ -4217,6 +4451,8 @@ class TruePovOverlay(QWidget):
             self.flash_overlay.hide()
         if not self.calib_mode and (not self.voice_overlay.is_enabled() or not self.voice_overlay.active_speakers) and self.voice_overlay.isVisible():
             self.voice_overlay.hide()
+        if not self.calib_mode and self.next_round_overlay.active_skip is None and self.next_round_overlay.isVisible():
+            self.next_round_overlay.hide()
         self.update()
 
     def nativeEvent(self, eventType, message):
@@ -4651,6 +4887,13 @@ class TruePovOverlay(QWidget):
                 self.voice_overlay.update()
         else:
             self.voice_overlay.active_speakers = []
+
+        if self.cfg.get("next_round_enabled", True):
+            self.next_round_overlay.active_skip = self._get_active_death_skip()
+            if self.next_round_overlay.isVisible():
+                self.next_round_overlay.update()
+        else:
+            self.next_round_overlay.active_skip = None
 
     def _get_player_frame_meta(self) -> dict[int, tuple[int, bool, str]]:
         if not self.frames:
@@ -5099,6 +5342,8 @@ class TruePovOverlay(QWidget):
                     self.flash_overlay.hide()
                 if self.voice_overlay.isVisible():
                     self.voice_overlay.hide()
+                if self.next_round_overlay.isVisible():
+                    self.next_round_overlay.hide()
                 if gsi_ok and not in_menu:
                     if self._lock_enabled and self._lock_target_idx is not None:
                         if self.pov_idx != self._lock_target_idx:
@@ -5158,7 +5403,13 @@ class TruePovOverlay(QWidget):
         else:
             if not self.cfg.get("radar_enabled", True) and self.isVisible():
                 self.hide()
-            for child in (self.keystroke_overlay, self.strafe_overlay, self.flash_overlay, self.voice_overlay):
+            for child in (
+                self.keystroke_overlay,
+                self.strafe_overlay,
+                self.flash_overlay,
+                self.voice_overlay,
+                self.next_round_overlay,
+            ):
                 if child.is_enabled() and not child.isVisible():
                     child.sync_calib_mode(True)
                 elif not child.is_enabled() and child.isVisible():
@@ -5244,6 +5495,15 @@ class TruePovOverlay(QWidget):
                     _apply_win32_overlay_styles(int(self.voice_overlay.winId()), click_through=True)
             elif self.voice_overlay.isVisible():
                 self.voice_overlay.hide()
+            if self.cfg.get("next_round_enabled", True) and self.next_round_overlay.active_skip is not None:
+                self.next_round_overlay.update_placement(cs_rect)
+                if not self.next_round_overlay.isVisible():
+                    self.next_round_overlay.show()
+                    _apply_win32_overlay_styles(
+                        int(self.next_round_overlay.winId()), click_through=False, no_activate=True
+                    )
+            elif self.next_round_overlay.isVisible():
+                self.next_round_overlay.hide()
         self.update()
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
