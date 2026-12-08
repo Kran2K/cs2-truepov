@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -85,6 +86,13 @@ ELEV_ARROW_THRESHOLD = 180.0
 STEAMID64_BASE = 76561197960265728
 HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
 VOICE_MODES = ("off", "team", "all")
+STRAFE_STYLES = ("gauge", "graph")
+STRAFE_WIDTH_MIN = 200
+STRAFE_WIDTH_MAX = 800
+STRAFE_WIDTH_DEFAULT = 248
+STRAFE_TIME_MIN = 0.5
+STRAFE_TIME_MAX = 10.0
+STRAFE_TIME_DEFAULT = 2.0
 VOICE_HOLD_SEC = 0.25
 VOICE_FADE_SEC = 0.18
 VOICE_MAX_ROWS = 10
@@ -961,7 +969,8 @@ class _DraggableHudOverlay(QWidget):
         elif self._drag_mode == "resize" and self._resize_start_pos is not None:
             gp = event.globalPosition().toPoint()
             delta = max(gp.x() - self._resize_start_pos.x(), gp.y() - self._resize_start_pos.y())
-            new_scale = max(0.50, min(1.80, round((self._resize_start_w + delta) / float(self.BASE_W), 2)))
+            base_w = self._logical_width() if hasattr(self, "_logical_width") else float(self.BASE_W)
+            new_scale = max(0.50, min(1.80, round((self._resize_start_w + delta) / max(1.0, base_w), 2)))
             self.overlay.cfg[self.SCALE_KEY] = new_scale
             self.apply_scale()
             self.overlay.settings_win.refresh_labels()
@@ -1024,16 +1033,18 @@ class _DraggableHudOverlay(QWidget):
     ):
         if not self.overlay.calib_mode:
             return
+        w = self._logical_width() if hasattr(self, "_logical_width") else float(self.BASE_W)
+        h = self._logical_height() if hasattr(self, "_logical_height") else float(self.BASE_H)
         painter.save()
         painter.setPen(QPen(QColor(72, 123, 176, 200), 1.2 / s))
         painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(QRectF(0.5, 0.5, self.BASE_W - 1.0, self.BASE_H - 1.0), 4.0, 4.0)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 4.0, 4.0)
 
         if self.HUD_TITLE:
-            t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(self.BASE_W), 12.0)
+            t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(w), 12.0)
             self._draw_hud_text(painter, t_rect, title_align, self.HUD_TITLE, 9.0, QFont.DemiBold, QColor("#b8c6d8"), s)
 
-        grip = QRectF(self.BASE_W - 18.0, self.BASE_H - 18.0, 16.0, 16.0)
+        grip = QRectF(w - 18.0, h - 18.0, 16.0, 16.0)
         painter.setBrush(QColor(31, 35, 41, 230))
         painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0 / s))
         painter.drawRoundedRect(grip, 4.0, 4.0)
@@ -1149,6 +1160,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 class StrafeOverlay(_DraggableHudOverlay):
     BASE_W = 248
     BASE_H = 68
+    GRAPH_BASE_H = 104
     REL_X_KEY = "strafe_rel_x"
     REL_Y_KEY = "strafe_rel_y"
     SCALE_KEY = "strafe_scale"
@@ -1156,13 +1168,98 @@ class StrafeOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Velocity / Strafe"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        super().__init__(overlay)
         self.display_speed = 0.0
         self.weapon_max_speed = 250
         self.is_airborne = False
         self.spans: list[tuple[float, float, int]] = []
         self.recent_shots: list[tuple[float, int, int, int, int, int]] = []
         self.recent_hits: list[float] = []
+        self.vel_samples: list[tuple[float, float, int, bool, bool]] = []
+        self._resize_start_w_log: float = float(self.BASE_W)
+        self._resize_start_right: int = 0
+        super().__init__(overlay)
+        self.setMouseTracking(True)
+
+    def _is_graph_style(self) -> bool:
+        return str(self.overlay.cfg.get("strafe_style", "gauge")) == "graph"
+
+    def _logical_width(self) -> float:
+        try:
+            raw = int(self.overlay.cfg.get("strafe_width", self.BASE_W))
+        except (ValueError, TypeError):
+            raw = self.BASE_W
+        return float(max(STRAFE_WIDTH_MIN, min(STRAFE_WIDTH_MAX, raw)))
+
+    def _logical_height(self) -> float:
+        return float(self.GRAPH_BASE_H if self._is_graph_style() else self.BASE_H)
+
+    def apply_scale(self):
+        s = self._scale()
+        w = max(80, int(round(self._logical_width() * s)))
+        h = max(40, int(round(self._logical_height() * s)))
+        if self.width() != w or self.height() != h:
+            self.resize(w, h)
+
+    def _is_in_right_width_zone(self, pos: QPointF) -> bool:
+        return pos.x() >= self.width() - 12 and not self._is_in_resize_zone(pos)
+
+    def _is_in_left_width_zone(self, pos: QPointF) -> bool:
+        return pos.x() <= 12
+
+    def mousePressEvent(self, event):
+        if self.overlay.calib_mode and event.button() == Qt.LeftButton:
+            pos = event.position()
+            if self._is_in_resize_zone(pos):
+                super().mousePressEvent(event)
+            elif self._is_in_right_width_zone(pos):
+                self._drag_mode = "resize_w_right"
+                self._resize_start_pos = event.globalPosition().toPoint()
+                self._resize_start_w_log = self._logical_width()
+            elif self._is_in_left_width_zone(pos):
+                self._drag_mode = "resize_w_left"
+                self._resize_start_pos = event.globalPosition().toPoint()
+                self._resize_start_w_log = self._logical_width()
+                self._resize_start_right = self.x() + self.width()
+            else:
+                super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if not self.overlay.calib_mode:
+            return
+        if self._drag_mode == "resize_w_right" and self._resize_start_pos is not None:
+            dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
+            new_w = max(
+                STRAFE_WIDTH_MIN,
+                min(STRAFE_WIDTH_MAX, int(round(self._resize_start_w_log + dx / max(0.01, self._scale())))),
+            )
+            self.overlay.cfg["strafe_width"] = new_w
+            self.apply_scale()
+            self.overlay.settings_win.refresh_labels()
+            self.update()
+        elif self._drag_mode == "resize_w_left" and self._resize_start_pos is not None:
+            dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
+            new_w = max(
+                STRAFE_WIDTH_MIN,
+                min(STRAFE_WIDTH_MAX, int(round(self._resize_start_w_log - dx / max(0.01, self._scale())))),
+            )
+            self.overlay.cfg["strafe_width"] = new_w
+            self.apply_scale()
+            new_x = self._resize_start_right - self.width()
+            self.move(new_x, self.y())
+            cx, _, cw, _ = self._ref_rect()
+            self.overlay.cfg[self.REL_X_KEY] = (new_x - cx) / max(1, cw)
+            self.overlay.settings_win.refresh_labels()
+            self.update()
+        elif self._drag_mode is None:
+            pos = event.position()
+            if self._is_in_resize_zone(pos):
+                self.setCursor(Qt.SizeFDiagCursor)
+            elif self._is_in_right_width_zone(pos) or self._is_in_left_width_zone(pos):
+                self.setCursor(Qt.SizeHorCursor)
+            else:
+                self.setCursor(Qt.SizeAllCursor)
+        else:
+            super().mouseMoveEvent(event)
 
     def _draw_kill_skull(self, painter: QPainter, cx: float, cy: float):
         cranium = QPainterPath()
@@ -1178,55 +1275,60 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.drawEllipse(QPointF(cx - 1.15, cy - 0.95), 0.85, 0.85)
         painter.drawEllipse(QPointF(cx + 1.15, cy - 0.95), 0.85, 0.85)
 
-    def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
-        if tab_held and not self.overlay.calib_mode:
-            return
+    def _draw_tagged_triangle(self, painter: QPainter, hx: float, top_y: float, min_x: float, max_x: float):
+        hx_c = max(min_x, min(max_x, hx))
+        tri = QPolygonF(
+            [
+                QPointF(hx_c - 3.3, top_y),
+                QPointF(hx_c + 3.3, top_y),
+                QPointF(hx_c, top_y + 5.2),
+            ]
+        )
+        painter.setPen(QPen(QColor(15, 17, 20, 220), 0.85))
+        painter.setBrush(QColor(204, 114, 252, 245))
+        painter.drawPolygon(tri)
 
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.TextAntialiasing, True)
-        s = self.width() / float(self.BASE_W)
-        painter.scale(s, s)
-
-        hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
-        bg_alpha = max(30, min(240, int(round(255 * hud_alpha))))
-
-        card = QRectF(1.0, 1.0, self.BASE_W - 2.0, self.BASE_H - 2.0)
-        painter.setBrush(QColor(21, 23, 26, bg_alpha))
-        painter.setPen(QPen(QColor(54, 60, 71, min(230, bg_alpha + 45)), 1.0))
-        painter.drawRoundedRect(card, 4.0, 4.0)
-
-        thresh_spd = self.weapon_max_speed * ACCURATE_SPEED_RATIO
-
-        speed_int = max(0, int(round(self.display_speed)))
-        spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
-
-        self._draw_hud_text(painter, QRectF(8.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 15.0, QFont.DemiBold, spd_col, s)
-        self._draw_hud_text(painter, QRectF(37.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s", 10.0, QFont.Normal, QColor("#9aa4b2"), s)
-
-        if not self.overlay.calib_mode:
-            self._draw_hud_text(
-                painter,
-                QRectF(66.0, 7.0, 52.0, 16.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                f"≤{int(round(thresh_spd))}",
-                10.0,
-                QFont.Normal,
-                QColor("#7c8490"),
-                s,
+    def _draw_shot_outcome_icon(
+        self,
+        painter: QPainter,
+        sx: float,
+        hit_y: float,
+        kill_y: float,
+        s_outcome: int,
+        min_x: float,
+        max_x: float,
+    ):
+        if s_outcome == 1:
+            kx = max(min_x + 3.0, min(max_x - 3.0, sx))
+            dr = 2.3
+            diamond = QPolygonF(
+                [
+                    QPointF(kx, hit_y - dr),
+                    QPointF(kx + dr, hit_y),
+                    QPointF(kx, hit_y + dr),
+                    QPointF(kx - dr, hit_y),
+                ]
             )
+            painter.setPen(QPen(QColor(15, 17, 20, 225), 0.95))
+            painter.setBrush(QColor(242, 246, 252, 255))
+            painter.drawPolygon(diamond)
+        elif s_outcome >= 2:
+            kx = max(min_x + 3.6, min(max_x - 3.6, sx))
+            self._draw_kill_skull(painter, kx, kill_y)
 
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#487bb0"))
-        painter.drawRoundedRect(QRectF(200.0, 12.0, 6.0, 6.0), 1.5, 1.5)
-        painter.setBrush(QColor(196, 158, 92, 225))
-        painter.drawRoundedRect(QRectF(222.0, 12.0, 6.0, 6.0), 1.5, 1.5)
+    @staticmethod
+    def _vel_seg_color(spd: float, max_spd: int, is_air: bool) -> QColor:
+        if is_air:
+            return QColor(224, 96, 98, 245)
+        if spd <= max_spd * ACCURATE_SPEED_RATIO:
+            return QColor(102, 212, 158, 245)
+        if spd >= max_spd * 0.85:
+            return QColor(232, 122, 96, 245)
+        return QColor(235, 186, 86, 245)
 
-        self._draw_hud_text(painter, QRectF(208.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
-        self._draw_hud_text(painter, QRectF(230.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
-
-        bar_x, bar_y, bar_w, bar_h = 8.0, 26.0, 232.0, 4.0
+    def _paint_gauge_body(self, painter: QPainter, w_log: float, thresh_spd: float):
+        inner_w = max(80.0, w_log - 16.0)
+        bar_x, bar_y, bar_w, bar_h = 8.0, 26.0, inner_w, 4.0
         painter.setBrush(QColor(42, 46, 53, 200))
         painter.setPen(Qt.NoPen)
         painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2.0, 2.0)
@@ -1251,7 +1353,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.setPen(QPen(QColor(224, 230, 238, 210), 1.2))
         painter.drawLine(QPointF(thresh_x, bar_y - 1.5), QPointF(thresh_x, bar_y + bar_h + 1.5))
 
-        tl_x, tl_y, tl_w, tl_h = 8.0, 42.0, 232.0, 14.0
+        tl_x, tl_y, tl_w, tl_h = 8.0, 42.0, inner_w, 14.0
         tl_rect = QRectF(tl_x, tl_y, tl_w, tl_h)
         painter.setBrush(QColor(26, 29, 34, 210))
         painter.setPen(QPen(QColor(46, 51, 60, 180), 1.0))
@@ -1289,47 +1391,259 @@ class StrafeOverlay(_DraggableHudOverlay):
             hit_pen.setDashPattern([2.0, 2.0])
             painter.setPen(hit_pen)
             painter.drawLine(QPointF(hx, tl_y + 0.5), QPointF(hx, tl_y + tl_h - 0.5))
-
-            hx_c = max(tl_x + 3.5, min(tl_x + tl_w - 3.5, hx))
-            tri = QPolygonF(
-                [
-                    QPointF(hx_c - 3.3, tl_y + tl_h + 2.0),
-                    QPointF(hx_c + 3.3, tl_y + tl_h + 2.0),
-                    QPointF(hx_c, tl_y + tl_h + 7.2),
-                ]
-            )
-            painter.setPen(QPen(QColor(15, 17, 20, 220), 0.85))
-            painter.setBrush(QColor(204, 114, 252, 245))
-            painter.drawPolygon(tri)
+            self._draw_tagged_triangle(painter, hx, tl_y + tl_h + 2.0, tl_x + 3.5, tl_x + tl_w - 3.5)
 
         for u_s, _, _, s_acc, s_air, s_outcome in sorted(self.recent_shots, key=lambda sh: sh[5]):
             sx = tl_x + max(0.0, min(1.0, u_s)) * tl_w
             s_col = QColor(110, 200, 156, 245) if (not s_air and s_acc >= 100) else QColor(220, 102, 104, 245)
             painter.setPen(QPen(s_col, 1.8))
             painter.drawLine(QPointF(sx, tl_y - 1.5), QPointF(sx, tl_y + tl_h + 1.5))
-            if s_outcome == 1:
-                kx = max(tl_x + 3.0, min(tl_x + tl_w - 3.0, sx))
-                ky = tl_y - 5.2
-                dr = 2.3
-                diamond = QPolygonF(
-                    [
-                        QPointF(kx, ky - dr),
-                        QPointF(kx + dr, ky),
-                        QPointF(kx, ky + dr),
-                        QPointF(kx - dr, ky),
-                    ]
-                )
-                painter.setPen(QPen(QColor(15, 17, 20, 225), 0.95))
-                painter.setBrush(QColor(242, 246, 252, 255))
-                painter.drawPolygon(diamond)
-            elif s_outcome >= 2:
-                kx = max(tl_x + 3.6, min(tl_x + tl_w - 3.6, sx))
-                self._draw_kill_skull(painter, kx, tl_y - 5.6)
+            if s_outcome > 0:
+                self._draw_shot_outcome_icon(painter, sx, tl_y - 5.2, tl_y - 5.6, s_outcome, tl_x, tl_x + tl_w)
+
+    def _paint_graph_body(self, painter: QPainter, s: float, w_log: float, thresh_spd: float):
+        g_x, g_y, g_w, g_h = 8.0, 34.0, max(80.0, w_log - 16.0), 58.0
+        g_rect = QRectF(g_x, g_y, g_w, g_h)
+        ad_h = 4.0
+        ad_y = g_y + g_h - ad_h
+        plot_top = g_y + 3.0
+        plot_bot = ad_y - 1.5
+        plot_h = plot_bot - plot_top
+
+        def spd_to_y(v: float) -> float:
+            return plot_bot - (min(250.0, max(0.0, v)) / 250.0) * plot_h
+
+        painter.setBrush(QColor(17, 19, 23, 225))
+        painter.setPen(QPen(QColor(46, 51, 60, 190), 1.0))
+        painter.drawRoundedRect(g_rect, 2.5, 2.5)
+
+        painter.save()
+        clip_g = QPainterPath()
+        clip_g.addRoundedRect(g_rect, 2.5, 2.5)
+        painter.setClipPath(clip_g)
+
+        if self.spans:
+            for u0, u1, lat in self.spans:
+                if lat == 0:
+                    continue
+                sx = g_x + u0 * g_w
+                sw = max(1.0, (u1 - u0) * g_w)
+                if lat == KEY_A:
+                    tint_col = QColor(72, 123, 176, 36)
+                    rib_col = QColor(72, 123, 176, 220)
+                elif lat == KEY_D:
+                    tint_col = QColor(196, 158, 92, 34)
+                    rib_col = QColor(196, 158, 92, 215)
+                else:
+                    tint_col = QColor(194, 82, 84, 52)
+                    rib_col = QColor(194, 82, 84, 230)
+                painter.fillRect(QRectF(sx, g_y, sw, ad_y - g_y), tint_col)
+                painter.fillRect(QRectF(sx, ad_y, sw, ad_h), rib_col)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 22), 1.0))
+        painter.drawLine(QPointF(g_x, ad_y), QPointF(g_x + g_w, ad_y))
+
+        alive_samples = [smp for smp in self.vel_samples if smp[4]]
+        th_pts: list[QPointF] = []
+        if alive_samples:
+            first_y = spd_to_y(alive_samples[0][2] * ACCURATE_SPEED_RATIO)
+            if alive_samples[0][0] > 0.0:
+                th_pts.append(QPointF(g_x, first_y))
+            for u_v, _, m_v, _, _ in alive_samples:
+                th_pts.append(QPointF(g_x + max(0.0, min(1.0, u_v)) * g_w, spd_to_y(m_v * ACCURATE_SPEED_RATIO)))
+            last_y = spd_to_y(alive_samples[-1][2] * ACCURATE_SPEED_RATIO)
+            if alive_samples[-1][0] < 1.0:
+                th_pts.append(QPointF(g_x + g_w, last_y))
+        else:
+            flat_y = spd_to_y(thresh_spd)
+            th_pts = [QPointF(g_x, flat_y), QPointF(g_x + g_w, flat_y)]
+
+        zone_poly = QPolygonF(th_pts + [QPointF(g_x + g_w, plot_bot), QPointF(g_x, plot_bot)])
+        min_th_y = min(pt.y() for pt in th_pts)
+        zone_grad = QLinearGradient(0.0, min_th_y, 0.0, plot_bot)
+        zone_grad.setColorAt(0.0, QColor(95, 179, 139, 58))
+        zone_grad.setColorAt(1.0, QColor(95, 179, 139, 16))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(zone_grad)
+        painter.drawPolygon(zone_poly)
+
+        th_pen = QPen(QColor(156, 224, 188, 180), 1.0)
+        th_pen.setDashPattern([3.0, 3.0])
+        painter.setPen(th_pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPolyline(QPolygonF(th_pts))
+
+        if self.weapon_max_speed < 250:
+            ceil_y = spd_to_y(float(self.weapon_max_speed))
+            painter.setPen(QPen(QColor(154, 164, 178, 38), 0.8))
+            painter.drawLine(QPointF(g_x, ceil_y), QPointF(g_x + g_w, ceil_y))
+
+        painter.setPen(QPen(QColor(255, 255, 255, 18), 1.0))
+        for frac_g in (0.25, 0.50, 0.75):
+            gx = g_x + g_w * frac_g
+            painter.drawLine(QPointF(gx, g_y), QPointF(gx, ad_y))
+
+        if not self.overlay.calib_mode:
+            th_right_y = th_pts[-1].y()
+            self._draw_hud_text(
+                painter,
+                QRectF(g_x + g_w - 30.0, max(g_y + 1.0, th_right_y - 10.5), 27.0, 10.0),
+                Qt.AlignRight | Qt.AlignBottom,
+                f"{int(round(thresh_spd))}",
+                7.5,
+                QFont.Normal,
+                QColor(148, 216, 180, 175),
+                s,
+            )
+
+        for u_h in self.recent_hits:
+            hx = g_x + max(0.0, min(1.0, u_h)) * g_w
+            painter.setPen(QPen(QColor(15, 17, 20, 145), 2.0))
+            painter.drawLine(QPointF(hx, g_y + 0.5), QPointF(hx, g_y + g_h - 0.5))
+            hit_pen = QPen(QColor(214, 132, 255, 215), 1.2)
+            hit_pen.setDashPattern([2.0, 2.0])
+            painter.setPen(hit_pen)
+            painter.drawLine(QPointF(hx, g_y + 0.5), QPointF(hx, g_y + g_h - 0.5))
+
+        segs: list[tuple[QPointF, QPointF, QColor]] = []
+        n_vel = len(self.vel_samples)
+        for i in range(n_vel - 1):
+            u0, s0, m0, air0, al0 = self.vel_samples[i]
+            u1, s1, m1, air1, al1 = self.vel_samples[i + 1]
+            if not al0 or not al1:
+                continue
+            du = u1 - u0
+            if du <= 0.0 or du > 0.15:
+                continue
+            p0 = QPointF(g_x + max(0.0, min(1.0, u0)) * g_w, spd_to_y(s0))
+            p1 = QPointF(g_x + max(0.0, min(1.0, u1)) * g_w, spd_to_y(s1))
+            th0 = m0 * ACCURATE_SPEED_RATIO
+            th1 = m1 * ACCURATE_SPEED_RATIO
+            if not air0 and not air1 and (s0 <= th0) != (s1 <= th1):
+                denom = (s1 - s0) - (th1 - th0)
+                if abs(denom) > 1e-6:
+                    t_c = max(0.0, min(1.0, (th0 - s0) / denom))
+                    if 0.0 < t_c < 1.0:
+                        sc = s0 + t_c * (s1 - s0)
+                        pm = QPointF(p0.x() + t_c * (p1.x() - p0.x()), spd_to_y(sc))
+                        c_a = self._vel_seg_color(s0, m0, False)
+                        c_b = self._vel_seg_color(s1, m1, False)
+                        segs.append((p0, pm, c_a))
+                        segs.append((pm, p1, c_b))
+                        continue
+            segs.append((p0, p1, self._vel_seg_color(0.5 * (s0 + s1), m1, air0 or air1)))
+
+        if segs:
+            back_pen = QPen(QColor(10, 12, 15, 165), 3.0, Qt.SolidLine, Qt.RoundCap)
+            painter.setPen(back_pen)
+            for p0, p1, _ in segs:
+                painter.drawLine(p0, p1)
+            for p0, p1, seg_col in segs:
+                painter.setPen(QPen(seg_col, 1.8, Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(p0, p1)
+
+        if self.vel_samples and self.vel_samples[-1][4] and self.vel_samples[-1][0] >= 0.95:
+            lu, ls, lm, lair, _ = self.vel_samples[-1]
+            lp = QPointF(g_x + max(0.0, min(1.0, lu)) * g_w, spd_to_y(ls))
+            lcol = self._vel_seg_color(ls, lm, lair)
+            painter.setPen(QPen(QColor(14, 16, 19, 230), 1.0))
+            painter.setBrush(lcol)
+            painter.drawEllipse(lp, 2.1, 2.1)
+
+        for u_s, s_spd, _, s_acc, s_air, s_outcome in sorted(self.recent_shots, key=lambda sh: sh[5]):
+            sx = g_x + max(0.0, min(1.0, u_s)) * g_w
+            sy = spd_to_y(float(s_spd))
+            is_acc = (not s_air) and s_acc >= 100
+            s_col = QColor(110, 210, 160, 245) if is_acc else QColor(230, 96, 98, 245)
+            line_alpha = 190 if s_outcome > 0 else 130
+            line_w = 1.35 if s_outcome > 0 else 1.15
+            painter.setPen(QPen(QColor(s_col.red(), s_col.green(), s_col.blue(), line_alpha), line_w))
+            painter.drawLine(QPointF(sx, g_y), QPointF(sx, g_y + g_h))
+            painter.setPen(QPen(QColor(14, 16, 19, 235), 1.1))
+            painter.setBrush(s_col)
+            painter.drawEllipse(QPointF(sx, sy), 2.6, 2.6)
+
+        painter.restore()
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(54, 60, 71, 200), 1.0))
+        painter.drawRoundedRect(g_rect, 2.5, 2.5)
+
+        for u_h in self.recent_hits:
+            hx = g_x + max(0.0, min(1.0, u_h)) * g_w
+            self._draw_tagged_triangle(painter, hx, g_y + g_h + 2.0, g_x + 3.5, g_x + g_w - 3.5)
+
+        for u_s, _, _, _, _, s_outcome in sorted(self.recent_shots, key=lambda sh: sh[5]):
+            if s_outcome > 0:
+                sx = g_x + max(0.0, min(1.0, u_s)) * g_w
+                self._draw_shot_outcome_icon(painter, sx, g_y - 4.8, g_y - 5.2, s_outcome, g_x, g_x + g_w)
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        w_log = self._logical_width()
+        s = self.width() / max(1.0, w_log)
+        painter.scale(s, s)
+
+        hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
+        bg_alpha = max(30, min(240, int(round(255 * hud_alpha))))
+
+        card_h = self._logical_height()
+        card = QRectF(1.0, 1.0, w_log - 2.0, card_h - 2.0)
+        painter.setBrush(QColor(21, 23, 26, bg_alpha))
+        painter.setPen(QPen(QColor(54, 60, 71, min(230, bg_alpha + 45)), 1.0))
+        painter.drawRoundedRect(card, 4.0, 4.0)
+
+        thresh_spd = self.weapon_max_speed * ACCURATE_SPEED_RATIO
+
+        speed_int = max(0, int(round(self.display_speed)))
+        spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
+
+        self._draw_hud_text(painter, QRectF(8.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 15.0, QFont.DemiBold, spd_col, s)
+        self._draw_hud_text(painter, QRectF(37.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s", 10.0, QFont.Normal, QColor("#9aa4b2"), s)
+
+        if not self.overlay.calib_mode:
+            self._draw_hud_text(
+                painter,
+                QRectF(66.0, 7.0, 52.0, 16.0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                f"≤{int(round(thresh_spd))}",
+                10.0,
+                QFont.Normal,
+                QColor("#7c8490"),
+                s,
+            )
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#487bb0"))
+        painter.drawRoundedRect(QRectF(w_log - 48.0, 12.0, 6.0, 6.0), 1.5, 1.5)
+        painter.setBrush(QColor(196, 158, 92, 225))
+        painter.drawRoundedRect(QRectF(w_log - 26.0, 12.0, 6.0, 6.0), 1.5, 1.5)
+
+        self._draw_hud_text(painter, QRectF(w_log - 40.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
+        self._draw_hud_text(painter, QRectF(w_log - 18.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
+
+        if self._is_graph_style():
+            self._paint_graph_body(painter, s, w_log, thresh_spd)
+        else:
+            self._paint_gauge_body(painter, w_log, thresh_spd)
+
+        if self.overlay.calib_mode:
+            pill_y = (card_h - 18.0) * 0.36
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(138, 178, 224, 190))
+            painter.drawRoundedRect(QRectF(1.8, pill_y, 2.4, 16.0), 1.2, 1.2)
+            painter.drawRoundedRect(QRectF(w_log - 4.2, pill_y, 2.4, 16.0), 1.2, 1.2)
 
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=QRectF(72.0, 2.0, 96.0, 12.0),
+            title_rect=QRectF(max(0.0, (w_log - 96.0) * 0.5), 2.0, 96.0, 12.0),
             title_align=Qt.AlignHCenter | Qt.AlignTop,
         )
 
@@ -1792,6 +2106,16 @@ class RadarSettingsWindow(QWidget):
                 background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
                 selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
             }
+            QSpinBox {
+                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
+                padding: 2px 6px; min-height: 18px;
+                selection-background-color: #335d8a; selection-color: #f0f4f8;
+            }
+            QSpinBox:hover, QSpinBox:focus { border-color: #487bb0; }
+            QSpinBox::up-button, QSpinBox::down-button {
+                subcontrol-origin: border; width: 0px; height: 0px; border: none;
+            }
             """
         )
 
@@ -1848,7 +2172,7 @@ class RadarSettingsWindow(QWidget):
 
         theme_row = QHBoxLayout()
         lbl_theme = QLabel("HUD Color")
-        lbl_theme.setMinimumWidth(68)
+        lbl_theme.setMinimumWidth(78)
         self.cmb_hud_color = QComboBox()
         for cid, label, col in HUD_COLOR_PRESETS:
             self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), label, cid)
@@ -1860,7 +2184,7 @@ class RadarSettingsWindow(QWidget):
         def add_slider(label: str, min_v: int, max_v: int, init_v: int, fmt, on_change):
             row = QHBoxLayout()
             lbl = QLabel(label)
-            lbl.setMinimumWidth(68)
+            lbl.setMinimumWidth(78)
             val_lbl = QLabel(fmt(init_v))
             val_lbl.setMinimumWidth(42)
             val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -1933,6 +2257,17 @@ class RadarSettingsWindow(QWidget):
         hud_row2.addWidget(self.chk_flash, 1)
         root.addLayout(hud_row2)
 
+        strafe_style_row = QHBoxLayout()
+        lbl_strafe_style = QLabel("Velocity Style")
+        lbl_strafe_style.setMinimumWidth(78)
+        self.cmb_strafe_style = QComboBox()
+        self.cmb_strafe_style.addItem("Gauge", "gauge")
+        self.cmb_strafe_style.addItem("Graph", "graph")
+        self.cmb_strafe_style.currentIndexChanged.connect(self._on_strafe_style_changed)
+        strafe_style_row.addWidget(lbl_strafe_style)
+        strafe_style_row.addWidget(self.cmb_strafe_style, 1)
+        root.addLayout(strafe_style_row)
+
         for chk, key in (
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
@@ -1950,13 +2285,34 @@ class RadarSettingsWindow(QWidget):
             lambda v: self._on_hud_scale("keys_scale", v),
         )
         self.sld_strafe_scale, self.lbl_strafe_scale_val = add_slider(
-            "Strafe Size",
+            "Velocity Size",
             50,
             180,
             int(round(self.overlay.cfg["strafe_scale"] * 100)),
             lambda v: f"{v}%",
             lambda v: self._on_hud_scale("strafe_scale", v),
         )
+        sw_init = int(self.overlay.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))
+        sw_row = QHBoxLayout()
+        lbl_sw = QLabel("Graph Width")
+        lbl_sw.setMinimumWidth(78)
+        self.sld_strafe_width = QSlider(Qt.Horizontal)
+        self.sld_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
+        self.sld_strafe_width.setValue(sw_init)
+        self.spn_strafe_width = QSpinBox()
+        self.spn_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
+        self.spn_strafe_width.setSuffix("px")
+        self.spn_strafe_width.setButtonSymbols(QSpinBox.NoButtons)
+        self.spn_strafe_width.setAlignment(Qt.AlignRight)
+        self.spn_strafe_width.setFixedWidth(52)
+        self.spn_strafe_width.setValue(sw_init)
+        self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
+        self.spn_strafe_width.valueChanged.connect(self._on_strafe_width)
+        sw_row.addWidget(lbl_sw)
+        sw_row.addWidget(self.sld_strafe_width, 1)
+        sw_row.addWidget(self.spn_strafe_width)
+        root.addLayout(sw_row)
+
         self.sld_hud_alpha, self.lbl_hud_alpha_val = add_slider(
             "HUD Opacity",
             15,
@@ -1966,9 +2322,9 @@ class RadarSettingsWindow(QWidget):
             lambda v: self._set_hud_cfg("hud_alpha", round(v / 100.0, 2)),
         )
         self.sld_strafe_time, self.lbl_strafe_time_val = add_slider(
-            "Strafe Time",
-            5,
-            40,
+            "Time Window",
+            int(round(STRAFE_TIME_MIN * 10)),
+            int(round(STRAFE_TIME_MAX * 10)),
             int(round(self.overlay.cfg["strafe_window_sec"] * 10)),
             lambda v: f"{v / 10:.1f}s",
             lambda v: self._set_hud_cfg("strafe_window_sec", round(v / 10.0, 1)),
@@ -2078,13 +2434,34 @@ class RadarSettingsWindow(QWidget):
         self.sld_strafe_scale.blockSignals(False)
         self.lbl_strafe_scale_val.setText(f"{ss_pct}%")
 
+        s_style = str(self.overlay.cfg.get("strafe_style", "gauge"))
+        st_idx = self.cmb_strafe_style.findData(s_style)
+        if st_idx >= 0:
+            self.cmb_strafe_style.blockSignals(True)
+            self.cmb_strafe_style.setCurrentIndex(st_idx)
+            self.cmb_strafe_style.blockSignals(False)
+
+        sw_val = max(
+            STRAFE_WIDTH_MIN,
+            min(STRAFE_WIDTH_MAX, int(round(float(self.overlay.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))))),
+        )
+        self.sld_strafe_width.blockSignals(True)
+        self.sld_strafe_width.setValue(sw_val)
+        self.sld_strafe_width.blockSignals(False)
+        self.spn_strafe_width.blockSignals(True)
+        self.spn_strafe_width.setValue(sw_val)
+        self.spn_strafe_width.blockSignals(False)
+
         ha_pct = int(round(float(self.overlay.cfg.get("hud_alpha", 0.60)) * 100))
         self.sld_hud_alpha.blockSignals(True)
         self.sld_hud_alpha.setValue(ha_pct)
         self.sld_hud_alpha.blockSignals(False)
         self.lbl_hud_alpha_val.setText(f"{ha_pct}%")
 
-        st_ds = int(round(float(self.overlay.cfg.get("strafe_window_sec", 2.0)) * 10))
+        st_ds = max(
+            int(round(STRAFE_TIME_MIN * 10)),
+            min(int(round(STRAFE_TIME_MAX * 10)), int(round(float(self.overlay.cfg.get("strafe_window_sec", STRAFE_TIME_DEFAULT)) * 10))),
+        )
         self.sld_strafe_time.blockSignals(True)
         self.sld_strafe_time.setValue(st_ds)
         self.sld_strafe_time.blockSignals(False)
@@ -2114,6 +2491,14 @@ class RadarSettingsWindow(QWidget):
             self.overlay.cfg["hud_color"] = int(cid)
             self.overlay.update()
 
+    def _on_strafe_style_changed(self, idx: int):
+        style = self.cmb_strafe_style.itemData(idx)
+        if style in STRAFE_STYLES:
+            self.overlay.cfg["strafe_style"] = str(style)
+            self.overlay.strafe_overlay.apply_scale()
+            self.overlay._refresh_hud_overlays()
+            self.overlay.strafe_overlay.update()
+
     def _set_cfg(self, key: str, val):
         self.overlay.cfg[key] = val
         self.overlay.update()
@@ -2126,6 +2511,20 @@ class RadarSettingsWindow(QWidget):
         elif key == "strafe_scale":
             self.overlay.strafe_overlay.apply_scale()
             self.overlay.strafe_overlay.update()
+
+    def _on_strafe_width(self, px: int):
+        clamped = max(STRAFE_WIDTH_MIN, min(STRAFE_WIDTH_MAX, int(px)))
+        self.overlay.cfg["strafe_width"] = clamped
+        if self.sld_strafe_width.value() != clamped:
+            self.sld_strafe_width.blockSignals(True)
+            self.sld_strafe_width.setValue(clamped)
+            self.sld_strafe_width.blockSignals(False)
+        if self.spn_strafe_width.value() != clamped:
+            self.spn_strafe_width.blockSignals(True)
+            self.spn_strafe_width.setValue(clamped)
+            self.spn_strafe_width.blockSignals(False)
+        self.overlay.strafe_overlay.apply_scale()
+        self.overlay.strafe_overlay.update()
 
     def _set_hud_cfg(self, key: str, val):
         self.overlay.cfg[key] = val
@@ -2205,6 +2604,16 @@ class DemoRemoteWindow(QWidget):
             QComboBox QAbstractItemView {
                 background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
                 selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
+            }
+            QSpinBox {
+                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
+                padding: 2px 6px; min-height: 18px;
+                selection-background-color: #335d8a; selection-color: #f0f4f8;
+            }
+            QSpinBox:hover, QSpinBox:focus { border-color: #487bb0; }
+            QSpinBox::up-button, QSpinBox::down-button {
+                subcontrol-origin: border; width: 0px; height: 0px; border: none;
             }
             QScrollArea#voiceMixerScroll, QWidget#voiceMixerBody {
                 background: transparent;
@@ -2819,8 +3228,10 @@ class TruePovOverlay(QWidget):
             "strafe_rel_x": 0.43,
             "strafe_rel_y": 0.81,
             "strafe_scale": 1.00,
+            "strafe_style": "gauge",
+            "strafe_width": STRAFE_WIDTH_DEFAULT,
             "hud_alpha": 0.60,
-            "strafe_window_sec": 2.0,
+            "strafe_window_sec": STRAFE_TIME_DEFAULT,
             "radar_utility": False,
             "flash_enabled": True,
             "flash_rel_x": 0.45,
@@ -2855,6 +3266,22 @@ class TruePovOverlay(QWidget):
         )
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
+        if self.cfg.get("strafe_style") not in STRAFE_STYLES:
+            self.cfg["strafe_style"] = "gauge"
+        try:
+            self.cfg["strafe_width"] = max(
+                STRAFE_WIDTH_MIN,
+                min(STRAFE_WIDTH_MAX, int(round(float(self.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))))),
+            )
+        except (ValueError, TypeError):
+            self.cfg["strafe_width"] = STRAFE_WIDTH_DEFAULT
+        try:
+            self.cfg["strafe_window_sec"] = max(
+                STRAFE_TIME_MIN,
+                min(STRAFE_TIME_MAX, round(float(self.cfg.get("strafe_window_sec", STRAFE_TIME_DEFAULT)), 1)),
+            )
+        except (ValueError, TypeError):
+            self.cfg["strafe_window_sec"] = STRAFE_TIME_DEFAULT
         self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
         try:
             self.cfg["voice_enemy_reaction_sec"] = max(
@@ -4047,7 +4474,7 @@ class TruePovOverlay(QWidget):
         return (lerp(s0, s1, u), max_spd, is_air)
 
     def _strafe_window_ticks(self) -> int:
-        sec = max(0.5, min(4.0, float(self.cfg.get("strafe_window_sec", 2.0))))
+        sec = max(STRAFE_TIME_MIN, min(STRAFE_TIME_MAX, float(self.cfg.get("strafe_window_sec", STRAFE_TIME_DEFAULT))))
         return max(16, int(round(sec * self.tickrate)))
 
     def _get_recent_shots(self, p_idx: int, cur_tick: int) -> list[tuple[float, int, int, int, int, int]]:
@@ -4084,6 +4511,30 @@ class TruePovOverlay(QWidget):
             max(0.0, min(1.0, (ht - tl_start) / float(win_ticks)))
             for ht in p_hits[lo:hi]
         ]
+
+    def _get_velocity_samples(self, p_idx: int, cur_tick: int) -> list[tuple[float, float, int, bool, bool]]:
+        if not self.frames:
+            return []
+        win_ticks = self._strafe_window_ticks()
+        tl_start = cur_tick - (win_ticks - 1)
+        lo = max(0, bisect.bisect_left(self._frame_ticks, tl_start) - 1)
+        hi = bisect.bisect_right(self._frame_ticks, cur_tick)
+        out: list[tuple[float, float, int, bool, bool]] = []
+        for fi in range(lo, hi):
+            ft, _, p_states = self.frames[fi]
+            pst = next((p for p in p_states if p[0] == p_idx), None)
+            if pst is None:
+                continue
+            u = max(0.0, min(1.0, (ft - tl_start) / float(win_ticks)))
+            is_alive = bool(pst[6] == 1)
+            spd = float(pst[10]) if (is_alive and len(pst) > 10) else 0.0
+            max_spd = int(pst[11]) if len(pst) > 11 else 250
+            is_air = bool(pst[12]) if (is_alive and len(pst) > 12) else False
+            out.append((u, spd, max_spd, is_air, is_alive))
+        if out and out[-1][4] and out[-1][0] < 0.999 and p_idx == self.pov_idx:
+            live_spd, live_max_spd, live_is_air = self._get_pov_weapon_state()
+            out.append((1.0, live_spd, live_max_spd, live_is_air, True))
+        return out
 
     def _get_strafe_spans(self, p_idx: int, cur_tick: int) -> list[tuple[float, float, int]]:
         if p_idx < 0 or p_idx >= len(self.keystrokes):
@@ -4181,6 +4632,10 @@ class TruePovOverlay(QWidget):
             self.strafe_overlay.spans = self._get_strafe_spans(self.pov_idx, display_tick)
             self.strafe_overlay.recent_shots = self._get_recent_shots(self.pov_idx, display_tick)
             self.strafe_overlay.recent_hits = self._get_recent_bullet_hits(self.pov_idx, display_tick)
+            if self.strafe_overlay._is_graph_style():
+                self.strafe_overlay.vel_samples = self._get_velocity_samples(self.pov_idx, display_tick)
+            else:
+                self.strafe_overlay.vel_samples = []
             if self.strafe_overlay.isVisible():
                 self.strafe_overlay.update()
         if self.cfg.get("flash_enabled", True):
