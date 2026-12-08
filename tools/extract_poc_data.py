@@ -93,6 +93,16 @@ _FIREARM_SPEEDS: dict[str, tuple[int, int]] = {
 }
 
 
+_NADE_WEAPON_CODES: dict[str, str] = {
+    "hegrenade": "he",
+    "flashbang": "flash",
+    "smokegrenade": "smoke",
+    "molotov": "molly",
+    "incgrenade": "inc",
+    "decoy": "decoy",
+}
+
+
 def get_weapon_max_speed(weapon_name: str | None, is_scoped: bool = False) -> tuple[int, bool]:
     w = str(weapon_name or "").strip().lower()
     if w.startswith("weapon_"):
@@ -460,7 +470,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v17:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v18:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -964,6 +974,7 @@ def parse_demo(
     hurt_watch_ticks: set[int] = {t for t, _ in hurt_watch_keys}
 
     fire_lookup: dict[tuple[int, int], str] = {}
+    raw_nade_throws: list[tuple[int, int, str]] = []
     if "weapon_fire" in ev_map and n_players > 0:
         wf_tbl = ev_map["weapon_fire"]
         wf_ticks = _to_list(wf_tbl.get("tick"))
@@ -980,6 +991,13 @@ def parse_demo(
             _, is_firearm = get_weapon_max_speed(wname)
             if is_firearm:
                 fire_lookup[(int(wt), p_idx)] = str(wname)
+            else:
+                w_norm = str(wname or "").strip().lower()
+                if w_norm.startswith("weapon_"):
+                    w_norm = w_norm[7:]
+                nade_code = _NADE_WEAPON_CODES.get(w_norm)
+                if nade_code is not None:
+                    raw_nade_throws.append((int(wt), p_idx, nade_code))
 
     def _build_shot_entry(
         ti: int, vx_r, vy_r, wpn_r, fallback_wpn: str, scoped_r, air_r
@@ -1257,6 +1275,12 @@ def parse_demo(
                     return int(pst[5])
         return init_teams[p_idx]
 
+    nade_throws: list[list] = []
+    for t_i, p_idx, nade_code in sorted(raw_nade_throws, key=lambda item: (item[0], item[1])):
+        t_num = _team_at_tick(p_idx, t_i)
+        if t_num in (2, 3):
+            nade_throws.append([t_i, p_idx, nade_code, t_num])
+
     kills: list[list[int]] = [[] for _ in range(n_players)]
     kill_events_raw: list[set[tuple[int, int]]] = [set() for _ in range(n_players)]
     shot_by_tick: list[dict[int, list[int]]] = [{s[0]: s for s in s_list} for s_list in shots]
@@ -1427,6 +1451,7 @@ def parse_demo(
         "smokes": smokes,
         "fires": fires,
         "flashes": flashes,
+        "nade_throws": nade_throws,
         "kills": kills,
         "kill_events": kill_events,
         "voice_intervals": voice_intervals,

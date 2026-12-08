@@ -107,6 +107,18 @@ VOICE_PLAYER_COLORS: dict[str, QColor] = {
     "orange": QColor(255, 166, 62),
     "gray": QColor(218, 224, 232),
 }
+NADE_CHAT_FADE_IN_SEC = 0.5
+NADE_CHAT_HOLD_SEC = 14.0
+NADE_CHAT_FADE_OUT_END_SEC = 15.0
+NADE_CHAT_MAX_ROWS = 8
+NADE_CHAT_STYLES: dict[str, tuple[str, QColor]] = {
+    "he": ("HE Grenade!", QColor(235, 78, 78)),
+    "flash": ("Flashbang!", QColor(118, 168, 232)),
+    "smoke": ("Smoke!", QColor(206, 224, 198)),
+    "inc": ("Incendiary!", QColor(228, 168, 72)),
+    "molly": ("Molotov!", QColor(228, 168, 72)),
+    "decoy": ("Decoy!", QColor(218, 222, 228)),
+}
 
 
 def _u32_to_i32(val: int) -> int:
@@ -2226,6 +2238,118 @@ class VoiceOverlay(_DraggableHudOverlay):
         )
 
 
+class NadeChatOverlay(_DraggableHudOverlay):
+    BASE_W = 300
+    BASE_H = 148
+    REL_X_KEY = "nade_chat_rel_x"
+    REL_Y_KEY = "nade_chat_rel_y"
+    SCALE_KEY = "nade_chat_scale"
+    ENABLED_KEY = "nade_chat_enabled"
+    HUD_TITLE = "Utility Chat"
+
+    def __init__(self, overlay: "TruePovOverlay"):
+        self.active_messages: list[tuple[int, QColor, str, str, float]] = []
+        super().__init__(overlay)
+
+    def paintEvent(self, event):
+        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        if tab_held and not self.overlay.calib_mode:
+            return
+
+        msgs = self.active_messages
+        if not msgs:
+            if not self.overlay.calib_mode:
+                return
+            msgs = [
+                (3, VOICE_PLAYER_COLORS["blue"], "Player", "inc", 1.0),
+                (3, VOICE_PLAYER_COLORS["yellow"], "Teammate", "flash", 1.0),
+                (3, VOICE_PLAYER_COLORS["green"], "Teammate", "he", 1.0),
+            ]
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        s = max(0.01, self.width() / float(self.BASE_W))
+        painter.scale(s, s)
+
+        painter.save()
+        painter.scale(1.0 / s, 1.0 / s)
+
+        font = QFont()
+        font.setFamilies(HUD_FONT_FAMILIES)
+        font.setWeight(QFont.Bold)
+        font.setPixelSize(max(7, int(round(12.5 * s))))
+        font.setStyleStrategy(QFont.PreferAntialias)
+        fm = QFontMetricsF(font)
+        painter.setFont(font)
+
+        row_h = 17.5 * s
+        base_y = (self.BASE_H - 4.0) * s
+        max_right = (self.BASE_W - 4.0) * s
+        dot_pad = 4.0 * s
+        dot_r = 2.9 * s
+        dot_d = 5.8 * s
+        colon_txt = ": "
+        colon_w = fm.horizontalAdvance(colon_txt)
+
+        n_msgs = min(NADE_CHAT_MAX_ROWS, len(msgs))
+        shown = msgs[-n_msgs:]
+        for idx, (team_num, dot_col, name, nade_code, alpha) in enumerate(reversed(shown)):
+            alpha = max(0.0, min(1.0, float(alpha)))
+            if alpha <= 0.01:
+                continue
+            ry = base_y - (idx + 1) * row_h
+            a255 = max(5, min(255, int(round(252 * alpha))))
+            sh_col = QColor(0, 0, 0, max(5, int(round(215 * alpha))))
+            team_tag = "[CT]" if team_num == 3 else "[T]"
+            team_col = QColor(154, 194, 236, a255) if team_num == 3 else QColor(232, 196, 118, a255)
+            nade_txt, nade_base = NADE_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
+            nade_col = QColor(nade_base.red(), nade_base.green(), nade_base.blue(), a255)
+            colon_col = QColor(238, 242, 246, a255)
+
+            tag_w = fm.horizontalAdvance(team_tag)
+            nade_w = fm.horizontalAdvance(nade_txt)
+            x = 4.0 * s
+            avail_name_w = max(20.0 * s, max_right - (x + tag_w + dot_pad + dot_d + dot_pad + colon_w + nade_w))
+            elided_name = fm.elidedText(name, Qt.ElideRight, avail_name_w)
+            name_w = fm.horizontalAdvance(elided_name)
+
+            def _draw_txt(tx: float, txt: str, col: QColor):
+                r = QRectF(tx, ry, fm.horizontalAdvance(txt) + 4.0 * s, row_h)
+                painter.setPen(sh_col)
+                painter.drawText(r.translated(1.0 * s, 1.0 * s), Qt.AlignLeft | Qt.AlignVCenter, txt)
+                painter.setPen(col)
+                painter.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, txt)
+
+            _draw_txt(x, team_tag, team_col)
+            x += tag_w + dot_pad
+
+            dot_cx = x + dot_r
+            dot_cy = ry + row_h * 0.50
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(sh_col)
+            painter.drawEllipse(QPointF(dot_cx + 0.9 * s, dot_cy + 0.9 * s), dot_r, dot_r)
+            painter.setPen(QPen(QColor(0, 0, 0, max(5, int(round(135 * alpha)))), max(0.6, 0.8 * s)))
+            painter.setBrush(QColor(dot_col.red(), dot_col.green(), dot_col.blue(), a255))
+            painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
+            x += dot_d + dot_pad
+
+            _draw_txt(x, elided_name, team_col)
+            x += name_w
+            _draw_txt(x, colon_txt, colon_col)
+            x += colon_w
+            _draw_txt(x, nade_txt, nade_col)
+
+        painter.restore()
+
+        self._draw_calib_chrome(
+            painter,
+            s,
+            title_rect=QRectF(6.0, 2.0, 110.0, 14.0),
+            title_align=Qt.AlignLeft | Qt.AlignTop,
+        )
+
+
 class RadarSettingsWindow(QWidget):
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
@@ -2417,6 +2541,8 @@ class RadarSettingsWindow(QWidget):
         self.chk_flash = QCheckBox("Flash Hit")
         self.chk_next_round = QCheckBox("Next Round")
         self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
+        self.chk_nade_chat = QCheckBox("Utility Chat")
+        self.chk_nade_chat.setToolTip("Simulate CS2 team grenade radio chat (Smoke, Flash, HE, Molotov, Decoy).")
         hud_row = QHBoxLayout()
         hud_row.addWidget(self.chk_keys, 1)
         hud_row.addWidget(self.chk_strafe, 1)
@@ -2426,6 +2552,10 @@ class RadarSettingsWindow(QWidget):
         hud_row2.addWidget(self.chk_flash, 1)
         hud_row2.addWidget(self.chk_next_round, 1)
         root.addLayout(hud_row2)
+
+        hud_row3 = QHBoxLayout()
+        hud_row3.addWidget(self.chk_nade_chat, 1)
+        root.addLayout(hud_row3)
 
         strafe_style_row = QHBoxLayout()
         lbl_strafe_style = QLabel("Velocity Style")
@@ -2443,6 +2573,7 @@ class RadarSettingsWindow(QWidget):
             (self.chk_strafe, "strafe_enabled"),
             (self.chk_flash, "flash_enabled"),
             (self.chk_next_round, "next_round_enabled"),
+            (self.chk_nade_chat, "nade_chat_enabled"),
         ):
             chk.setChecked(bool(self.overlay.cfg[key]))
             chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
@@ -2560,6 +2691,7 @@ class RadarSettingsWindow(QWidget):
             (self.chk_strafe, "strafe_enabled"),
             (self.chk_flash, "flash_enabled"),
             (self.chk_next_round, "next_round_enabled"),
+            (self.chk_nade_chat, "nade_chat_enabled"),
         ):
             chk.blockSignals(True)
             chk.setChecked(bool(self.overlay.cfg.get(key, False)))
@@ -2656,6 +2788,8 @@ class RadarSettingsWindow(QWidget):
             self.overlay.flash_overlay.sync_calib_mode(self.overlay.calib_mode)
         elif key == "next_round_enabled":
             self.overlay.next_round_overlay.sync_calib_mode(self.overlay.calib_mode)
+        elif key == "nade_chat_enabled":
+            self.overlay.nade_chat_overlay.sync_calib_mode(self.overlay.calib_mode)
         else:
             self.overlay.update()
 
@@ -3416,6 +3550,10 @@ class TruePovOverlay(QWidget):
             "next_round_rel_x": 0.83,
             "next_round_rel_y": 0.84,
             "next_round_scale": 1.00,
+            "nade_chat_enabled": True,
+            "nade_chat_rel_x": 0.014,
+            "nade_chat_rel_y": 0.825,
+            "nade_chat_scale": 1.00,
             "voice_mode": "team",
             "voice_hud_enabled": True,
             "voice_rel_x": 0.014,
@@ -3463,6 +3601,7 @@ class TruePovOverlay(QWidget):
             self.cfg["strafe_window_sec"] = STRAFE_TIME_DEFAULT
         self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
         self.cfg["next_round_enabled"] = bool(self.cfg.get("next_round_enabled", True))
+        self.cfg["nade_chat_enabled"] = bool(self.cfg.get("nade_chat_enabled", True))
         try:
             self.cfg["voice_enemy_reaction_sec"] = max(
                 VOICE_REACTION_SEC_MIN,
@@ -3544,6 +3683,7 @@ class TruePovOverlay(QWidget):
         self.flash_overlay = FlashOverlay(self)
         self.voice_overlay = VoiceOverlay(self)
         self.next_round_overlay = NextRoundOverlay(self)
+        self.nade_chat_overlay = NadeChatOverlay(self)
         self.settings_win = RadarSettingsWindow(self)
         self.remote_win = DemoRemoteWindow(self)
         int(self.winId())
@@ -4211,6 +4351,8 @@ class TruePovOverlay(QWidget):
         self.fires = data.get("fires") or []
         self.flashes = data.get("flashes") or []
         self._flash_ticks = [[fl[0] for fl in p_fl] for p_fl in self.flashes]
+        self.nade_throws = data.get("nade_throws") or []
+        self._nade_throw_ticks = [int(ev[0]) for ev in self.nade_throws]
         self.kills = data.get("kills") or []
         raw_kill_events = data.get("kill_events") or []
         self.kill_events: list[list[tuple[int, int]]] = [
@@ -4371,6 +4513,7 @@ class TruePovOverlay(QWidget):
         self.flash_overlay.close()
         self.voice_overlay.close()
         self.next_round_overlay.close()
+        self.nade_chat_overlay.close()
         self.close()
         QApplication.quit()
 
@@ -4424,6 +4567,7 @@ class TruePovOverlay(QWidget):
         self.flash_overlay.sync_calib_mode(self.calib_mode)
         self.voice_overlay.sync_calib_mode(self.calib_mode)
         self.next_round_overlay.sync_calib_mode(self.calib_mode)
+        self.nade_chat_overlay.sync_calib_mode(self.calib_mode)
         if self.calib_mode:
             self.settings_win.refresh_labels()
             self.remote_win.refresh_state()
@@ -4453,6 +4597,8 @@ class TruePovOverlay(QWidget):
             self.voice_overlay.hide()
         if not self.calib_mode and self.next_round_overlay.active_skip is None and self.next_round_overlay.isVisible():
             self.next_round_overlay.hide()
+        if not self.calib_mode and (not self.cfg.get("nade_chat_enabled", True) or not self.nade_chat_overlay.active_messages) and self.nade_chat_overlay.isVisible():
+            self.nade_chat_overlay.hide()
         self.update()
 
     def nativeEvent(self, eventType, message):
@@ -4895,6 +5041,13 @@ class TruePovOverlay(QWidget):
         else:
             self.next_round_overlay.active_skip = None
 
+        if self.cfg.get("nade_chat_enabled", True):
+            self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick)
+            if self.nade_chat_overlay.isVisible():
+                self.nade_chat_overlay.update()
+        else:
+            self.nade_chat_overlay.active_messages = []
+
     def _get_player_frame_meta(self) -> dict[int, tuple[int, bool, str]]:
         if not self.frames:
             return {}
@@ -4916,6 +5069,42 @@ class TruePovOverlay(QWidget):
                 team_pidxs = {self.pov_idx}
         team_pidxs.add(self.pov_idx)
         return (pov_team, team_pidxs)
+
+    def _get_active_nade_chat(self, cur_tick: int) -> list[tuple[int, QColor, str, str, float]]:
+        if not self.nade_throws or not self.frames:
+            return []
+        meta = self._get_player_frame_meta()
+        pov_team, _ = self._pov_team_pidxs(meta)
+        if pov_team not in (2, 3):
+            return []
+        rate = max(1.0, self.tickrate)
+        max_age_ticks = int(math.ceil(NADE_CHAT_FADE_OUT_END_SEC * rate))
+        lo = bisect.bisect_left(self._nade_throw_ticks, cur_tick - max_age_ticks)
+        hi = bisect.bisect_right(self._nade_throw_ticks, cur_tick)
+        active: list[tuple[int, QColor, str, str, float]] = []
+        for ev in self.nade_throws[lo:hi]:
+            ev_tick, p_idx, nade_code, ev_team = int(ev[0]), int(ev[1]), str(ev[2]), int(ev[3])
+            if ev_team != pov_team:
+                continue
+            age_sec = (self._exact_tick - float(ev_tick)) / rate
+            if age_sec < 0.0 or age_sec > NADE_CHAT_FADE_OUT_END_SEC:
+                continue
+            if age_sec < NADE_CHAT_FADE_IN_SEC:
+                alpha = max(0.0, age_sec / NADE_CHAT_FADE_IN_SEC)
+            elif age_sec <= NADE_CHAT_HOLD_SEC:
+                alpha = 1.0
+            else:
+                alpha = max(
+                    0.0,
+                    1.0 - (age_sec - NADE_CHAT_HOLD_SEC) / max(0.01, NADE_CHAT_FADE_OUT_END_SEC - NADE_CHAT_HOLD_SEC),
+                )
+            if alpha <= 0.01:
+                continue
+            name = self._player_names.get(p_idx, "Player")
+            p_color = meta[p_idx][2] if p_idx in meta else "gray"
+            dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
+            active.append((ev_team, dot_col, name, nade_code, alpha))
+        return active[-NADE_CHAT_MAX_ROWS:]
 
     def _active_enemy_reaction_map(
         self,
@@ -5344,6 +5533,8 @@ class TruePovOverlay(QWidget):
                     self.voice_overlay.hide()
                 if self.next_round_overlay.isVisible():
                     self.next_round_overlay.hide()
+                if self.nade_chat_overlay.isVisible():
+                    self.nade_chat_overlay.hide()
                 if gsi_ok and not in_menu:
                     if self._lock_enabled and self._lock_target_idx is not None:
                         if self.pov_idx != self._lock_target_idx:
@@ -5409,6 +5600,7 @@ class TruePovOverlay(QWidget):
                 self.flash_overlay,
                 self.voice_overlay,
                 self.next_round_overlay,
+                self.nade_chat_overlay,
             ):
                 if child.is_enabled() and not child.isVisible():
                     child.sync_calib_mode(True)
@@ -5504,6 +5696,13 @@ class TruePovOverlay(QWidget):
                     )
             elif self.next_round_overlay.isVisible():
                 self.next_round_overlay.hide()
+            if self.cfg.get("nade_chat_enabled", True) and self.nade_chat_overlay.active_messages:
+                self.nade_chat_overlay.update_placement(cs_rect)
+                if not self.nade_chat_overlay.isVisible():
+                    self.nade_chat_overlay.show()
+                    _apply_win32_overlay_styles(int(self.nade_chat_overlay.winId()), click_through=True)
+            elif self.nade_chat_overlay.isVisible():
+                self.nade_chat_overlay.hide()
         self.update()
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
