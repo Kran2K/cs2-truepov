@@ -56,6 +56,7 @@ from truepov_overlay import (
     SyncState,
     TruePovOverlay,
     load_overlay_assets,
+    load_preview_overlay_assets,
     start_gsi_server,
 )
 
@@ -502,6 +503,7 @@ class LauncherWindow(QWidget):
         self.netcon.start()
         self.overlay: TruePovOverlay | None = None
         self._load_gen = 0
+        self._overlay_loaded_gen: int | None = None
         self._ready_assets: tuple[dict, QPixmap, QPixmap | None] | None = None
         self._ready_raw_dem: Path | None = None
         self._watch_state = "idle"
@@ -551,7 +553,7 @@ class LauncherWindow(QWidget):
 
         self.calib_btn = QPushButton("Settings")
         self.calib_btn.setProperty("class", "sec")
-        self.calib_btn.setEnabled(False)
+        self.calib_btn.setEnabled(True)
         self.calib_btn.clicked.connect(self._toggle_overlay_calib)
         btn_row.addWidget(self.calib_btn)
         root.addLayout(btn_row)
@@ -706,7 +708,32 @@ class LauncherWindow(QWidget):
             match_line=match_line,
         )
         self.watch_btn.setEnabled(True)
-        self._set_status("Ready — click Watch to launch CS2")
+        self.calib_btn.setEnabled(True)
+        if self.overlay is not None:
+            self.overlay.reload_demo(data, pixmap, lower_pixmap)
+            self._overlay_loaded_gen = gen
+        self._set_status("Ready — click Watch or Settings")
+
+    def _ensure_overlay_for_ready_demo(self) -> bool:
+        if self._ready_assets is None:
+            return False
+        data, pixmap, lower_pixmap = self._ready_assets
+        if self.overlay is None:
+            self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
+            self._overlay_loaded_gen = self._load_gen
+        elif self._overlay_loaded_gen != self._load_gen:
+            self.overlay.reload_demo(data, pixmap, lower_pixmap)
+            self._overlay_loaded_gen = self._load_gen
+        return True
+
+    def _ensure_overlay_for_settings(self) -> bool:
+        if self._ready_assets is not None:
+            return self._ensure_overlay_for_ready_demo()
+        if self.overlay is None:
+            data, pixmap, lower_pixmap = load_preview_overlay_assets()
+            self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
+            self._overlay_loaded_gen = -1
+        return self.overlay is not None
 
     def _on_watch_clicked(self):
         if self._ready_assets is None or self._ready_raw_dem is None:
@@ -720,11 +747,10 @@ class LauncherWindow(QWidget):
         ensure_gsi_installed(cs2_dir)
         rel_demo = stage_demo_for_cs2(self._ready_raw_dem, cs2_dir)
 
-        data, pixmap, lower_pixmap = self._ready_assets
-        if self.overlay is None:
-            self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
-        else:
-            self.overlay.reload_demo(data, pixmap, lower_pixmap)
+        if not self._ensure_overlay_for_ready_demo() or self.overlay is None:
+            return
+        if self.overlay.calib_mode:
+            self.overlay._toggle_calib_mode()
         self.calib_btn.setEnabled(True)
 
         if is_netcon_alive():
@@ -788,7 +814,9 @@ class LauncherWindow(QWidget):
             self._set_status("CS2 Closed")
 
     def _toggle_overlay_calib(self):
-        if self.overlay:
+        if not self._ensure_overlay_for_settings():
+            return
+        if self.overlay is not None:
             self.overlay._toggle_calib_mode()
 
     def _on_remote_control(self, payload: dict):

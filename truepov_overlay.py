@@ -1197,7 +1197,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
         self._draw_keycap(painter, QRectF(168.0, 62.0, 36.0, 42.0), "LMB", bool(mask & KEY_LMB), False, bg_alpha, 9.5, s)
         self._draw_keycap(painter, QRectF(208.0, 62.0, 36.0, 42.0), "RMB", bool(mask & KEY_RMB), False, bg_alpha, 9.5, s)
 
-        if self.overlay.calib_mode and not self.overlay.has_keystrokes:
+        if self.overlay.calib_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
             self._draw_hud_text(
                 painter,
                 QRectF(168.0, 22.0, 76.0, 16.0),
@@ -3223,10 +3223,8 @@ class RadarSettingsWindow(QWidget):
 
     def _on_size_slider(self, px: int):
         self.overlay._resize_by_height(px)
-        cs_rect = find_cs2_client_rect()
-        if cs_rect:
-            _, _, _, ch, _ = cs_rect
-            self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
+        _, _, _, ch = self.overlay._ref_rect()
+        self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
         self.overlay.update()
 
     def position_center(self):
@@ -3397,7 +3395,7 @@ class DemoRemoteWindow(QWidget):
         root.addLayout(round_lead_row)
 
         save_skip_row = QHBoxLayout()
-        self.chk_save_skip = QCheckBox("Auto-Skip Save")
+        self.chk_save_skip = QCheckBox("Auto Skip Save Round")
         self.chk_save_skip.setToolTip(
             "Skip long save-round waits (to next round or upcoming kill/fight/death). Click the countdown banner to cancel."
         )
@@ -3535,7 +3533,12 @@ class DemoRemoteWindow(QWidget):
         self._last_voice_ui_sig = None
 
         if not players:
-            empty_lbl = QLabel("No players found")
+            msg = (
+                "Load a demo to use Voice Mixer"
+                if getattr(self.overlay, "_is_preview", False)
+                else "No players found"
+            )
+            empty_lbl = QLabel(msg)
             empty_lbl.setStyleSheet("color: #6b7380; font-size: 11px; padding: 4px 2px;")
             self._mixer_layout.addWidget(empty_lbl)
             self.voice_scroll.setFixedHeight(28)
@@ -3738,7 +3741,12 @@ class DemoRemoteWindow(QWidget):
         self.cmb_lock_player.clear()
 
         if not players:
-            self.cmb_lock_player.addItem("No players found", "")
+            msg = (
+                "Load a demo to select player"
+                if getattr(self.overlay, "_is_preview", False)
+                else "No players found"
+            )
+            self.cmb_lock_player.addItem(msg, "")
             self.cmb_lock_player.setEnabled(False)
             self.chk_player_lock.setChecked(False)
             self.chk_player_lock.setEnabled(False)
@@ -4090,8 +4098,7 @@ class TruePovOverlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
 
-        self.move(20, 20)
-        self._resize_by_height(350)
+        self._apply_saved_placement()
         self.keystroke_overlay = KeystrokeOverlay(self)
         self.strafe_overlay = StrafeOverlay(self)
         self.flash_overlay = UtilityHitOverlay(self)
@@ -4101,7 +4108,7 @@ class TruePovOverlay(QWidget):
         self.settings_win = RadarSettingsWindow(self)
         self.remote_win = DemoRemoteWindow(self)
         int(self.winId())
-        if self.cfg.get("radar_enabled", True):
+        if self.cfg.get("radar_enabled", True) and not self._is_preview:
             self.show()
             self._apply_win32_styles(click_through=True)
         else:
@@ -4141,6 +4148,24 @@ class TruePovOverlay(QWidget):
         self._radar_size = h
         w = int(round(h * self._x_stretch()))
         self.resize(w, h + self._radar_extra_h(h))
+
+    def _ref_rect(self) -> tuple[int, int, int, int]:
+        cs_rect = find_cs2_client_rect()
+        if cs_rect:
+            return cs_rect[:4]
+        sg = QApplication.primaryScreen().availableGeometry()
+        return (sg.left(), sg.top(), sg.width(), sg.height())
+
+    def _apply_saved_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
+        cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
+        px = int(cx + cw * float(self.cfg["rel_x"]))
+        py = int(cy + ch * float(self.cfg["rel_y"]))
+        psize = max(160, int(round(ch * float(self.cfg["rel_size"]))))
+        pw = int(round(psize * self._x_stretch()))
+        ph = psize + self._radar_extra_h(psize)
+        self._radar_size = psize
+        if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
+            self.setGeometry(px, py, pw, ph)
 
     @staticmethod
     def _sanitize_spec_name(name: str) -> str:
@@ -5015,6 +5040,7 @@ class TruePovOverlay(QWidget):
             self.next_round_overlay.hide()
 
     def _init_demo_state(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
+        self._is_preview = bool(data.get("is_preview", False))
         self.radar_pixmap = radar_pixmap
         self.lower_pixmap = lower_pixmap
         self._radar_mipmaps = _build_radar_mipmaps(radar_pixmap)
@@ -5260,7 +5286,8 @@ class TruePovOverlay(QWidget):
         enabled = bool(enabled)
         self.cfg["radar_enabled"] = enabled
         self._save_cfg()
-        self.netcon.sync_radar_cvar(enabled, in_menu=self._last_voice_in_menu)
+        if not self._is_preview:
+            self.netcon.sync_radar_cvar(enabled, in_menu=self._last_voice_in_menu)
         if enabled:
             if self.calib_mode:
                 self.setWindowFlag(Qt.WindowTransparentForInput, False)
@@ -5282,6 +5309,8 @@ class TruePovOverlay(QWidget):
         radar_on = bool(self.cfg.get("radar_enabled", True))
         if radar_on:
             self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
+            if self.calib_mode:
+                self._apply_saved_placement(find_cs2_client_rect())
             self.show()
             self._apply_win32_styles(click_through=not self.calib_mode)
         elif self.isVisible():
@@ -5350,6 +5379,9 @@ class TruePovOverlay(QWidget):
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
         self.remote_win.populate_players(self.players)
         self.remote_win.refresh_state()
+        if self.remote_win.isVisible():
+            self.remote_win.adjustSize()
+        self.settings_win.refresh_labels()
         self.update()
 
     def _match_tick_from_gsi(
@@ -6097,6 +6129,9 @@ class TruePovOverlay(QWidget):
         return (_u32_to_i32(mask & 0xFFFFFFFF), _u32_to_i32((mask >> 32) & 0xFFFFFFFF))
 
     def _sync_voice_cvars(self, force: bool = False, netcon_ok: bool | None = None, in_menu: bool = False):
+        if self._is_preview:
+            self._last_voice_mask = None
+            return
         if netcon_ok is None:
             with self.sync_state.lock:
                 netcon_ok = self.sync_state.netcon_connected
@@ -6459,6 +6494,20 @@ class TruePovOverlay(QWidget):
         cs_rect = find_cs2_client_rect()
 
         if not self.calib_mode:
+            if self._is_preview:
+                if self.isVisible():
+                    self.hide()
+                for child in (
+                    self.keystroke_overlay,
+                    self.strafe_overlay,
+                    self.flash_overlay,
+                    self.voice_overlay,
+                    self.next_round_overlay,
+                    self.nade_chat_overlay,
+                ):
+                    if child.isVisible():
+                        child.hide()
+                return
             if in_menu:
                 self._menu_clear_streak = 0
             else:
@@ -6701,21 +6750,17 @@ class TruePovOverlay(QWidget):
         if self.drag_mode == "move" and self.drag_origin is not None:
             new_pos = event.globalPosition().toPoint() - self.drag_origin
             self.move(new_pos)
-            cs_rect = find_cs2_client_rect()
-            if cs_rect:
-                cx, cy, cw, ch, _ = cs_rect
-                self.cfg["rel_x"] = (new_pos.x() - cx) / max(1, cw)
-                self.cfg["rel_y"] = (new_pos.y() - cy) / max(1, ch)
+            cx, cy, cw, ch = self._ref_rect()
+            self.cfg["rel_x"] = (new_pos.x() - cx) / max(1, cw)
+            self.cfg["rel_y"] = (new_pos.y() - cy) / max(1, ch)
         elif self.drag_mode == "resize" and self.resize_start_pos is not None:
             gp = event.globalPosition().toPoint()
             delta = max(gp.x() - self.resize_start_pos.x(), gp.y() - self.resize_start_pos.y())
             new_h = max(160, min(720, self.resize_start_size + delta))
             self._resize_by_height(new_h)
             self.settings_win.refresh_labels()
-            cs_rect = find_cs2_client_rect()
-            if cs_rect:
-                _, _, _, ch, _ = cs_rect
-                self.cfg["rel_size"] = new_h / max(1, ch)
+            _, _, _, ch = self._ref_rect()
+            self.cfg["rel_size"] = new_h / max(1, ch)
         else:
             self._update_calib_cursor(event.position())
 
@@ -6733,10 +6778,8 @@ class TruePovOverlay(QWidget):
         new_h = max(160, min(720, self.radar_size() + delta))
         self._resize_by_height(new_h)
         self.settings_win.refresh_labels()
-        cs_rect = find_cs2_client_rect()
-        if cs_rect:
-            _, _, _, ch, _ = cs_rect
-            self.cfg["rel_size"] = new_h / max(1, ch)
+        _, _, _, ch = self._ref_rect()
+        self.cfg["rel_size"] = new_h / max(1, ch)
         self.update()
 
     def _get_interp_frame(self):
@@ -7500,6 +7543,81 @@ def load_overlay_assets(source: Path | dict):
         lp = QPixmap(str(lower_path))
         if not lp.isNull():
             lower_pixmap = lp
+    return data, pixmap, lower_pixmap
+
+
+def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
+    ov: dict | None = None
+    pixmap: QPixmap | None = None
+    lower_pixmap: QPixmap | None = None
+
+    candidates: list[Path] = []
+    mirage_json = MAPS_DIR / "de_mirage.json"
+    if mirage_json.exists():
+        candidates.append(mirage_json)
+    if MAPS_DIR.exists():
+        for p in sorted(MAPS_DIR.glob("*.json")):
+            if p != mirage_json:
+                candidates.append(p)
+
+    for meta_path in candidates:
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            map_name = loaded.get("map_name") or meta_path.stem
+            img_rel = loaded.get("image", f"maps/{map_name}_radar.png")
+            img_path = BASE_DIR / img_rel
+            if not img_path.exists():
+                img_path = MAPS_DIR / f"{map_name}_radar.png"
+            pm = QPixmap(str(img_path))
+            if pm.isNull():
+                continue
+            ov = dict(loaded)
+            ov.setdefault("map_name", map_name)
+            pixmap = pm
+            lower_rel = ov.get("lower_image") or f"maps/{map_name}_lower_radar.png"
+            lower_path = BASE_DIR / lower_rel
+            if lower_path.exists():
+                lp = QPixmap(str(lower_path))
+                if not lp.isNull():
+                    lower_pixmap = lp
+            break
+        except Exception:
+            continue
+
+    if ov is None or pixmap is None:
+        ov = {
+            "map_name": "preview",
+            "pos_x": -2560.0,
+            "pos_y": 2560.0,
+            "scale": 5.0,
+            "bombs": {"A": [0.35, 0.35], "B": [0.70, 0.65]},
+        }
+        pixmap = QPixmap(1024, 1024)
+        pixmap.fill(QColor(22, 26, 32))
+
+    pos_x = float(ov.get("pos_x", -2560.0))
+    pos_y = float(ov.get("pos_y", 2560.0))
+    scale = float(ov.get("scale", 5.0))
+    cx = pos_x + 512.0 * scale
+    cy = pos_y - 512.0 * scale
+    p_states = [
+        [0, cx, cy, 0.0, 90.0, 3, 1, "yellow", 0, []],
+        [1, cx - 52.0 * scale, cy + 42.0 * scale, 0.0, 45.0, 3, 1, "blue", 0, []],
+        [2, cx + 58.0 * scale, cy + 56.0 * scale, 0.0, 225.0, 2, 1, "gray", 0, [0]],
+    ]
+    data = {
+        "demo": "Preview",
+        "is_preview": True,
+        "tickrate": 64,
+        "overview": ov,
+        "players": [],
+        "frames": [[0, 0, p_states]],
+        "rounds": [],
+        "bomb_events": [],
+        "default_pov_idx": 0,
+        "has_keystrokes": False,
+        "has_voice": False,
+    }
     return data, pixmap, lower_pixmap
 
 
