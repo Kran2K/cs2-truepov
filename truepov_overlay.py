@@ -920,6 +920,7 @@ class _DraggableHudOverlay(QWidget):
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setMouseTracking(True)
         self.apply_scale()
 
     def is_enabled(self) -> bool:
@@ -952,6 +953,10 @@ class _DraggableHudOverlay(QWidget):
 
     def sync_calib_mode(self, calib: bool):
         self.setWindowFlag(Qt.WindowTransparentForInput, not calib)
+        if calib:
+            self.setCursor(Qt.SizeAllCursor)
+        else:
+            self.unsetCursor()
         if not self.is_enabled():
             self.hide()
             return
@@ -966,7 +971,18 @@ class _DraggableHudOverlay(QWidget):
             self.update()
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
-        return pos.x() >= self.width() - 24 and pos.y() >= self.height() - 24
+        margin = max(20.0, 20.0 * self._scale())
+        return pos.x() >= self.width() - margin and pos.y() >= self.height() - margin
+
+    def _update_calib_cursor(self, pos: QPointF):
+        if not self.overlay.calib_mode:
+            return
+        self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(pos) else Qt.SizeAllCursor)
+
+    def enterEvent(self, event):
+        if self.overlay.calib_mode:
+            self._update_calib_cursor(event.position())
+        super().enterEvent(event)
 
     def mousePressEvent(self, event):
         if self.overlay.calib_mode and event.button() == Qt.LeftButton:
@@ -997,12 +1013,14 @@ class _DraggableHudOverlay(QWidget):
             self.overlay.settings_win.refresh_labels()
             self.update()
         else:
-            self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(event.position()) else Qt.SizeAllCursor)
+            self._update_calib_cursor(event.position())
 
     def mouseReleaseEvent(self, event):
         self._drag_mode = None
         self._drag_origin = None
         self._resize_start_pos = None
+        if self.overlay.calib_mode:
+            self._update_calib_cursor(event.position())
 
     def wheelEvent(self, event):
         if not self.overlay.calib_mode:
@@ -1057,6 +1075,11 @@ class _DraggableHudOverlay(QWidget):
         w = self._logical_width() if hasattr(self, "_logical_width") else float(self.BASE_W)
         h = self._logical_height() if hasattr(self, "_logical_height") else float(self.BASE_H)
         painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode_DestinationOver)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(15, 18, 24, 24))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 4.0, 4.0)
+        painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
         painter.setPen(QPen(QColor(72, 123, 176, 200), 1.2 / s))
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 4.0, 4.0)
@@ -1199,7 +1222,6 @@ class StrafeOverlay(_DraggableHudOverlay):
         self._resize_start_w_log: float = float(self.BASE_W)
         self._resize_start_right: int = 0
         super().__init__(overlay)
-        self.setMouseTracking(True)
 
     def _is_graph_style(self) -> bool:
         return str(self.overlay.cfg.get("strafe_style", "gauge")) == "graph"
@@ -1222,10 +1244,22 @@ class StrafeOverlay(_DraggableHudOverlay):
             self.resize(w, h)
 
     def _is_in_right_width_zone(self, pos: QPointF) -> bool:
-        return pos.x() >= self.width() - 12 and not self._is_in_resize_zone(pos)
+        margin = max(12.0, 10.0 * self._scale())
+        return pos.x() >= self.width() - margin and not self._is_in_resize_zone(pos)
 
     def _is_in_left_width_zone(self, pos: QPointF) -> bool:
-        return pos.x() <= 12
+        margin = max(12.0, 10.0 * self._scale())
+        return pos.x() <= margin
+
+    def _update_calib_cursor(self, pos: QPointF):
+        if not self.overlay.calib_mode:
+            return
+        if self._is_in_resize_zone(pos):
+            self.setCursor(Qt.SizeFDiagCursor)
+        elif self._is_in_right_width_zone(pos) or self._is_in_left_width_zone(pos):
+            self.setCursor(Qt.SizeHorCursor)
+        else:
+            self.setCursor(Qt.SizeAllCursor)
 
     def mousePressEvent(self, event):
         if self.overlay.calib_mode and event.button() == Qt.LeftButton:
@@ -1272,13 +1306,7 @@ class StrafeOverlay(_DraggableHudOverlay):
             self.overlay.settings_win.refresh_labels()
             self.update()
         elif self._drag_mode is None:
-            pos = event.position()
-            if self._is_in_resize_zone(pos):
-                self.setCursor(Qt.SizeFDiagCursor)
-            elif self._is_in_right_width_zone(pos) or self._is_in_left_width_zone(pos):
-                self.setCursor(Qt.SizeHorCursor)
-            else:
-                self.setCursor(Qt.SizeAllCursor)
+            self._update_calib_cursor(event.position())
         else:
             super().mouseMoveEvent(event)
 
@@ -1993,11 +2021,11 @@ class NextRoundOverlay(_DraggableHudOverlay):
         self.active_skip: tuple[int, int, float, float, float] | None = None
         self._hovered: bool = False
         super().__init__(overlay)
-        self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
 
     def sync_calib_mode(self, calib: bool):
         self.setWindowFlag(Qt.WindowTransparentForInput, False)
+        self.setCursor(Qt.SizeAllCursor if calib else Qt.PointingHandCursor)
         if not self.is_enabled():
             self.hide()
             return
@@ -3964,6 +3992,7 @@ class TruePovOverlay(QWidget):
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setMouseTracking(True)
 
         self.move(20, 20)
         self._resize_by_height(350)
@@ -4872,6 +4901,10 @@ class TruePovOverlay(QWidget):
     def _toggle_calib_mode(self):
         self.calib_mode = not self.calib_mode
         self.drag_mode = None
+        if self.calib_mode:
+            self.setCursor(Qt.SizeAllCursor)
+        else:
+            self.unsetCursor()
         radar_on = bool(self.cfg.get("radar_enabled", True))
         if radar_on:
             self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
@@ -6219,12 +6252,34 @@ class TruePovOverlay(QWidget):
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
         w, h = float(self.width()), float(self.height())
         rh = float(self.radar_size())
-        in_corner = pos.x() >= w - 34 and pos.y() >= h - 34
+        if pos.x() >= w - 34 and pos.y() >= h - 34:
+            return True
+        if self.cfg.get("square", False):
+            sx = self._x_stretch()
+            x0, x1 = rh * 0.06 * sx, rh * 0.94 * sx
+            y0, y1 = rh * 0.06, rh * 0.94
+            in_band = (x0 - 12.0 <= pos.x() <= x1 + 12.0) and (y0 - 12.0 <= pos.y() <= y1 + 12.0)
+            near_edge = (
+                abs(pos.x() - x0) <= 12.0
+                or abs(pos.x() - x1) <= 12.0
+                or abs(pos.y() - y0) <= 12.0
+                or abs(pos.y() - y1) <= 12.0
+            )
+            return in_band and near_edge
         dx = (pos.x() - w / 2.0) / self._x_stretch()
         dy = pos.y() - rh / 2.0
         dist_center = math.hypot(dx, dy)
-        near_rim = abs(dist_center - rh * 0.44) <= 14
-        return in_corner or near_rim
+        return abs(dist_center - rh * 0.44) <= 14
+
+    def _update_calib_cursor(self, pos: QPointF):
+        if not self.calib_mode:
+            return
+        self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(pos) else Qt.SizeAllCursor)
+
+    def enterEvent(self, event):
+        if self.calib_mode:
+            self._update_calib_cursor(event.position())
+        super().enterEvent(event)
 
     def mousePressEvent(self, event):
         if self.calib_mode and event.button() == Qt.LeftButton:
@@ -6259,12 +6314,14 @@ class TruePovOverlay(QWidget):
                 _, _, _, ch, _ = cs_rect
                 self.cfg["rel_size"] = new_h / max(1, ch)
         else:
-            self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(event.position()) else Qt.SizeAllCursor)
+            self._update_calib_cursor(event.position())
 
     def mouseReleaseEvent(self, event):
         self.drag_mode = None
         self.drag_origin = None
         self.resize_start_pos = None
+        if self.calib_mode:
+            self._update_calib_cursor(event.position())
 
     def wheelEvent(self, event):
         if not self.calib_mode:
@@ -6478,7 +6535,8 @@ class TruePovOverlay(QWidget):
             clip.addEllipse(QPointF(W / 2, H / 2), radius, radius)
         painter.setClipPath(clip)
 
-        alpha_val = int(255 * self.cfg["bg_alpha"])
+        raw_alpha = int(255 * self.cfg["bg_alpha"])
+        alpha_val = max(12, raw_alpha) if self.calib_mode else raw_alpha
         bg_grad = QRadialGradient(W / 2, H / 2, radius * 1.05)
         bg_grad.setColorAt(0.0, QColor(16, 19, 23, alpha_val))
         bg_grad.setColorAt(0.70, QColor(11, 14, 18, alpha_val))
