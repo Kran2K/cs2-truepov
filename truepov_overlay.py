@@ -1599,6 +1599,97 @@ class StrafeOverlay(_DraggableHudOverlay):
                 sx = g_x + max(0.0, min(1.0, u_s)) * g_w
                 self._draw_shot_outcome_icon(painter, sx, g_y - 4.8, g_y - 5.2, s_outcome, g_x, g_x + g_w)
 
+    def _draw_marker_legend(self, painter: QPainter, s: float, w_log: float) -> float | None:
+        sep_x = w_log - 54.0
+        right_x = sep_x - 6.0
+        min_left = 132.0 if self.overlay.calib_mode else 90.0
+        min_left_compact = 132.0 if self.overlay.calib_mode else 88.0
+
+        tiers = [
+            ([("hit", "Hit", 4.6), ("kill", "Kill", 5.6), ("tag", "Tagged", 5.8)], 8.5, 2.5, 6.5, min_left),
+            ([("hit", "Hit", 4.6), ("kill", "Kill", 5.6), ("tag", "Tag", 5.8)], 8.0, 2.2, 5.0, min_left_compact),
+        ]
+
+        chosen = None
+        for items, font_px, icon_gap, item_gap, tier_min_left in tiers:
+            f = QFont()
+            f.setFamilies(HUD_FONT_FAMILIES)
+            f.setWeight(QFont.Normal)
+            f.setPixelSize(max(7, int(round(font_px * s))))
+            fm = QFontMetricsF(f)
+            measured = []
+            total_w = 0.0
+            for idx, (kind, label, icon_w) in enumerate(items):
+                tw = fm.horizontalAdvance(label) / max(0.01, s)
+                measured.append((kind, label, icon_w, tw))
+                total_w += icon_w + icon_gap + tw
+                if idx + 1 < len(items):
+                    total_w += item_gap
+            left_x = right_x - total_w
+            if left_x >= tier_min_left:
+                chosen = (measured, font_px, icon_gap, item_gap, left_x)
+                break
+
+        if chosen is None:
+            return None
+
+        measured, font_px, icon_gap, item_gap, left_x = chosen
+
+        painter.setPen(QPen(QColor(154, 164, 178, 55), 0.9))
+        painter.drawLine(QPointF(sep_x, 11.5), QPointF(sep_x, 18.5))
+
+        x = left_x
+        cy = 15.0
+        for kind, label, icon_w, tw in measured:
+            icx = x + icon_w * 0.5
+            if kind == "hit":
+                dr = 2.2
+                diamond = QPolygonF(
+                    [
+                        QPointF(icx, cy - dr),
+                        QPointF(icx + dr, cy),
+                        QPointF(icx, cy + dr),
+                        QPointF(icx - dr, cy),
+                    ]
+                )
+                painter.setPen(QPen(QColor(15, 17, 20, 225), 0.95))
+                painter.setBrush(QColor(242, 246, 252, 255))
+                painter.drawPolygon(diamond)
+            elif kind == "kill":
+                painter.save()
+                painter.translate(icx, cy)
+                painter.scale(0.85, 0.85)
+                self._draw_kill_skull(painter, 0.0, 0.2)
+                painter.restore()
+            else:
+                half_w = 2.8
+                top_y = 12.7
+                bot_y = 17.3
+                tri = QPolygonF(
+                    [
+                        QPointF(icx - half_w, top_y),
+                        QPointF(icx + half_w, top_y),
+                        QPointF(icx, bot_y),
+                    ]
+                )
+                painter.setPen(QPen(QColor(15, 17, 20, 220), 0.85))
+                painter.setBrush(QColor(204, 114, 252, 245))
+                painter.drawPolygon(tri)
+
+            self._draw_hud_text(
+                painter,
+                QRectF(x + icon_w + icon_gap, 7.0, tw + 3.0, 15.0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                label,
+                font_px,
+                QFont.Normal,
+                QColor("#9aa4b2"),
+                s,
+            )
+            x += icon_w + icon_gap + tw + item_gap
+
+        return left_x
+
     def paintEvent(self, event):
         tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
         if tab_held and not self.overlay.calib_mode:
@@ -1649,6 +1740,8 @@ class StrafeOverlay(_DraggableHudOverlay):
         self._draw_hud_text(painter, QRectF(w_log - 40.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "A", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
         self._draw_hud_text(painter, QRectF(w_log - 18.0, 7.0, 12.0, 15.0), Qt.AlignLeft | Qt.AlignVCenter, "D", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
 
+        legend_left = self._draw_marker_legend(painter, s, w_log)
+
         if self._is_graph_style():
             self._paint_graph_body(painter, s, w_log, thresh_spd)
         else:
@@ -1661,10 +1754,14 @@ class StrafeOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(QRectF(1.8, pill_y, 2.4, 16.0), 1.2, 1.2)
             painter.drawRoundedRect(QRectF(w_log - 4.2, pill_y, 2.4, 16.0), 1.2, 1.2)
 
+        title_rect = QRectF(max(0.0, (w_log - 96.0) * 0.5), 2.0, 96.0, 12.0)
+        if self.overlay.calib_mode and legend_left is not None and (w_log * 0.5 + 36.0) > legend_left:
+            title_rect = QRectF(56.0, 2.0, max(68.0, (legend_left - 4.0) - 56.0), 12.0)
+
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=QRectF(max(0.0, (w_log - 96.0) * 0.5), 2.0, 96.0, 12.0),
+            title_rect=title_rect,
             title_align=Qt.AlignHCenter | Qt.AlignTop,
         )
 
@@ -1870,9 +1967,9 @@ class UtilityHitOverlay(_DraggableHudOverlay):
 
         card_h = 38.0
         card_gap = 4.0
-        top_y = 14.0
-        for idx, card_info in enumerate(cards[:3]):
-            cy = top_y + idx * (card_h + card_gap)
+        bottom_y = float(self.BASE_H) - 2.0
+        for idx, card_info in enumerate(reversed(cards[-3:])):
+            cy = bottom_y - card_h - idx * (card_h + card_gap)
             self._draw_utility_card(painter, s, cy, card_h, card_info)
 
         self._draw_calib_chrome(
@@ -3909,7 +4006,7 @@ class TruePovOverlay(QWidget):
 
     @staticmethod
     def _radar_extra_h(base_h: int) -> int:
-        return max(24, int(round(base_h * 0.098)))
+        return max(28, int(round(base_h * 0.115)))
 
     def radar_size(self) -> int:
         return int(self._radar_size)
@@ -6874,18 +6971,18 @@ class TruePovOverlay(QWidget):
         if not place_txt and self.calib_mode:
             place_txt = "Middle"
         if place_txt:
-            lbl_top = H * 0.965
-            lbl_h = max(16.0, float(self.height()) - lbl_top - 1.0)
+            lbl_top = H * 0.960
+            lbl_h = max(20.0, float(self.height()) - lbl_top - 1.0)
             lbl_rect = QRectF(4.0, lbl_top, max(10.0, float(self.width()) - 8.0), lbl_h)
             pf = QFont()
             pf.setFamilies(HUD_FONT_FAMILIES)
             pf.setWeight(QFont.Bold)
-            pf.setPixelSize(max(11, int(round(H * 0.052))))
+            pf.setPixelSize(max(14, int(round(H * 0.068))))
             pf.setStyleStrategy(QFont.PreferAntialias)
             painter.setFont(pf)
-            painter.setPen(QColor(0, 0, 0, 215))
+            painter.setPen(QColor(0, 0, 0, 65))
             painter.drawText(lbl_rect.translated(1.2, 1.2), Qt.AlignHCenter | Qt.AlignVCenter, place_txt)
-            painter.setPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), 245))
+            painter.setPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), 180))
             painter.drawText(lbl_rect, Qt.AlignHCenter | Qt.AlignVCenter, place_txt)
 
         if self.calib_mode:
