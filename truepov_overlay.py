@@ -5739,6 +5739,7 @@ class TruePovOverlay(QWidget):
         if sync_calib:
             self.voice_overlay.sync_calib_mode(self.calib_mode)
         self._refresh_hud_overlays()
+        self.update()
         if hasattr(self, "remote_win"):
             self.remote_win.refresh_voice_ui()
 
@@ -5859,6 +5860,34 @@ class TruePovOverlay(QWidget):
             (p_idx, name, p_team, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac, place)
             for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha, is_reaction, reaction_frac, place in active
         ]
+
+    def _get_radar_speaking_alphas(self, cur_tick: int) -> dict[int, float]:
+        allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)
+        if (not use_all and not allowed) or not self.voice_intervals:
+            return {}
+
+        hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
+        fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
+        out: dict[int, float] = {}
+        for p_idx, p_ivs in enumerate(self.voice_intervals):
+            if p_idx == self.pov_idx or not p_ivs or p_idx >= len(self._voice_starts):
+                continue
+            if not use_all and p_idx not in allowed:
+                continue
+            starts = self._voice_starts[p_idx]
+            pos = bisect.bisect_right(starts, cur_tick) - 1
+            if pos < 0:
+                continue
+            iv_start, iv_end = p_ivs[pos]
+            if cur_tick < iv_start or cur_tick > iv_end + hold_ticks + fade_ticks:
+                continue
+            if cur_tick <= iv_end + hold_ticks:
+                alpha = 1.0
+            else:
+                alpha = max(0.0, 1.0 - (cur_tick - (iv_end + hold_ticks)) / float(fade_ticks))
+            if alpha > 0.02:
+                out[p_idx] = alpha
+        return out
 
     def _update_last_seen_and_deaths(self, f_idx: int):
         cur_tick = self.frames[f_idx][0]
@@ -6374,6 +6403,18 @@ class TruePovOverlay(QWidget):
         painter.drawPolygon(poly)
         painter.restore()
 
+    def _draw_voice_ring(self, painter: QPainter, mx: float, my: float, dot_r: float, alpha: float):
+        a = max(0.0, min(1.0, float(alpha)))
+        if a <= 0.02:
+            return
+        ring_r = dot_r * 1.60
+        stroke_w = dot_r * 0.26
+        painter.save()
+        painter.setBrush(QColor(68, 208, 56, int(round(48 * a))))
+        painter.setPen(QPen(QColor(84, 226, 66, int(round(225 * a))), stroke_w))
+        painter.drawEllipse(QPointF(mx, my), ring_r, ring_r)
+        painter.restore()
+
     def _draw_c4_pack(
         self,
         painter: QPainter,
@@ -6866,7 +6907,12 @@ class TruePovOverlay(QWidget):
             painter.fillPath(q_path, QColor(255, 70, 70, alpha))
             painter.restore()
 
+        speaking_alphas = self._get_radar_speaking_alphas(int(round(fade_tick)))
+
         for p_id, mx, my, pyaw, pz, color in teammate_list:
+            spk_a = speaking_alphas.get(p_id, 0.0)
+            if spk_a > 0.02:
+                self._draw_voice_ring(painter, mx, my, dot_r, spk_a)
             self._draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 240))
             painter.setBrush(color)
             painter.setPen(Qt.NoPen)
@@ -6881,6 +6927,10 @@ class TruePovOverlay(QWidget):
             painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
 
         for p_id, mx, my, pz, color in enemy_list:
+            if not self.pov_mode:
+                spk_a = speaking_alphas.get(p_id, 0.0)
+                if spk_a > 0.02:
+                    self._draw_voice_ring(painter, mx, my, dot_r, spk_a)
             painter.save()
             painter.translate(mx, my)
             painter.rotate(-rot_deg)
@@ -6894,6 +6944,10 @@ class TruePovOverlay(QWidget):
 
         if carried_c4_player is not None:
             is_teammate, p_id, mx, my, pyaw, pz, color = carried_c4_player
+            if p_id != pov_id and (is_teammate or not self.pov_mode):
+                spk_a = speaking_alphas.get(p_id, 0.0)
+                if spk_a > 0.02:
+                    self._draw_voice_ring(painter, mx, my, dot_r, spk_a)
             if is_teammate:
                 self._draw_chevron(
                     painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 255 if p_id == pov_id else 240)
