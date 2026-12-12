@@ -82,6 +82,7 @@ PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP = (
 )
 PLAYER_LOCK_KILL_LEAD_SEC = 3.0
 PLAYER_LOCK_SAVE_SKIP_DEFAULT = True
+PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT = True
 SAVE_SKIP_GRACE_SEC = 4.0
 SAVE_SKIP_FADE_IN_SEC = 0.8
 SAVE_SKIP_COUNTDOWN_SEC = 4.0
@@ -2073,7 +2074,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
         if self.overlay.calib_mode:
             super().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
-            if self.active_skip is not None and self.active_skip[5] == "save_skip":
+            if self.active_skip is not None and self.active_skip[5] in ("save_skip", "enemy_save_skip"):
                 self.overlay.cancel_save_skip_now()
             else:
                 self.overlay.skip_death_wait_now()
@@ -2161,7 +2162,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(240, 244, 248, 245))
-        if mode == "save_skip":
+        if mode in ("save_skip", "enemy_save_skip"):
             painter.drawPolygon(
                 QPolygonF(
                     [
@@ -2180,11 +2181,12 @@ class NextRoundOverlay(_DraggableHudOverlay):
                     ]
                 )
             )
+            eyebrow = "Enemy Save Round" if mode == "enemy_save_skip" else "Save Round"
             self._draw_hud_text(
                 painter,
                 QRectF(28.0, 5.0, self.BASE_W - 78.0, 13.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
-                "Save Round",
+                eyebrow,
                 9.0,
                 QFont.DemiBold,
                 QColor(172, 202, 234, 230),
@@ -3407,6 +3409,19 @@ class DemoRemoteWindow(QWidget):
         save_skip_row.addStretch(1)
         root.addLayout(save_skip_row)
 
+        enemy_save_row = QHBoxLayout()
+        self.chk_enemy_save_skip = QCheckBox("Auto Skip Enemy Save")
+        self.chk_enemy_save_skip.setToolTip(
+            "Also skip long quiet waits when the enemy team is saving while your team wins. Click the banner to cancel."
+        )
+        self.chk_enemy_save_skip.setChecked(
+            bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
+        )
+        self.chk_enemy_save_skip.toggled.connect(self._on_player_lock_changed)
+        enemy_save_row.addWidget(self.chk_enemy_save_skip)
+        enemy_save_row.addStretch(1)
+        root.addLayout(enemy_save_row)
+
         round_row = QHBoxLayout()
         self.btn_prev_round = QPushButton("◀ Round")
         self.btn_prev_round.clicked.connect(lambda: self._on_remote_round(-1))
@@ -3790,7 +3805,15 @@ class DemoRemoteWindow(QWidget):
         delay_sec = PLAYER_LOCK_DEATH_DELAY_DEFAULT if delay_raw is None else int(delay_raw)
         round_lead = _normalize_round_lead(self.cmb_round_lead.currentData())
         save_skip = bool(self.chk_save_skip.isChecked())
-        self.overlay.set_player_lock(enabled and bool(sid), sid, float(delay_sec), round_lead, save_skip=save_skip)
+        enemy_save_skip = bool(self.chk_enemy_save_skip.isChecked())
+        self.overlay.set_player_lock(
+            enabled and bool(sid),
+            sid,
+            float(delay_sec),
+            round_lead,
+            save_skip=save_skip,
+            enemy_save_skip=enemy_save_skip,
+        )
         self._update_buttons()
         self.refresh_info()
         self.refresh_voice_ui()
@@ -3812,6 +3835,10 @@ class DemoRemoteWindow(QWidget):
         save_skip_val = bool(self.chk_save_skip.isChecked())
         if bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)) != save_skip_val:
             self.overlay.cfg["player_lock_save_skip"] = save_skip_val
+            changed = True
+        enemy_save_val = bool(self.chk_enemy_save_skip.isChecked())
+        if bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)) != enemy_save_val:
+            self.overlay.cfg["player_lock_enemy_save_skip"] = enemy_save_val
             changed = True
         self._update_round_lead_tooltip()
         if changed:
@@ -3881,6 +3908,13 @@ class DemoRemoteWindow(QWidget):
             self.chk_save_skip.blockSignals(True)
             self.chk_save_skip.setChecked(save_skip)
             self.chk_save_skip.blockSignals(False)
+        enemy_save = bool(
+            self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)
+        )
+        if self.chk_enemy_save_skip.isChecked() != enemy_save:
+            self.chk_enemy_save_skip.blockSignals(True)
+            self.chk_enemy_save_skip.setChecked(enemy_save)
+            self.chk_enemy_save_skip.blockSignals(False)
 
         self._update_buttons()
         self.refresh_info()
@@ -3979,6 +4013,7 @@ class TruePovOverlay(QWidget):
             "player_lock_delay": PLAYER_LOCK_DEATH_DELAY_DEFAULT,
             "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
             "player_lock_save_skip": PLAYER_LOCK_SAVE_SKIP_DEFAULT,
+            "player_lock_enemy_save_skip": PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
         }
         if CONFIG_PATH.exists():
             try:
@@ -3998,6 +4033,9 @@ class TruePovOverlay(QWidget):
         )
         self.cfg["player_lock_save_skip"] = bool(
             self.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)
+        )
+        self.cfg["player_lock_enemy_save_skip"] = bool(
+            self.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)
         )
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
@@ -4055,7 +4093,8 @@ class TruePovOverlay(QWidget):
         self._lock_target_accid: int | None = None
         self._lock_death_delay: float = float(self.cfg["player_lock_delay"])
         self._lock_save_skip: bool = bool(self.cfg["player_lock_save_skip"])
-        self._lock_save_segments: dict[int, list[tuple[int, int, int, str]]] = {}
+        self._lock_enemy_save_skip: bool = bool(self.cfg["player_lock_enemy_save_skip"])
+        self._lock_save_segments: dict[int, list[tuple[int, int, int, str, str]]] = {}
         self._lock_cancelled_save_skips: set[tuple[int, int]] = set()
         self._death_skip_shown_key: tuple[int, int] | None = None
         self._death_skip_shown_ts: float = 0.0
@@ -4175,17 +4214,18 @@ class TruePovOverlay(QWidget):
     def _sanitize_spec_name(name: str) -> str:
         return name.replace('"', "").replace(";", "").replace("\r", "").replace("\n", "").strip()
 
-    def _compute_round_save_segments(self, ri: int, t_idx: int) -> list[tuple[int, int, int, str]]:
+    def _infer_round_winner(self, ri: int) -> tuple[int, str, int | None, int, int]:
         if ri < 0 or ri >= len(self.rounds) or not self.frames:
-            return []
+            return (0, "unknown", None, 0, 0)
         r = self.rounds[ri]
         tr = max(1.0, self.tickrate)
         fe = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
         re_act = int(r["end_tick"]) - 128
-        if re_act <= fe + int(20.0 * tr):
-            return []
-
-        plants = [int(e["tick"]) for e in self.bomb_events if fe <= int(e["tick"]) <= re_act]
+        plants = [
+            int(e["tick"])
+            for e in self.bomb_events
+            if e.get("type", "bomb_planted") == "bomb_planted" and fe <= int(e["tick"]) <= re_act
+        ]
         plant_t = plants[-1] if plants else None
         fi_end = min(len(self.frames) - 1, max(0, bisect.bisect_right(self._frame_ticks, re_act + 12) - 1))
         p_end = self.frames[fi_end][2]
@@ -4208,6 +4248,19 @@ class TruePovOverlay(QWidget):
                 winner, reason = 3, "time_expired"
             else:
                 winner, reason = 0, "unknown"
+        return (winner, reason, plant_t, ct_end, t_end)
+
+    def _compute_round_save_segments(self, ri: int, t_idx: int) -> list[tuple[int, int, int, str, str]]:
+        if ri < 0 or ri >= len(self.rounds) or not self.frames:
+            return []
+        r = self.rounds[ri]
+        tr = max(1.0, self.tickrate)
+        fe = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
+        re_act = int(r["end_tick"]) - 128
+        if re_act <= fe + int(20.0 * tr):
+            return []
+
+        winner, reason, plant_t, ct_end, t_end = self._infer_round_winner(ri)
 
         i0 = bisect.bisect_left(self._frame_ticks, fe)
         i1 = bisect.bisect_right(self._frame_ticks, re_act + 16)
@@ -4216,6 +4269,7 @@ class TruePovOverlay(QWidget):
         death_tick: int | None = None
         prev_alive: int | None = None
         outnumbered_tick: int | None = None
+        en_outnumbered_tick: int | None = None
         spot_ticks: list[int] = []
         last_spot = -9999
 
@@ -4239,6 +4293,9 @@ class TruePovOverlay(QWidget):
                 if outnumbered_tick is None:
                     if (my_al == 1 and en_al >= 2) or (my_al <= 2 and en_al >= my_al + 2):
                         outnumbered_tick = tk
+                if en_outnumbered_tick is None and en_al >= 1:
+                    if (en_al == 1 and my_al >= 2) or (en_al <= 2 and my_al >= en_al + 2):
+                        en_outnumbered_tick = tk
                 if tk - last_spot >= 32:
                     en_by_pov = any(
                         int(p[5]) != pov_team and int(p[6]) == 1 and t_idx in p[9]
@@ -4252,20 +4309,31 @@ class TruePovOverlay(QWidget):
                         spot_ticks.append(tk)
                         last_spot = tk
 
-        if not ever_alive or winner == 0 or pov_team == winner:
+        if not ever_alive or winner == 0:
             return []
+
+        is_enemy_save = pov_team == winner
+        source = "enemy" if is_enemy_save else "self"
 
         combat_death_tick = death_tick
         if combat_death_tick is not None and reason == "exploded" and combat_death_tick >= re_act - 8:
             combat_death_tick = None
 
         cands: list[int] = []
-        if plant_t is not None and pov_team == 3:
-            cands.append(plant_t)
-        if outnumbered_tick is not None:
-            cands.append(outnumbered_tick)
-        if not cands and reason == "time_expired" and pov_team == 2:
-            cands.append(fe + int(30.0 * tr))
+        if not is_enemy_save:
+            if plant_t is not None and pov_team == 3:
+                cands.append(plant_t)
+            if outnumbered_tick is not None:
+                cands.append(outnumbered_tick)
+            if not cands and reason == "time_expired" and pov_team == 2:
+                cands.append(fe + int(30.0 * tr))
+        else:
+            if plant_t is not None and pov_team == 2 and (ct_end > 0 or en_outnumbered_tick is not None):
+                cands.append(plant_t)
+            if en_outnumbered_tick is not None:
+                cands.append(en_outnumbered_tick)
+            if not cands and reason == "time_expired" and pov_team == 3 and t_end > 0:
+                cands.append(fe + int(30.0 * tr))
         if not cands:
             return []
         save_gate = min(cands)
@@ -4308,10 +4376,25 @@ class TruePovOverlay(QWidget):
             if int(ev[1]) == t_idx:
                 nade_ticks_p.append(int(ev[0]))
 
+        team_act_ticks: list[int] = []
+        if is_enemy_save:
+            team_cut = end_tick_lim - int(3.0 * tr)
+            for p_kills in self.kills:
+                for tk in p_kills:
+                    itk = int(tk)
+                    if fe <= itk <= team_cut:
+                        team_act_ticks.append(itk)
+            for be in self.bomb_events:
+                if be.get("type") == "bomb_defused":
+                    bt = int(be["tick"])
+                    if fe <= bt <= end_tick_lim:
+                        team_act_ticks.append(bt)
+
         activity = sorted(
             [c[0] for c in combat]
             + nade_ticks_p
             + [tk for tk in spot_ticks if tk <= end_tick_lim]
+            + team_act_ticks
         )
 
         grace = int(round(SAVE_SKIP_GRACE_SEC * tr))
@@ -4322,7 +4405,7 @@ class TruePovOverlay(QWidget):
         burst_win = int(round(SAVE_SKIP_BURST_SEC * tr))
         pre_lead = int(round(SAVE_SKIP_PRE_COMBAT_LEAD_SEC * tr))
 
-        segs: list[tuple[int, int, int, str]] = []
+        segs: list[tuple[int, int, int, str, str]] = []
         cur = save_gate
         while cur < end_tick_lim:
             nxt_c = next((c for c in combat if c[0] > cur), None)
@@ -4335,7 +4418,7 @@ class TruePovOverlay(QWidget):
                     trig = cur + grace
                     exec_t = trig + cd
                     if (re_act - exec_t) >= min_skip_end:
-                        segs.append((trig, exec_t, -1, "next_round"))
+                        segs.append((trig, exec_t, -1, "next_round", source))
                 break
             ev_t = nxt_c[0]
             lead_lo = max(cur + 1, ev_t - pre_lead)
@@ -4354,7 +4437,7 @@ class TruePovOverlay(QWidget):
             if (dest_t - exec_t) >= min_skip_ev:
                 burst = [c[1] for c in combat if ev_t <= c[0] <= min(re_act + 16, ev_t + burst_win)]
                 kind = "kill" if "kill" in burst else ("death" if "death" in burst else "fight")
-                segs.append((trig, exec_t, dest_t, kind))
+                segs.append((trig, exec_t, dest_t, kind, source))
             cur = ev_t
             if nxt_c[1] == "death":
                 break
@@ -4722,6 +4805,7 @@ class TruePovOverlay(QWidget):
         death_delay_sec: float = PLAYER_LOCK_DEATH_DELAY_DEFAULT,
         round_lead: str | int | float = PLAYER_LOCK_ROUND_LEAD_DEFAULT,
         save_skip: bool | None = None,
+        enemy_save_skip: bool | None = None,
     ):
         was_enabled = self._lock_enabled
         self._lock_enabled = bool(enabled)
@@ -4732,6 +4816,8 @@ class TruePovOverlay(QWidget):
         )
         if save_skip is not None:
             self._lock_save_skip = bool(save_skip)
+        if enemy_save_skip is not None:
+            self._lock_enemy_save_skip = bool(enemy_save_skip)
         norm_lead = _normalize_round_lead(round_lead)
         self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
         self._lock_round_lead = (
@@ -4891,8 +4977,12 @@ class TruePovOverlay(QWidget):
                     jump_target = next_entry
                     jump_target_ri = next_ri
 
-            if jump_target is None and self._lock_save_skip and target_alive_now:
-                for trig, exec_t, raw_target, kind in self._lock_save_segments.get(ri, ()):
+            if jump_target is None and (self._lock_save_skip or self._lock_enemy_save_skip) and target_alive_now:
+                for trig, exec_t, raw_target, kind, source in self._lock_save_segments.get(ri, ()):
+                    if (source == "self" and not self._lock_save_skip) or (
+                        source == "enemy" and not self._lock_enemy_save_skip
+                    ):
+                        continue
                     if (ri, trig) in self._lock_cancelled_save_skips or cur_tick < exec_t:
                         continue
                     if kind == "next_round":
@@ -4981,7 +5071,7 @@ class TruePovOverlay(QWidget):
     def _get_active_save_skip(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
         if (
             not self._lock_enabled
-            or not self._lock_save_skip
+            or not (self._lock_save_skip or self._lock_enemy_save_skip)
             or self._lock_target_idx is None
             or not self._lock_rounds
             or not self.frames
@@ -5003,7 +5093,11 @@ class TruePovOverlay(QWidget):
         tr = max(1.0, self.tickrate)
         fade_sec = float(SAVE_SKIP_FADE_IN_SEC)
         count_sec = float(SAVE_SKIP_COUNTDOWN_SEC)
-        for trig, exec_t, raw_target, kind in segs:
+        for trig, exec_t, raw_target, kind, source in segs:
+            if (source == "self" and not self._lock_save_skip) or (
+                source == "enemy" and not self._lock_enemy_save_skip
+            ):
+                continue
             if (ri, trig) in self._lock_cancelled_save_skips:
                 continue
             if not (trig <= self._exact_tick < exec_t):
@@ -5030,12 +5124,13 @@ class TruePovOverlay(QWidget):
                 progress = max(0.0, min(1.0, cd_elapsed / max(0.1, count_sec)))
                 rem_sec = max(0.0, (float(exec_t) - self._exact_tick) / tr)
             label = SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
-            return (target_ri, target_tick, progress, rem_sec, count_sec, "save_skip", label, (ri, trig), fade_alpha)
+            mode = "enemy_save_skip" if source == "enemy" else "save_skip"
+            return (target_ri, target_tick, progress, rem_sec, count_sec, mode, label, (ri, trig), fade_alpha)
         return None
 
     def cancel_save_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_save_skip()
-        if info is None or info[5] != "save_skip" or info[7] is None:
+        if info is None or info[5] not in ("save_skip", "enemy_save_skip") or info[7] is None:
             return
         self._lock_cancelled_save_skips.add(info[7])
         self.next_round_overlay.active_skip = None
