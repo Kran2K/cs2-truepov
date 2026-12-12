@@ -85,7 +85,7 @@ PLAYER_LOCK_SAVE_SKIP_DEFAULT = True
 SAVE_SKIP_GRACE_SEC = 4.0
 SAVE_SKIP_FADE_IN_SEC = 0.8
 SAVE_SKIP_COUNTDOWN_SEC = 4.0
-DEATH_SKIP_FADE_IN_SEC = 0.35
+DEATH_SKIP_FADE_IN_SEC = 0.8
 SAVE_SKIP_PRE_ACTION_SEC = 4.0
 SAVE_SKIP_MIN_END_SEC = 13.0
 SAVE_SKIP_MIN_ACTION_SEC = 12.0
@@ -2659,8 +2659,9 @@ class NadeChatOverlay(_DraggableHudOverlay):
         fm = QFontMetricsF(font)
         painter.setFont(font)
 
-        row_h = 17.5 * s
-        base_y = (self.BASE_H - 4.0) * s
+        row_h = float(max(10, int(17.5 * s)))
+        base_y = float(int(round((self.BASE_H - 4.0) * s)))
+        sh_off = float(max(1, int(s)))
         max_right = (self.BASE_W - 4.0) * s
         dot_pad = 4.0 * s
         dot_r = 2.9 * s
@@ -2694,9 +2695,10 @@ class NadeChatOverlay(_DraggableHudOverlay):
             name_w = fm.horizontalAdvance(elided_name)
 
             def _draw_txt(tx: float, txt: str, col: QColor):
-                r = QRectF(tx, ry, fm.horizontalAdvance(txt) + 4.0 * s, row_h)
+                ix = float(int(round(tx)))
+                r = QRectF(ix, ry, fm.horizontalAdvance(txt) + 4.0 * s, row_h)
                 painter.setPen(sh_col)
-                painter.drawText(r.translated(1.0 * s, 1.0 * s), Qt.AlignLeft | Qt.AlignVCenter, txt)
+                painter.drawText(r.translated(sh_off, sh_off), Qt.AlignLeft | Qt.AlignVCenter, txt)
                 painter.setPen(col)
                 painter.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, txt)
 
@@ -2707,7 +2709,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
             dot_cy = ry + row_h * 0.50
             painter.setPen(Qt.NoPen)
             painter.setBrush(sh_col)
-            painter.drawEllipse(QPointF(dot_cx + 0.9 * s, dot_cy + 0.9 * s), dot_r, dot_r)
+            painter.drawEllipse(QPointF(dot_cx + sh_off, dot_cy + sh_off), dot_r, dot_r)
             painter.setPen(QPen(QColor(0, 0, 0, max(5, int(round(135 * alpha)))), max(0.6, 0.8 * s)))
             painter.setBrush(QColor(dot_col.red(), dot_col.green(), dot_col.blue(), a255))
             painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
@@ -4055,6 +4057,8 @@ class TruePovOverlay(QWidget):
         self._lock_save_skip: bool = bool(self.cfg["player_lock_save_skip"])
         self._lock_save_segments: dict[int, list[tuple[int, int, int, str]]] = {}
         self._lock_cancelled_save_skips: set[tuple[int, int]] = set()
+        self._death_skip_shown_key: tuple[int, int] | None = None
+        self._death_skip_shown_ts: float = 0.0
         init_round_lead = self.cfg["player_lock_round_lead"]
         self._lock_round_lead_auto: bool = init_round_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
         self._lock_round_lead: float = (
@@ -4138,7 +4142,7 @@ class TruePovOverlay(QWidget):
 
     @staticmethod
     def _radar_extra_h(base_h: int) -> int:
-        return max(28, int(round(base_h * 0.115)))
+        return max(32, int(round(base_h * 0.135)))
 
     def radar_size(self) -> int:
         return int(self._radar_size)
@@ -4928,8 +4932,10 @@ class TruePovOverlay(QWidget):
             or not self.frames
             or self._lock_death_delay <= 0.0
         ):
+            self._death_skip_shown_key = None
             return None
         if self._lock_pending_target_tick is not None:
+            self._death_skip_shown_key = None
             return None
         cur_tick = int(round(self._exact_tick))
         ri = 0
@@ -4940,24 +4946,36 @@ class TruePovOverlay(QWidget):
             else:
                 break
         if ri + 1 >= len(self._lock_rounds):
+            self._death_skip_shown_key = None
             return None
         _, _, death_tick, ever_alive, _ = self._lock_rounds[ri]
         if not ever_alive or death_tick is None:
+            self._death_skip_shown_key = None
             return None
         next_ri = ri + 1
         next_entry = self._round_entry_tick(next_ri)
         if self._lock_auto_jumped_target == next_entry:
+            self._death_skip_shown_key = None
             return None
         tr = max(1.0, self.tickrate)
         total_ticks = max(1.0, self._lock_death_delay * tr)
         elapsed_ticks = self._exact_tick - float(death_tick)
         if elapsed_ticks < 0.0 or elapsed_ticks >= total_ticks or (next_entry - cur_tick) <= 128:
+            self._death_skip_shown_key = None
             return None
+        key = (ri, int(death_tick))
+        now = time.monotonic()
+        if self._death_skip_shown_key != key:
+            self._death_skip_shown_key = key
+            self._death_skip_shown_ts = now
         progress = max(0.0, min(1.0, elapsed_ticks / total_ticks))
         rem_sec = max(0.0, (total_ticks - elapsed_ticks) / tr)
         elapsed_sec = elapsed_ticks / tr
-        t_fade = max(0.0, min(1.0, elapsed_sec / max(0.05, DEATH_SKIP_FADE_IN_SEC)))
-        fade_alpha = 1.0 - (1.0 - t_fade) * (1.0 - t_fade)
+        fade_sec = min(float(DEATH_SKIP_FADE_IN_SEC), max(0.25, float(self._lock_death_delay) * 0.45))
+        wall_elapsed = max(0.0, now - self._death_skip_shown_ts)
+        vis_elapsed = min(elapsed_sec, wall_elapsed) if self._is_playing else elapsed_sec
+        t_fade = max(0.0, min(1.0, vis_elapsed / max(0.05, fade_sec)))
+        fade_alpha = t_fade * t_fade * (3.0 - 2.0 * t_fade)
         return (next_ri, next_entry, progress, rem_sec, float(self._lock_death_delay), "death_skip", "Next Round", None, fade_alpha)
 
     def _get_active_save_skip(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
@@ -5131,6 +5149,8 @@ class TruePovOverlay(QWidget):
         self._timer_alive_ts = 0.0
         self._playback_rate = 1.0
         self._is_playing = False
+        self._death_skip_shown_key = None
+        self._death_skip_shown_ts = 0.0
         self.last_seen.clear()
         self.last_seen_c4 = None
         self.was_spotted_before_death.clear()
@@ -7500,7 +7520,7 @@ class TruePovOverlay(QWidget):
         if not place_txt and self.calib_mode:
             place_txt = "Middle"
         if place_txt:
-            lbl_top = H * 0.960
+            lbl_top = H * 0.995
             lbl_h = max(20.0, float(self.height()) - lbl_top - 1.0)
             lbl_rect = QRectF(4.0, lbl_top, max(10.0, float(self.width()) - 8.0), lbl_h)
             pf = QFont()
