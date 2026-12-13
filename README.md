@@ -12,7 +12,7 @@ Other tools out there are mostly built for recording, paid, difficult to install
 Use it to review your own demos, study your favorite players' POVs, or record demos for YouTube.
 
 ## Features
-<img width="1049" height="732" alt="image" src="https://github.com/user-attachments/assets/41dc90cc-d71f-4d35-bfc4-58e19f4c8083" />
+<img width="1451" height="984" alt="image" src="https://github.com/user-attachments/assets/9f8175ad-e16a-4e44-be01-965f7ecd3274" />
 
 - **POV radar** — simulates an in game player radar instead of the spectator one
 - **Keystrokes** — Mouse / WASD / Ctrl / Space / Shift input display
