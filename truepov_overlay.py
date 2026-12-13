@@ -3,6 +3,8 @@ from __future__ import annotations
 import bisect
 import ctypes
 import ctypes.wintypes as wintypes
+import faulthandler
+import gc
 import http.server
 import json
 import math
@@ -10,10 +12,12 @@ import socket
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -349,12 +353,104 @@ def format_hotkey(mods: int, vk: int) -> str | None:
     parts.append(key_name)
     return "+".join(parts)
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+user32 = ctypes.WinDLL("user32")
+kernel32 = ctypes.WinDLL("kernel32")
+_ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+user32.SetWindowLongW.restype = wintypes.LONG
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClientRect.restype = wintypes.BOOL
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ClientToScreen.restype = wintypes.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
+user32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, wintypes.LPARAM]
+user32.EnumWindows.restype = wintypes.BOOL
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.RegisterHotKey.restype = wintypes.BOOL
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.UnregisterHotKey.restype = wintypes.BOOL
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_crash_log_file = None
+_runtime_stability_configured = False
+
+
+def _primary_screen_geom() -> QRect:
+    scr = QApplication.primaryScreen()
+    return scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+
+
+def configure_runtime_stability():
+    global _crash_log_file, _runtime_stability_configured
+    if _runtime_stability_configured:
+        return
+    _runtime_stability_configured = True
+
+    # Log native faults and uncaught Python exceptions (pythonw.exe discards stderr).
+    try:
+        log_dir = BASE_DIR / "cache"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "truepov_crash.log"
+        if log_path.exists() and log_path.stat().st_size > 262_144:
+            log_path.write_text("", encoding="utf-8")
+        _crash_log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+        faulthandler.enable(file=_crash_log_file, all_threads=True)
+
+        orig_excepthook = sys.excepthook
+
+        def _logging_excepthook(exc_type, exc_value, exc_tb):
+            try:
+                if _crash_log_file is not None and not _crash_log_file.closed:
+                    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    _crash_log_file.write(f"\n[{ts}] Unhandled exception:\n")
+                    traceback.print_exception(exc_type, exc_value, exc_tb, file=_crash_log_file)
+                    _crash_log_file.flush()
+            except Exception:
+                pass
+            orig_excepthook(exc_type, exc_value, exc_tb)
+
+        sys.excepthook = _logging_excepthook
+    except Exception:
+        pass
+
+    # CPython 3.14.0-3.14.4 incremental GC (mark_stacks) has a known access-violation crash
+    # under multi-threaded PySide6 apps (reverted in Python 3.14.5). TruePOV's live loops
+    # create zero reference cycles, so normal refcounting reclaims all objects safely.
+    if (3, 14, 0) <= sys.version_info[:3] < (3, 14, 5):
+        gc.disable()
 
 
 def _apply_win32_overlay_styles(hwnd: int, click_through: bool, no_activate: bool | None = None):
+    if not hwnd:
+        return
     if no_activate is None:
         no_activate = click_through
     ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
@@ -436,7 +532,7 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
 
     target_hwnd = None
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    @_ENUM_WINDOWS_PROC
     def enum_cb(cur_hwnd, lparam):
         nonlocal target_hwnd
         if not user32.IsWindowVisible(cur_hwnd) or user32.IsIconic(cur_hwnd):
@@ -475,11 +571,60 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
     sync_state: SyncState = None
     control_callback = None
 
+    def setup(self):
+        try:
+            self.request.settimeout(1.0)
+        except OSError:
+            pass
+        super().setup()
+
+    @staticmethod
+    def _extract_pose(p_obj: dict, prev_yaw: float) -> tuple[float, float, float, float] | None:
+        pos_str = p_obj.get("position")
+        if not pos_str:
+            return None
+        parts = pos_str.split(",")
+        if len(parts) < 2:
+            return None
+        try:
+            gx = round(float(parts[0]), 1)
+            gy = round(float(parts[1]), 1)
+            gz = round(float(parts[2]), 1) if len(parts) >= 3 else 0.0
+        except ValueError:
+            return None
+        yaw = prev_yaw
+        fwd_str = p_obj.get("forward")
+        if fwd_str:
+            fparts = fwd_str.split(",")
+            if len(fparts) >= 2:
+                try:
+                    fx, fy = float(fparts[0]), float(fparts[1])
+                    if abs(fx) > 1e-6 or abs(fy) > 1e-6:
+                        yaw = round(math.degrees(math.atan2(fy, fx)), 1)
+                except ValueError:
+                    pass
+        return (gx, gy, gz, yaw)
+
+    @staticmethod
+    def _has_c4_weapon(p_obj: dict) -> bool:
+        weapons = p_obj.get("weapons")
+        if not isinstance(weapons, dict):
+            return False
+        for w in weapons.values():
+            if not isinstance(w, dict):
+                continue
+            if str(w.get("name", "")).lower() == "weapon_c4" or str(w.get("type", "")).lower() == "c4":
+                return True
+        return False
+
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(length)
-        self.send_response(200)
-        self.end_headers()
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length > 0 else b""
+            self.send_response(200)
+            self.end_headers()
+        except (OSError, ValueError):
+            return
         try:
             payload = json.loads(body.decode("utf-8"))
         except Exception:
@@ -503,43 +648,6 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                 self.sync_state.round_num = int(mp["round"])
 
             pose_map: dict[str, tuple[float, float, float, float]] = {}
-
-            def _extract_pose(p_obj: dict, prev_yaw: float) -> tuple[float, float, float, float] | None:
-                pos_str = p_obj.get("position")
-                if not pos_str:
-                    return None
-                parts = pos_str.split(",")
-                if len(parts) < 2:
-                    return None
-                try:
-                    gx = round(float(parts[0]), 1)
-                    gy = round(float(parts[1]), 1)
-                    gz = round(float(parts[2]), 1) if len(parts) >= 3 else 0.0
-                except ValueError:
-                    return None
-                yaw = prev_yaw
-                fwd_str = p_obj.get("forward")
-                if fwd_str:
-                    fparts = fwd_str.split(",")
-                    if len(fparts) >= 2:
-                        try:
-                            fx, fy = float(fparts[0]), float(fparts[1])
-                            if abs(fx) > 1e-6 or abs(fy) > 1e-6:
-                                yaw = round(math.degrees(math.atan2(fy, fx)), 1)
-                        except ValueError:
-                            pass
-                return (gx, gy, gz, yaw)
-
-            def _has_c4_weapon(p_obj: dict) -> bool:
-                weapons = p_obj.get("weapons")
-                if not isinstance(weapons, dict):
-                    return False
-                for w in weapons.values():
-                    if not isinstance(w, dict):
-                        continue
-                    if str(w.get("name", "")).lower() == "weapon_c4" or str(w.get("type", "")).lower() == "c4":
-                        return True
-                return False
 
             prev_poses = self.sync_state.gsi_live_poses
             allp = payload.get("allplayers") or {}
@@ -565,10 +673,10 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                 st = p_obj.get("state") or {}
                 if st.get("health", 1) <= 0:
                     continue
-                if not c4_weapon_sid and _has_c4_weapon(p_obj):
+                if not c4_weapon_sid and self._has_c4_weapon(p_obj):
                     c4_weapon_sid = sid_s
                 prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
-                pose = _extract_pose(p_obj, prev_yaw)
+                pose = self._extract_pose(p_obj, prev_yaw)
                 if pose is not None:
                     pose_map[sid_s] = pose
 
@@ -587,11 +695,11 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                     has_weapons_data = True
                 st_p = player.get("state") or {}
                 if st_p.get("health", 1) > 0:
-                    if not c4_weapon_sid and _has_c4_weapon(player):
+                    if not c4_weapon_sid and self._has_c4_weapon(player):
                         c4_weapon_sid = sid_s
                     if sid_s not in pose_map:
                         prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
-                        pose = _extract_pose(player, prev_yaw)
+                        pose = self._extract_pose(player, prev_yaw)
                         if pose is not None:
                             pose_map[sid_s] = pose
 
@@ -676,13 +784,13 @@ def start_gsi_server(sync_state: SyncState, control_callback=None, port: int = G
     class BoundHandler(GSIHandler):
         pass
 
-    class ExclusiveHTTPServer(http.server.ThreadingHTTPServer):
+    class ExclusiveHTTPServer(http.server.HTTPServer):
         allow_reuse_address = False
+        request_queue_size = 64
 
     BoundHandler.sync_state = sync_state
     BoundHandler.control_callback = staticmethod(control_callback) if control_callback else None
     server = ExclusiveHTTPServer(("127.0.0.1", port), BoundHandler)
-    server.daemon_threads = True
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     return server
@@ -958,7 +1066,7 @@ class _DraggableHudOverlay(QWidget):
         cs_rect = find_cs2_client_rect()
         if cs_rect:
             return cs_rect[:4]
-        sg = QApplication.primaryScreen().availableGeometry()
+        sg = _primary_screen_geom()
         return (sg.left(), sg.top(), sg.width(), sg.height())
 
     def update_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
@@ -2090,9 +2198,14 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
     def nativeEvent(self, eventType, message):
         if not self.overlay.calib_mode and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message == WM_MOUSEACTIVATE:
-                return (True, MA_NOACTIVATE)
+            try:
+                addr = int(message)
+            except (TypeError, ValueError):
+                addr = 0
+            if addr:
+                msg = wintypes.MSG.from_address(addr)
+                if msg.message == WM_MOUSEACTIVATE:
+                    return (True, MA_NOACTIVATE)
         return super().nativeEvent(eventType, message)
 
     def paintEvent(self, event):
@@ -3268,7 +3381,7 @@ class RadarSettingsWindow(QWidget):
         self.overlay.update()
 
     def position_center(self):
-        screen = QApplication.primaryScreen().availableGeometry()
+        screen = _primary_screen_geom()
         self.adjustSize()
         x = screen.left() + (screen.width() - self.width()) // 2
         y = screen.top() + (screen.height() - self.height()) // 2
@@ -3972,7 +4085,7 @@ class DemoRemoteWindow(QWidget):
             self._set_feedback("No next kill" if delta > 0 else "No previous kill")
 
     def position_beside(self, settings_win: RadarSettingsWindow):
-        screen = QApplication.primaryScreen().availableGeometry()
+        screen = _primary_screen_geom()
         self.adjustSize()
         x = settings_win.x() + settings_win.width() + 12
         if x + self.width() > screen.right() + 1:
@@ -4246,7 +4359,7 @@ class TruePovOverlay(QWidget):
         cs_rect = find_cs2_client_rect()
         if cs_rect:
             return cs_rect[:4]
-        sg = QApplication.primaryScreen().availableGeometry()
+        sg = _primary_screen_geom()
         return (sg.left(), sg.top(), sg.width(), sg.height())
 
     def _apply_saved_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
@@ -5705,7 +5818,7 @@ class TruePovOverlay(QWidget):
         if cs_rect:
             rx, ry, rw, rh, _ = cs_rect
         else:
-            sg = QApplication.primaryScreen().availableGeometry()
+            sg = _primary_screen_geom()
             rx, ry, rw, rh = sg.left(), sg.top(), sg.width(), sg.height()
         self.settings_win.adjustSize()
         self.remote_win.adjustSize()
@@ -5793,16 +5906,23 @@ class TruePovOverlay(QWidget):
 
     def nativeEvent(self, eventType, message):
         if eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message == WM_HOTKEY:
-                hk_id = msg.wParam
-                if hk_id == HOTKEY_SETTINGS:
-                    self._toggle_calib_mode()
-                elif hk_id == HOTKEY_ENEMIES:
-                    self.pov_mode = not self.pov_mode
-                    if self.calib_mode:
-                        self.settings_win.refresh_labels()
-                    self.update()
+            try:
+                addr = int(message)
+            except (TypeError, ValueError):
+                addr = 0
+            if addr:
+                msg = wintypes.MSG.from_address(addr)
+                if msg.message == WM_HOTKEY:
+                    hk_id = msg.wParam
+                    if hk_id == HOTKEY_SETTINGS:
+                        QTimer.singleShot(0, self._toggle_calib_mode)
+                        return (True, 0)
+                    elif hk_id == HOTKEY_ENEMIES:
+                        self.pov_mode = not self.pov_mode
+                        if self.calib_mode:
+                            self.settings_win.refresh_labels()
+                        self.update()
+                        return (True, 0)
         return super().nativeEvent(eventType, message)
 
     def _apply_win32_styles(self, click_through: bool):
@@ -8123,6 +8243,7 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
 
 
 def main():
+    configure_runtime_stability()
     if len(sys.argv) < 2:
         print("Usage: python truepov_overlay.py <demo.dem|cached.json>")
         sys.exit(1)

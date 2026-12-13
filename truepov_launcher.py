@@ -55,6 +55,7 @@ from truepov_overlay import (
     NetconWorker,
     SyncState,
     TruePovOverlay,
+    configure_runtime_stability,
     load_overlay_assets,
     load_preview_overlay_assets,
     start_gsi_server,
@@ -236,24 +237,34 @@ class _PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
+_kernel32 = ctypes.WinDLL("kernel32")
+_kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+_kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+_kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+_kernel32.Process32FirstW.restype = wintypes.BOOL
+_kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+_kernel32.Process32NextW.restype = wintypes.BOOL
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+_kernel32.CloseHandle.restype = wintypes.BOOL
+
+
 def _is_cs2_running() -> bool:
-    kernel32 = ctypes.windll.kernel32
-    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snap == INVALID_HANDLE_VALUE:
+    snap = _kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
         return False
     try:
         entry = _PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
-        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+        if not _kernel32.Process32FirstW(snap, ctypes.byref(entry)):
             return False
         while True:
             if entry.szExeFile.lower() == "cs2.exe":
                 return True
-            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+            if not _kernel32.Process32NextW(snap, ctypes.byref(entry)):
                 break
         return False
     finally:
-        kernel32.CloseHandle(snap)
+        _kernel32.CloseHandle(snap)
 
 
 def ensure_gsi_installed(cs2_dir: Path | None = None):
@@ -884,6 +895,7 @@ def _forward_to_running_instance(init_demo: Path | None) -> bool:
 
 
 def main():
+    configure_runtime_stability()
     init_demo = Path(sys.argv[1]) if len(sys.argv) > 1 and Path(sys.argv[1]).exists() else None
     if _forward_to_running_instance(init_demo):
         return
