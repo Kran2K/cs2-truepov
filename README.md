@@ -15,13 +15,14 @@ Use it to review your own demos, study your favorite players' POVs, or record de
 <img width="1049" height="732" alt="image" src="https://github.com/user-attachments/assets/41dc90cc-d71f-4d35-bfc4-58e19f4c8083" />
 
 - **POV radar** — simulates an in game player radar instead of the spectator one
-- **Keystrokes** — Mouse / WASD / control / space / shift input display
-- **Velocity graph** — check counter strafing and whether you stopped properly before shooting
-- **Flash hit** — shows whether your flashes actually blinded enemies
-- **Player lock** — lock onto one player and auto skip
-- **Demo remote** — jump between rounds and kills or manage player lock in game
-- **Voice comms** — listen to team or all-player voice chat in FACEIT/SourceTV demos with an on-screen speaker indicator and per-player Mute / Solo controls
-- **Enemy reaction** — briefly unmute enemies you kill in Team voice mode to hear their reaction
+- **Keystrokes** — Mouse / WASD / Ctrl / Space / Shift input display
+- **Velocity / Strafe** — gauge or graph to check counter-strafing and shooting accuracy
+- **Utility hit** — shows enemy Flash, HE Grenade, and Molotov / Incendiary hits
+- **Utility chat** — simulated CS2 team radio chat for grenades, planting, and defusing
+- **Player lock** — lock onto one player with auto-skip for deaths and save rounds
+- **Demo remote** — jump between rounds and kills or manage player lock and voice in game
+- **Voice comms** — listen to voice chat in demos with a HUD
+- **Enemy reaction** — briefly unmute enemies you kill to hear their reaction
 
 ## Download:
 
@@ -38,7 +39,7 @@ Python 3.10+ & .NET 10 SDK (only if running or building from source)
 ## Usage
 <img width="422" height="253" alt="image" src="https://github.com/user-attachments/assets/4c53f875-51f5-4b65-9bb5-349dae5a2901" />
 
-Run `TruePOV`, drop a demo file, and click Watch.
+Run `TruePOV`, drop a demo file (`.dem`, `.dem.zst`, or `.zip`), and click Watch.
 
 - `F7` — toggle enemy visibility on/off
 - `F8` — settings, demo remote, and move/resize overlays
