@@ -246,10 +246,14 @@ def _load_cs2_english_places() -> dict[str, str]:
                     if raw[:2] in (b"\xff\xfe", b"\xfe\xff")
                     else raw.decode("utf-8", errors="replace")
                 )
-                for m in re.finditer(r'"([^"]+)"\s+"([^"]*)"', txt):
+                line_pat = re.compile(r'^\s*"((?:[^"\\]|\\.)+)"\s+"((?:[^"\\]|\\.)*)"')
+                for line in txt.splitlines():
+                    m = line_pat.match(line)
+                    if not m:
+                        continue
                     k = m.group(1).strip().lower()
-                    v = m.group(2).strip()
-                    if k and v:
+                    v = m.group(2).replace('\\"', '"').strip()
+                    if k and v and k not in lookup:
                         lookup[k] = v
     except Exception:
         lookup = {}
@@ -510,7 +514,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v21:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v22:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
