@@ -1544,6 +1544,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         self.spans: list[tuple[float, float, int]] = []
         self.recent_shots: list[tuple[float, int, int, int, int, int]] = []
         self.recent_hits: list[float] = []
+        self.recent_deaths: list[tuple[float, float]] = []
         self.vel_samples: list[tuple[float, float, int, bool, bool]] = []
         self._resize_start_w_log: float = float(self.BASE_W)
         self._resize_start_right: int = 0
@@ -1649,6 +1650,36 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.setBrush(QColor(18, 20, 24, 245))
         painter.drawEllipse(QPointF(cx - 1.15, cy - 0.95), 0.85, 0.85)
         painter.drawEllipse(QPointF(cx + 1.15, cy - 0.95), 0.85, 0.85)
+
+    def _draw_death_badge(self, painter: QPainter, cx: float, cy: float, radius: float = 6.2):
+        painter.save()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(8, 10, 14, 185))
+        painter.drawEllipse(QPointF(cx, cy), radius + 1.4, radius + 1.4)
+
+        painter.setBrush(QColor(30, 16, 20, 245))
+        painter.setPen(QPen(QColor(242, 76, 84, 252), 1.35))
+        painter.drawEllipse(QPointF(cx, cy), radius, radius)
+
+        sc = radius / 6.2
+        painter.translate(cx, cy)
+        painter.scale(sc, sc)
+        cranium = QPainterPath()
+        cranium.addEllipse(QRectF(-3.4, -3.7, 6.8, 5.1))
+        jaw = QPainterPath()
+        jaw.addRoundedRect(QRectF(-1.85, 0.4, 3.7, 2.7), 0.9, 0.9)
+        skull = cranium.united(jaw)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(248, 250, 252, 255))
+        painter.drawPath(skull)
+
+        eye_pen = QPen(QColor(24, 14, 18, 250), 0.95, Qt.SolidLine, Qt.RoundCap)
+        painter.setPen(eye_pen)
+        for ex in (-1.3, 1.3):
+            ey = -1.1
+            painter.drawLine(QPointF(ex - 0.65, ey - 0.65), QPointF(ex + 0.65, ey + 0.65))
+            painter.drawLine(QPointF(ex + 0.65, ey - 0.65), QPointF(ex - 0.65, ey + 0.65))
+        painter.restore()
 
     def _draw_tagged_triangle(self, painter: QPainter, hx: float, top_y: float, min_x: float, max_x: float):
         hx_c = max(min_x, min(max_x, hx))
@@ -1775,6 +1806,15 @@ class StrafeOverlay(_DraggableHudOverlay):
             painter.drawLine(QPointF(sx, tl_y - 1.5), QPointF(sx, tl_y + tl_h + 1.5))
             if s_outcome > 0:
                 self._draw_shot_outcome_icon(painter, sx, tl_y - 5.2, tl_y - 5.6, s_outcome, tl_x, tl_x + tl_w)
+
+        for u_d, _ in self.recent_deaths:
+            dx = tl_x + max(0.0, min(1.0, u_d)) * tl_w
+            painter.setPen(QPen(QColor(12, 14, 18, 175), 2.4))
+            painter.drawLine(QPointF(dx, tl_y - 1.5), QPointF(dx, tl_y + tl_h + 1.5))
+            painter.setPen(QPen(QColor(242, 76, 84, 230), 1.4))
+            painter.drawLine(QPointF(dx, tl_y - 1.5), QPointF(dx, tl_y + tl_h + 1.5))
+            bx = max(tl_x + 6.0, min(tl_x + tl_w - 6.0, dx))
+            self._draw_death_badge(painter, bx, tl_y + tl_h * 0.5, radius=5.4)
 
     def _paint_graph_body(self, painter: QPainter, s: float, w_log: float, thresh_spd: float):
         g_x, g_y, g_w, g_h = 8.0, 34.0, max(80.0, w_log - 16.0), 58.0
@@ -1908,6 +1948,16 @@ class StrafeOverlay(_DraggableHudOverlay):
                         continue
             segs.append((p0, p1, self._vel_seg_color(0.5 * (s0 + s1), m1, air0 or air1)))
 
+        if self.recent_deaths and alive_samples:
+            for u_d, d_spd in self.recent_deaths:
+                prev_alive = [smp for smp in alive_samples if smp[0] <= u_d]
+                if prev_alive:
+                    lu, ls, lm, lair, _ = prev_alive[-1]
+                    if 0.0 < (u_d - lu) <= 0.08:
+                        p0 = QPointF(g_x + max(0.0, min(1.0, lu)) * g_w, spd_to_y(ls))
+                        p1 = QPointF(g_x + max(0.0, min(1.0, u_d)) * g_w, spd_to_y(d_spd))
+                        segs.append((p0, p1, self._vel_seg_color(0.5 * (ls + d_spd), lm, lair)))
+
         if segs:
             back_pen = QPen(QColor(10, 12, 15, 165), 3.0, Qt.SolidLine, Qt.RoundCap)
             painter.setPen(back_pen)
@@ -1938,6 +1988,15 @@ class StrafeOverlay(_DraggableHudOverlay):
             painter.setBrush(s_col)
             painter.drawEllipse(QPointF(sx, sy), 2.6, 2.6)
 
+        for u_d, _ in self.recent_deaths:
+            dx = g_x + max(0.0, min(1.0, u_d)) * g_w
+            painter.setPen(QPen(QColor(235, 64, 72, 38), 3.6))
+            painter.drawLine(QPointF(dx, g_y), QPointF(dx, g_y + g_h))
+            painter.setPen(QPen(QColor(12, 14, 18, 175), 2.2))
+            painter.drawLine(QPointF(dx, g_y), QPointF(dx, g_y + g_h))
+            painter.setPen(QPen(QColor(242, 76, 84, 225), 1.4))
+            painter.drawLine(QPointF(dx, g_y), QPointF(dx, g_y + g_h))
+
         painter.restore()
 
         painter.setBrush(Qt.NoBrush)
@@ -1952,6 +2011,11 @@ class StrafeOverlay(_DraggableHudOverlay):
             if s_outcome > 0:
                 sx = g_x + max(0.0, min(1.0, u_s)) * g_w
                 self._draw_shot_outcome_icon(painter, sx, g_y - 4.8, g_y - 5.2, s_outcome, g_x, g_x + g_w)
+
+        for u_d, d_spd in self.recent_deaths:
+            dx = max(g_x + 7.5, min(g_x + g_w - 7.5, g_x + max(0.0, min(1.0, u_d)) * g_w))
+            dy = max(plot_top + 7.5, min(plot_bot - 7.5, spd_to_y(d_spd)))
+            self._draw_death_badge(painter, dx, dy, radius=6.2)
 
     def _draw_marker_legend(self, painter: QPainter, s: float, w_log: float) -> float | None:
         sep_x = w_log - 54.0
@@ -6226,6 +6290,30 @@ class TruePovOverlay(QWidget):
             for p_evs in raw_kill_events
         ]
         self._kill_event_ticks: list[list[int]] = [[ev[0] for ev in p_evs] for p_evs in self.kill_events]
+        n_pl = len(self.players)
+        death_sets: list[set[int]] = [set() for _ in range(n_pl)]
+        for p_evs in self.kill_events:
+            for tk, v_idx in p_evs:
+                if 0 <= v_idx < n_pl:
+                    death_sets[v_idx].add(int(tk))
+        self._player_death_ticks: list[list[int]] = [sorted(s_d) for s_d in death_sets]
+        if n_pl > 0 and self.frames:
+            prev_alive_by_idx: dict[int, int] = {}
+            for ft, _, p_states in self.frames:
+                ft_i = int(ft)
+                for p in p_states:
+                    pid = int(p[0])
+                    al = int(p[6])
+                    if 0 <= pid < n_pl and prev_alive_by_idx.get(pid) == 1 and al == 0:
+                        p_deaths = self._player_death_ticks[pid]
+                        pos = bisect.bisect_left(p_deaths, ft_i)
+                        has_near = (
+                            (pos < len(p_deaths) and abs(p_deaths[pos] - ft_i) <= 24)
+                            or (pos > 0 and abs(p_deaths[pos - 1] - ft_i) <= 24)
+                        )
+                        if not has_near:
+                            bisect.insort(p_deaths, ft_i)
+                    prev_alive_by_idx[pid] = al
         self.voice_intervals = data.get("voice_intervals") or []
         self.has_voice = bool(data.get("has_voice", False))
         self._voice_starts = [[int(iv[0]) for iv in p_ivs] for p_ivs in self.voice_intervals]
@@ -6770,6 +6858,34 @@ class TruePovOverlay(QWidget):
             for ht in p_hits[lo:hi]
         ]
 
+    def _get_recent_deaths(self, p_idx: int, cur_tick: int) -> list[tuple[float, float]]:
+        if p_idx < 0 or p_idx >= len(self._player_death_ticks):
+            return []
+        p_deaths = self._player_death_ticks[p_idx]
+        if not p_deaths:
+            return []
+        win_ticks = self._strafe_window_ticks()
+        tl_start = cur_tick - (win_ticks - 1)
+        lo = bisect.bisect_left(p_deaths, tl_start)
+        hi = bisect.bisect_right(p_deaths, cur_tick)
+        out: list[tuple[float, float]] = []
+        n_frames = len(self.frames)
+        for dt in p_deaths[lo:hi]:
+            u = max(0.0, min(1.0, (dt - tl_start) / float(win_ticks)))
+            death_spd = 0.0
+            if n_frames:
+                fi = min(n_frames - 1, bisect.bisect_right(self._frame_ticks, dt) - 1)
+                for step in range(8):
+                    idx_f = fi - step
+                    if idx_f < 0:
+                        break
+                    pst = next((p for p in self.frames[idx_f][2] if p[0] == p_idx), None)
+                    if pst is not None and pst[6] == 1:
+                        death_spd = float(pst[10]) if len(pst) > 10 else 0.0
+                        break
+            out.append((u, death_spd))
+        return out
+
     def _get_velocity_samples(self, p_idx: int, cur_tick: int) -> list[tuple[float, float, int, bool, bool]]:
         if not self.frames:
             return []
@@ -7065,6 +7181,7 @@ class TruePovOverlay(QWidget):
             self.strafe_overlay.spans = self._get_strafe_spans(self.pov_idx, display_tick)
             self.strafe_overlay.recent_shots = self._get_recent_shots(self.pov_idx, display_tick)
             self.strafe_overlay.recent_hits = self._get_recent_bullet_hits(self.pov_idx, display_tick)
+            self.strafe_overlay.recent_deaths = self._get_recent_deaths(self.pov_idx, display_tick)
             if self.strafe_overlay._is_graph_style():
                 self.strafe_overlay.vel_samples = self._get_velocity_samples(self.pov_idx, display_tick)
             else:
