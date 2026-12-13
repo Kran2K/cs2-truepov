@@ -6645,9 +6645,14 @@ class TruePovOverlay(QWidget):
         self._voice_spectating_player = True
         self._last_voice_mask = None
         self._noise_circle: tuple[float, float] | None = None
-        self.exact_frame = 0.0
+        init_fi = (
+            max(0, min(len(self.frames) - 1, int(data.get("default_frame_idx", 0))))
+            if self.frames
+            else 0
+        )
+        self.exact_frame = float(init_fi)
         self._frame_ticks = [f[0] for f in self.frames]
-        init_tick = float(self.frames[0][0]) if self.frames else 0.0
+        init_tick = float(self.frames[init_fi][0]) if self.frames else 0.0
         self._exact_tick = init_tick
         self._anchor_tick = init_tick
         self._anchor_ts = 0.0
@@ -6684,6 +6689,9 @@ class TruePovOverlay(QWidget):
         self._round_entry_cache_key = None
         self._round_entry_cache = []
         self._build_c4_timeline(data.get("c4_timeline"))
+        if self.frames and init_fi > 0:
+            self._last_frame_floor = init_fi
+            self._update_last_seen_and_deaths(init_fi)
         self._rebuild_lock_schedule()
         if hasattr(self, "keystroke_overlay"):
             self._refresh_hud_overlays()
@@ -9219,12 +9227,37 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
     pos_x = float(ov.get("pos_x", -2560.0))
     pos_y = float(ov.get("pos_y", 2560.0))
     scale = float(ov.get("scale", 5.0))
-    cx = pos_x + 512.0 * scale
-    cy = pos_y - 512.0 * scale
-    p_states = [
-        [0, cx, cy, 0.0, 90.0, 3, 1, "yellow", 0, []],
-        [1, cx - 52.0 * scale, cy + 42.0 * scale, 0.0, 45.0, 3, 1, "blue", 0, []],
-        [2, cx + 58.0 * scale, cy + 56.0 * scale, 0.0, 225.0, 2, 1, "gray", 0, [0]],
+    bombs = ov.get("bombs") or {}
+    a_frac = bombs.get("A") or [0.54, 0.76]
+    ax = float(a_frac[0]) * 1024.0
+    ay = float(a_frac[1]) * 1024.0
+
+    def to_world(rx: float, ry: float) -> tuple[float, float]:
+        return pos_x + rx * scale, pos_y - ry * scale
+
+    pov_wx, pov_wy = to_world(ax - 88.0, ay + 16.0)
+    mate_elev_wx, mate_elev_wy = to_world(ax - 35.0, ay - 96.0)
+    mate_dead_wx, mate_dead_wy = to_world(ax + 24.0, ay - 48.0)
+    enemy_spot_wx, enemy_spot_wy = to_world(ax + 58.0, ay + 14.0)
+    enemy_q0_wx, enemy_q0_wy = to_world(ax + 68.0, ay - 62.0)
+    enemy_q1_wx, enemy_q1_wy = to_world(ax + 86.0, ay - 56.0)
+    c4_wx, c4_wy = to_world(ax, ay - 4.0)
+    smoke_wx, smoke_wy = to_world(ax - 56.0, ay - 44.0)
+    fire_wx, fire_wy = to_world(ax + 12.0, ay + 30.0)
+
+    frame0_players = [
+        [0, pov_wx, pov_wy, 0.0, 20.0, 3, 1, "yellow", 0, []],
+        [1, mate_elev_wx, mate_elev_wy, 220.0, 285.0, 3, 1, "blue", 0, []],
+        [2, mate_dead_wx, mate_dead_wy, 0.0, 190.0, 3, 1, "green", 0, []],
+        [3, enemy_spot_wx, enemy_spot_wy, 0.0, 205.0, 2, 1, "red", 0, [0]],
+        [4, enemy_q0_wx, enemy_q0_wy, 0.0, 175.0, 2, 1, "orange", 0, [0]],
+    ]
+    frame1_players = [
+        [0, pov_wx, pov_wy, 0.0, 20.0, 3, 1, "yellow", 0, []],
+        [1, mate_elev_wx, mate_elev_wy, 220.0, 285.0, 3, 1, "blue", 0, []],
+        [2, mate_dead_wx, mate_dead_wy, 0.0, 190.0, 3, 0, "green", 0, []],
+        [3, enemy_spot_wx, enemy_spot_wy, 0.0, 205.0, 2, 1, "red", 0, [0]],
+        [4, enemy_q1_wx, enemy_q1_wy, 0.0, 170.0, 2, 1, "orange", 0, []],
     ]
     data = {
         "demo": "Preview",
@@ -9232,10 +9265,22 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
         "tickrate": 64,
         "overview": ov,
         "players": [],
-        "frames": [[0, 0, p_states]],
+        "frames": [
+            [20, 0, frame0_players],
+            [52, 0, frame1_players],
+        ],
+        "c4_timeline": [
+            [20, "planted", c4_wx, c4_wy, 0.0, -1, [0]],
+            [52, "planted", c4_wx, c4_wy, 0.0, -1, [0]],
+        ],
+        "smokes": [[0, 600, smoke_wx, smoke_wy, 0.0]],
+        "fires": [[0, 600, fire_wx, fire_wy, 0.0]],
+        "places": ["", "Bombsite A"],
+        "player_places": [[[0, 1]]],
         "rounds": [],
         "bomb_events": [],
         "default_pov_idx": 0,
+        "default_frame_idx": 1,
         "has_keystrokes": False,
         "has_voice": False,
     }
