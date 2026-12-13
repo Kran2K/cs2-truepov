@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -3140,6 +3140,168 @@ class NadeChatOverlay(_DraggableHudOverlay):
         )
 
 
+class _DarkCheckBox(QCheckBox):
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def sizeHint(self) -> QSize:
+        fm = QFontMetrics(self.font())
+        tw = fm.horizontalAdvance(self.text()) if self.text() else 0
+        w = 16 + (6 + tw if tw else 0) + 4
+        h = max(20, fm.height() + 4)
+        return QSize(w, h)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        enabled = self.isEnabled()
+        checked = self.isChecked()
+        hovered = self.underMouse() and enabled
+
+        box_sz = 14.0
+        bx = 1.0
+        by = (self.height() - box_sz) * 0.5
+        box_rect = QRectF(bx, by, box_sz, box_sz)
+
+        if not enabled:
+            fill = QColor("#223244") if checked else QColor("#15181d")
+            border = QColor("#354b62") if checked else QColor("#2a2f38")
+        elif checked:
+            fill = QColor("#3a699b") if hovered else QColor("#335d8a")
+            border = QColor("#7ab2eb") if hovered else QColor("#5c95d0")
+        else:
+            fill = QColor("#1b2027") if hovered else QColor("#16191e")
+            border = QColor("#6994c2") if hovered else QColor("#4a5363")
+
+        p.setBrush(fill)
+        p.setPen(QPen(border, 1.25))
+        p.drawRoundedRect(box_rect, 3.0, 3.0)
+
+        if checked:
+            ck_col = QColor("#f4f7fb") if enabled else QColor("#8d99a8")
+            p.setPen(QPen(ck_col, 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPolyline(
+                QPolygonF(
+                    [
+                        QPointF(bx + 3.2, by + 7.2),
+                        QPointF(bx + 6.0, by + 10.0),
+                        QPointF(bx + 10.9, by + 4.1),
+                    ]
+                )
+            )
+
+        txt = self.text()
+        if txt:
+            p.setFont(self.font())
+            p.setPen(QColor("#dcdfe4") if enabled else QColor("#616975"))
+            p.drawText(
+                QRectF(bx + box_sz + 7.0, 0.0, max(0.0, self.width() - (bx + box_sz + 8.0)), float(self.height())),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                txt,
+            )
+
+
+class _ToggleSwitch(QCheckBox):
+    def __init__(self, text: str = "", parent: QWidget | None = None, bold_label: bool = True):
+        super().__init__(text, parent)
+        self._bold_label = bold_label
+        self.setCursor(Qt.PointingHandCursor)
+
+    def _label_font(self) -> QFont:
+        f = QFont(self.font())
+        if self._bold_label:
+            f.setWeight(QFont.DemiBold)
+        return f
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def sizeHint(self) -> QSize:
+        fm = QFontMetrics(self._label_font())
+        tw = fm.horizontalAdvance(self.text()) if self.text() else 0
+        w = 32 + (8 + tw if tw else 0) + 4
+        h = max(20, fm.height() + 4)
+        return QSize(w, h)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        enabled = self.isEnabled()
+        checked = self.isChecked()
+        hovered = self.underMouse() and enabled
+
+        tw, th = 30.0, 16.0
+        tx = 1.0
+        ty = (self.height() - th) * 0.5
+        track = QRectF(tx, ty, tw, th)
+
+        if not enabled:
+            t_fill = QColor("#223244") if checked else QColor("#15181d")
+            t_border = QColor("#354b62") if checked else QColor("#2a2f38")
+            knob_col = QColor("#8d99a8") if checked else QColor("#4b525e")
+        elif checked:
+            t_fill = QColor("#3a699b") if hovered else QColor("#335d8a")
+            t_border = QColor("#7ab2eb") if hovered else QColor("#5c95d0")
+            knob_col = QColor("#f4f7fb")
+        else:
+            t_fill = QColor("#1a1f26") if hovered else QColor("#14171c")
+            t_border = QColor("#6994c2") if hovered else QColor("#454e5e")
+            knob_col = QColor("#b4becb") if hovered else QColor("#8b95a5")
+
+        p.setBrush(t_fill)
+        p.setPen(QPen(t_border, 1.2))
+        p.drawRoundedRect(track, th * 0.5, th * 0.5)
+
+        knob_d = 11.2
+        kx = (tx + tw - knob_d - 2.4) if checked else (tx + 2.4)
+        ky = ty + (th - knob_d) * 0.5
+        p.setPen(Qt.NoPen)
+        p.setBrush(knob_col)
+        p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
+
+        txt = self.text()
+        if txt:
+            p.setFont(self._label_font())
+            p.setPen(QColor("#e6ebf2") if (enabled and checked) else (QColor("#dcdfe4") if enabled else QColor("#616975")))
+            p.drawText(
+                QRectF(tx + tw + 8.0, 0.0, max(0.0, self.width() - (tx + tw + 9.0)), float(self.height())),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                txt,
+            )
+
+
+class _StyledComboBox(QComboBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        enabled = self.isEnabled()
+        hovered = self.underMouse() and enabled
+        col = QColor("#dbe4f0") if hovered else (QColor("#9aa4b2") if enabled else QColor("#535b67"))
+        cx = self.width() - 11.5
+        cy = self.height() * 0.5 + 0.5
+        p.setPen(QPen(col, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline(
+            QPolygonF(
+                [
+                    QPointF(cx - 3.3, cy - 1.6),
+                    QPointF(cx, cy + 1.8),
+                    QPointF(cx + 3.3, cy - 1.6),
+                ]
+            )
+        )
+
+
 class RadarSettingsWindow(QWidget):
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
@@ -3245,7 +3407,7 @@ class RadarSettingsWindow(QWidget):
             QComboBox {
                 background: #16191e; border: 1px solid #2e343f; border-radius: 4px;
                 color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
-                padding: 3px 8px; min-height: 18px;
+                padding: 3px 22px 3px 8px; min-height: 18px;
             }
             QComboBox:hover { border-color: #487bb0; }
             QComboBox:disabled { background: #16181c; color: #636b78; border-color: #232730; }
@@ -3381,7 +3543,7 @@ class RadarSettingsWindow(QWidget):
         card_r_disp, crd_l = make_card("Display")
         r_top = QHBoxLayout()
         r_top.setSpacing(6)
-        self.chk_radar = QCheckBox("Enable Radar")
+        self.chk_radar = _ToggleSwitch("Enable Radar")
         self.chk_radar.setToolTip("Show TruePOV radar overlay (when unchecked, restores CS2's default radar).")
         self.mode_btn = QPushButton()
         self.mode_btn.setCursor(Qt.PointingHandCursor)
@@ -3394,7 +3556,7 @@ class RadarSettingsWindow(QWidget):
         theme_row.setSpacing(6)
         self.lbl_hud_color = QLabel("HUD Color")
         self.lbl_hud_color.setFixedWidth(74)
-        self.cmb_hud_color = QComboBox()
+        self.cmb_hud_color = _StyledComboBox()
         for cid, label, col in HUD_COLOR_PRESETS:
             self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), label, cid)
         self.cmb_hud_color.currentIndexChanged.connect(self._on_hud_color_changed)
@@ -3404,12 +3566,12 @@ class RadarSettingsWindow(QWidget):
         pr_l.addWidget(card_r_disp)
 
         card_r_opts, cro_l = make_card("Map Options")
-        self.chk_rotate = QCheckBox("Rotate")
-        self.chk_centered = QCheckBox("Always Centered")
-        self.chk_square = QCheckBox("Square")
-        self.chk_stretch = QCheckBox("4:3 Stretch")
-        self.chk_utility = QCheckBox("Smokes / Fire")
-        self.chk_elev_arrows = QCheckBox("Elevation Arrows")
+        self.chk_rotate = _DarkCheckBox("Rotate")
+        self.chk_centered = _DarkCheckBox("Always Centered")
+        self.chk_square = _DarkCheckBox("Square")
+        self.chk_stretch = _DarkCheckBox("4:3 Stretch")
+        self.chk_utility = _DarkCheckBox("Smokes / Fire")
+        self.chk_elev_arrows = _DarkCheckBox("Elevation Arrows")
         self.chk_elev_arrows.setToolTip("Show up/down triangle markers on players above or below your elevation.")
         r_grid = QGridLayout()
         r_grid.setContentsMargins(0, 0, 0, 0)
@@ -3496,14 +3658,13 @@ class RadarSettingsWindow(QWidget):
         ph_l.addWidget(card_h_glob)
 
         card_h_keys, self.keys_card_layout = make_card()
-        self.chk_keys = QCheckBox("Keystrokes")
-        self.chk_keys.setStyleSheet("font-weight: 600;")
+        self.chk_keys = _ToggleSwitch("Keystrokes")
         self.keys_card_layout.addWidget(self.chk_keys)
         ks_style_row = QHBoxLayout()
         ks_style_row.setSpacing(6)
         self.lbl_keys_style_name = QLabel("Layout")
         self.lbl_keys_style_name.setFixedWidth(74)
-        self.cmb_keys_style = QComboBox()
+        self.cmb_keys_style = _StyledComboBox()
         for ks_key, ks_label in KEYSTROKE_STYLES:
             self.cmb_keys_style.addItem(ks_label, ks_key)
         self.cmb_keys_style.currentIndexChanged.connect(self._on_keys_style_changed)
@@ -3524,8 +3685,7 @@ class RadarSettingsWindow(QWidget):
         card_h_strafe, chs_l = make_card()
         st_hdr = QHBoxLayout()
         st_hdr.setSpacing(6)
-        self.chk_strafe = QCheckBox("Velocity / Strafe")
-        self.chk_strafe.setStyleSheet("font-weight: 600;")
+        self.chk_strafe = _ToggleSwitch("Velocity / Strafe")
         st_hdr.addWidget(self.chk_strafe, 1)
         self._strafe_style_btns: dict[str, QPushButton] = {}
         for st_key, st_label in (("gauge", "Gauge"), ("graph", "Graph")):
@@ -3581,11 +3741,11 @@ class RadarSettingsWindow(QWidget):
         ph_l.addWidget(card_h_strafe)
 
         card_h_alerts, cha_l = make_card("Alerts & Radio")
-        self.chk_flash = QCheckBox("Utility Hit")
+        self.chk_flash = _DarkCheckBox("Utility Hit")
         self.chk_flash.setToolTip("Show enemy Flash, HE Grenade, and Molotov/Incendiary hits.")
-        self.chk_next_round = QCheckBox("Next Round")
+        self.chk_next_round = _DarkCheckBox("Next Round")
         self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
-        self.chk_nade_chat = QCheckBox("Utility Chat")
+        self.chk_nade_chat = _DarkCheckBox("Utility Chat")
         self.chk_nade_chat.setToolTip("Simulate CS2 team radio chat (Smoke, Flash, HE, Molotov, Decoy, Planting, Defusing).")
         a_grid = QGridLayout()
         a_grid.setContentsMargins(0, 0, 0, 0)
@@ -4085,7 +4245,7 @@ class DemoRemotePanel(QWidget):
         round_lead_row.addWidget(lbl_round_lead)
         round_lead_row.addStretch(1)
 
-        self.cmb_round_lead = QComboBox()
+        self.cmb_round_lead = _StyledComboBox()
         self.cmb_round_lead.setFixedWidth(124)
         self.cmb_round_lead.addItem("Auto", PLAYER_LOCK_ROUND_LEAD_AUTO)
         self.cmb_round_lead.setItemData(0, PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP, Qt.ToolTipRole)
@@ -4133,8 +4293,7 @@ class DemoRemotePanel(QWidget):
         pl_l.setSpacing(8)
 
         card_target, ctar_l = make_card("Target Player")
-        self.chk_player_lock = QCheckBox("Enable Player Lock")
-        self.chk_player_lock.setStyleSheet("font-weight: 600;")
+        self.chk_player_lock = _ToggleSwitch("Enable Player Lock")
         self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
         self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
         ctar_l.addWidget(self.chk_player_lock)
@@ -4143,7 +4302,7 @@ class DemoRemotePanel(QWidget):
         lock_hint.setProperty("class", "hint")
         ctar_l.addWidget(lock_hint)
 
-        self.cmb_lock_player = QComboBox()
+        self.cmb_lock_player = _StyledComboBox()
         self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
         ctar_l.addWidget(self.cmb_lock_player)
         pl_l.addWidget(card_target)
@@ -4156,7 +4315,7 @@ class DemoRemotePanel(QWidget):
         death_delay_row.addWidget(self.lbl_lock_delay)
         death_delay_row.addStretch(1)
 
-        self.cmb_lock_delay = QComboBox()
+        self.cmb_lock_delay = _StyledComboBox()
         self.cmb_lock_delay.setFixedWidth(124)
         self.cmb_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
         for sec in range(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX + 1):
@@ -4171,7 +4330,7 @@ class DemoRemotePanel(QWidget):
         death_delay_row.addWidget(self.cmb_lock_delay)
         crul_l.addLayout(death_delay_row)
 
-        self.chk_save_skip = QCheckBox("Skip Own Save Round")
+        self.chk_save_skip = _DarkCheckBox("Skip Own Save Round")
         self.chk_save_skip.setToolTip(
             "Skip long save-round waits (to next round or upcoming kill/fight/death). Click the countdown banner to cancel."
         )
@@ -4179,7 +4338,7 @@ class DemoRemotePanel(QWidget):
         self.chk_save_skip.toggled.connect(self._on_player_lock_changed)
         crul_l.addWidget(self.chk_save_skip)
 
-        self.chk_enemy_save_skip = QCheckBox("Skip Enemy Save Round")
+        self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save Round")
         self.chk_enemy_save_skip.setToolTip(
             "Also skip long quiet waits when the enemy team is saving while your team wins. Click the banner to cancel."
         )
@@ -4218,13 +4377,13 @@ class DemoRemotePanel(QWidget):
 
         reaction_row = QHBoxLayout()
         reaction_row.setSpacing(6)
-        self.chk_voice_hud = QCheckBox("Speaker HUD")
+        self.chk_voice_hud = _DarkCheckBox("Speaker HUD")
         self.chk_voice_hud.setToolTip("Show bottom-left speaker indicator (drag or scroll in Settings to move/resize).")
         self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
         self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
         reaction_row.addWidget(self.chk_voice_hud)
 
-        self.chk_voice_reaction = QCheckBox("Kill Reaction")
+        self.chk_voice_reaction = _DarkCheckBox("Kill Reaction")
         self.chk_voice_reaction.setToolTip(
             "Briefly unmute enemies you kill in Team mode to hear their reaction."
         )
@@ -4232,7 +4391,7 @@ class DemoRemotePanel(QWidget):
         self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
         reaction_row.addWidget(self.chk_voice_reaction, 1)
 
-        self.cmb_voice_reaction_sec = QComboBox()
+        self.cmb_voice_reaction_sec = _StyledComboBox()
         self.cmb_voice_reaction_sec.setFixedWidth(56)
         self.cmb_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy.")
         for sec in range(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX + 1):
