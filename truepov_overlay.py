@@ -7528,14 +7528,17 @@ class TruePovOverlay(QWidget):
 
     def _draw_site_label(self, painter: QPainter, x: float, y: float, label: str, pt_size: int, clamped: bool):
         path = self._get_glyph_path(label, pt_size)
+        opacity = 0.70 if clamped else 0.40
+        shadow_alpha = int(round(190 * opacity))
+        fill_alpha = int(round(255 * opacity))
         painter.save()
         painter.translate(x, y)
         painter.setPen(Qt.NoPen)
         painter.save()
         painter.translate(1.2, 1.2)
-        painter.fillPath(path, QColor(0, 0, 0, 185))
+        painter.fillPath(path, QColor(17, 17, 17, shadow_alpha))
         painter.restore()
-        painter.fillPath(path, QColor(204, 166, 98, 225))
+        painter.fillPath(path, QColor(255, 204, 0, fill_alpha))
         painter.restore()
 
     def paintEvent(self, event):
@@ -7674,8 +7677,11 @@ class TruePovOverlay(QWidget):
 
         clamped_sites: list[tuple[str, float, float]] = []
         bombs = self.overview.get("bombs") or {}
-        base_pt = max(9, int(round(16 * (H / 368.0))))
-        out_pt = max(11, int(round(base_pt * 1.20)))
+        map_scale = max(0.1, float(self.overview.get("scale", 5.0)))
+        zoom_ref = 368.0 * 0.45 * (0.88 / 1024.0) * 2.15
+        world_px_scale = (zoom / max(1e-6, zoom_ref)) * (5.0 / map_scale)
+        base_pt = max(7, min(max(12, int(round(H * 0.10))), int(round(16.0 * world_px_scale))))
+        out_pt = max(10, int(round(16.0 * (H / 368.0) * 1.15 * max(0.75, min(1.10, 5.0 / map_scale)))))
         if bombs:
             for site_label, norm_xy in bombs.items():
                 bx, by = norm_xy[0] * 1024.0, norm_xy[1] * 1024.0
