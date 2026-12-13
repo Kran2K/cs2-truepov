@@ -4,21 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TruePOV — CS2 POV Demo Radar &amp; Input Overlay</title>
-  <meta name="description" content="Open-source POV radar, keystrokes, velocity graph, and flash hit overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.">
+  <meta name="description" content="Open-source POV radar, keystrokes, velocity graph, utility hit, utility chat, and voice overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.">
   <link rel="canonical" href="https://truepov.app/">
   <meta name="theme-color" content="#15171a">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="TruePOV">
   <meta property="og:url" content="https://truepov.app/">
   <meta property="og:title" content="TruePOV — CS2 POV Demo Radar &amp; Input Overlay">
-  <meta property="og:description" content="Open-source POV radar, keystrokes, velocity graph, and flash hit overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.">
+  <meta property="og:description" content="Open-source POV radar, keystrokes, velocity graph, utility hit, utility chat, and voice overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.">
   <meta property="og:image" content="https://truepov.app/assets/overlay.png">
-  <meta property="og:image:width" content="1049">
-  <meta property="og:image:height" content="732">
-  <meta property="og:image:alt" content="TruePOV simulated POV radar, F8 settings and demo remote panels with voice controls, flash hit indicator, velocity graph, and keystrokes inside CS2">
+  <meta property="og:image:width" content="1451">
+  <meta property="og:image:height" content="984">
+  <meta property="og:image:alt" content="TruePOV simulated POV radar, F8 settings and demo remote panels with voice controls, voice HUD, utility chat, utility hit indicator, velocity/strafe graph, and keystrokes inside CS2">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="TruePOV — CS2 POV Demo Radar &amp; Input Overlay">
-  <meta name="twitter:description" content="Open-source POV radar, keystrokes, velocity graph, and flash hit overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.">
+  <meta name="twitter:description" content="Open-source POV radar, keystrokes, velocity graph, utility hit, utility chat, and voice overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.">
   <meta name="twitter:image" content="https://truepov.app/assets/overlay.png">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="assets/icon.png">
@@ -32,7 +32,7 @@
     "@type": "SoftwareApplication",
     "name": "TruePOV",
     "alternateName": "cs2-truepov",
-    "description": "Open-source POV radar, keystrokes, velocity graph, and flash hit overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.",
+    "description": "Open-source POV radar, keystrokes, velocity graph, utility hit, utility chat, and voice overlays for Counter-Strike 2 demos. Simulate real in-game player radar on any .dem file.",
     "url": "https://truepov.app/",
     "downloadUrl": "https://github.com/Kran2K/cs2-truepov/releases/latest",
     "codeRepository": "https://github.com/Kran2K/cs2-truepov",
@@ -73,7 +73,7 @@
       <section class="hero">
         <h1>In-game POV radar and input overlays for CS2 demos.</h1>
         <p class="lead">
-          CS2's demo viewer shows both teams on the radar. TruePOV hides it and draws what the player actually saw in-game — along with keystrokes, velocity, and flash hit feedback.
+          CS2's demo viewer shows both teams on the radar. TruePOV hides it and draws what the player actually saw in-game — along with keystrokes, velocity, utility hit, utility chat, and voice overlays.
         </p>
         <div class="actions">
           <a id="download-btn" class="btn btn-primary" href="https://github.com/Kran2K/cs2-truepov/releases/latest">
@@ -95,11 +95,11 @@
       <figure class="preview">
         <img
           src="assets/overlay.png"
-          alt="TruePOV overlay showing the simulated POV radar, F8 settings and demo remote panels with voice controls, flash hit indicator, velocity graph, and keystrokes inside CS2"
-          width="1049"
-          height="732"
+          alt="TruePOV overlay showing the simulated POV radar, F8 settings and demo remote panels with voice controls, voice HUD, utility chat, utility hit indicator, velocity/strafe graph, and keystrokes inside CS2"
+          width="1451"
+          height="984"
         >
-        <figcaption>Simulated POV radar, F8 settings and demo remote panels with voice controls, flash hit timer, velocity/strafe graph, and keystrokes running over CS2.</figcaption>
+        <figcaption>Simulated POV radar, F8 settings and demo remote panels with voice controls, voice HUD, utility chat, utility hit indicator, velocity/strafe graph, and keystrokes running over CS2.</figcaption>
       </figure>
 
       <section id="features" class="section">
@@ -107,35 +107,39 @@
         <div class="feature-grid">
           <article class="feature-item">
             <h3>POV Radar</h3>
-            <p>Simulates the in-game player radar instead of the spectator view. Supports rotation, always-centered, square mode, 4:3 stretch, smokes and fire, C4 spotting, and multi-level maps.</p>
+            <p>Simulates an in-game player radar instead of the spectator one.</p>
           </article>
           <article class="feature-item">
             <h3>Keystrokes</h3>
-            <p>Live Mouse, WASD, Shift, Ctrl, and Space overlay synced directly from the demo file.</p>
+            <p>Live Mouse, WASD, Ctrl, Space, and Shift input display synced directly from the demo file.</p>
           </article>
           <article class="feature-item">
-            <h3>Velocity &amp; Strafe</h3>
-            <p>Speed readout and strafe timeline to check counter-strafing and whether you stopped cleanly before shooting.</p>
+            <h3>Velocity / Strafe</h3>
+            <p>Gauge or graph to check counter-strafing and shooting accuracy, with hit, kill, and tagged markers.</p>
           </article>
           <article class="feature-item">
-            <h3>Flash Hit</h3>
-            <p>Displays when the player's flashbangs blind enemies, with hit count and blind duration.</p>
+            <h3>Utility Hit</h3>
+            <p>Shows enemy Flash, HE Grenade, and Molotov / Incendiary hits with blind duration, damage, and kill markers.</p>
+          </article>
+          <article class="feature-item">
+            <h3>Utility Chat</h3>
+            <p>Simulated CS2 team radio chat for grenades, planting, and defusing.</p>
           </article>
           <article class="feature-item">
             <h3>Player Lock</h3>
-            <p>Lock onto one player and automatically skip to the next round after death.</p>
+            <p>Lock onto one player with auto-skip for deaths and save rounds.</p>
           </article>
           <article class="feature-item">
             <h3>Demo Remote</h3>
-            <p>Jump between rounds and kills or manage player lock from a separate in-game panel when you press <kbd>F8</kbd>.</p>
+            <p>Jump between rounds and kills or manage player lock and voice in-game when you press <kbd>F8</kbd>.</p>
           </article>
           <article class="feature-item">
             <h3>Voice Comms</h3>
-            <p>Listen to team or all-player voice chat in FACEIT and SourceTV demos, with an on-screen speaker HUD and per-player Mute / Solo controls.</p>
+            <p>Listen to team or all-player voice chat in FACEIT and SourceTV demos with an on-screen HUD and per-player Mute / Solo controls.</p>
           </article>
           <article class="feature-item">
             <h3>Enemy Reaction</h3>
-            <p>Briefly unmute enemies you kill in Team voice mode so you can hear their reaction right after the kill.</p>
+            <p>Briefly unmute enemies you kill to hear their reaction.</p>
           </article>
         </div>
       </section>
