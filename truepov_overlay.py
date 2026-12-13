@@ -100,6 +100,7 @@ SAVE_SKIP_LABELS: dict[str, str] = {
 }
 POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
+RADAR_FLOOR_FADE_SEC = 0.5
 STEAMID64_BASE = 76561197960265728
 HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
 VOICE_MODES = ("off", "team", "all")
@@ -4172,6 +4173,11 @@ class TruePovOverlay(QWidget):
         self._voice_solo: set[int] = set()
         self._voice_spectating_player: bool = True
         self._radar_size: int = 350
+        self._lower_floor_blend: float = 0.0
+        self._lower_floor_initialized: bool = False
+        self._lower_floor_last_ts: float = 0.0
+        self._lower_floor_last_pov: int | None = None
+        self._lower_floor_last_tick: float | None = None
 
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
 
@@ -5566,6 +5572,11 @@ class TruePovOverlay(QWidget):
         self._render_live_poses.clear()
         self._live_bomb = None
         self._live_has_weapons = False
+        self._lower_floor_blend = 0.0
+        self._lower_floor_initialized = False
+        self._lower_floor_last_ts = 0.0
+        self._lower_floor_last_pov = None
+        self._lower_floor_last_tick = None
         self._round_next_starts = [self._infer_next_round_start_tick(ri) for ri in range(len(self.rounds))]
         self._round_start_ticks = sorted({t for t in self._round_next_starts if t is not None})
         self._round_entry_cache_key = None
@@ -7466,27 +7477,76 @@ class TruePovOverlay(QWidget):
                     cam_mx = max(half_view, min(1024.0 - half_view, pov_mx))
                     cam_my = max(half_view, min(1024.0 - half_view, pov_my))
 
-        active_pixmap = self.radar_pixmap
-        active_mipmaps = self._radar_mipmaps
         lower_max_z = self.overview.get("lower_max_z")
-        if self.lower_pixmap is not None and lower_max_z is not None and pov_z < float(lower_max_z):
-            active_pixmap = self.lower_pixmap
-            active_mipmaps = self._lower_mipmaps
+        has_lower = self.lower_pixmap is not None and lower_max_z is not None
+        if has_lower:
+            target_lower = 1.0 if pov_z < float(lower_max_z) else 0.0
+            now_fade = time.perf_counter()
+            cur_tick_f = self._exact_tick if self._exact_tick > 0 else float(tick)
+            snap = (
+                not self._lower_floor_initialized
+                or self._lower_floor_last_pov != pov_id
+                or self._lower_floor_last_tick is None
+                or abs(cur_tick_f - self._lower_floor_last_tick) > self.tickrate * 2.0
+                or (now_fade - self._lower_floor_last_ts) > 0.5
+            )
+            if snap:
+                self._lower_floor_blend = target_lower
+                self._lower_floor_initialized = True
+            else:
+                dt_fade = max(0.0, now_fade - self._lower_floor_last_ts)
+                step = dt_fade / max(1e-3, RADAR_FLOOR_FADE_SEC)
+                if target_lower > self._lower_floor_blend:
+                    self._lower_floor_blend = min(1.0, self._lower_floor_blend + step)
+                elif target_lower < self._lower_floor_blend:
+                    self._lower_floor_blend = max(0.0, self._lower_floor_blend - step)
+            self._lower_floor_last_ts = now_fade
+            self._lower_floor_last_pov = pov_id
+            self._lower_floor_last_tick = cur_tick_f
+        else:
+            self._lower_floor_blend = 0.0
+            self._lower_floor_initialized = False
+
+        b = self._lower_floor_blend
+        lower_alpha = b * b * (3.0 - 2.0 * b)
 
         dpr = max(1.0, float(self.devicePixelRatioF()))
         target_px = 1024.0 * zoom * dpr * min(1.0, sx)
-        active_pixmap = _pick_radar_mipmap(active_mipmaps, active_pixmap, target_px)
 
         painter.save()
         painter.translate(W / 2, H / 2)
         painter.rotate(rot_deg)
         painter.scale(zoom, zoom)
         painter.translate(-cam_mx, -cam_my)
-        painter.drawPixmap(
-            QRectF(0.0, 0.0, 1024.0, 1024.0),
-            active_pixmap,
-            QRectF(0.0, 0.0, float(active_pixmap.width()), float(active_pixmap.height())),
-        )
+        if lower_alpha <= 0.001 or not has_lower:
+            upper_pm = _pick_radar_mipmap(self._radar_mipmaps, self.radar_pixmap, target_px)
+            painter.drawPixmap(
+                QRectF(0.0, 0.0, 1024.0, 1024.0),
+                upper_pm,
+                QRectF(0.0, 0.0, float(upper_pm.width()), float(upper_pm.height())),
+            )
+        elif lower_alpha >= 0.999:
+            lower_pm = _pick_radar_mipmap(self._lower_mipmaps, self.lower_pixmap, target_px)
+            painter.drawPixmap(
+                QRectF(0.0, 0.0, 1024.0, 1024.0),
+                lower_pm,
+                QRectF(0.0, 0.0, float(lower_pm.width()), float(lower_pm.height())),
+            )
+        else:
+            upper_pm = _pick_radar_mipmap(self._radar_mipmaps, self.radar_pixmap, target_px)
+            lower_pm = _pick_radar_mipmap(self._lower_mipmaps, self.lower_pixmap, target_px)
+            painter.setOpacity(1.0 - lower_alpha)
+            painter.drawPixmap(
+                QRectF(0.0, 0.0, 1024.0, 1024.0),
+                upper_pm,
+                QRectF(0.0, 0.0, float(upper_pm.width()), float(upper_pm.height())),
+            )
+            painter.setOpacity(lower_alpha)
+            painter.drawPixmap(
+                QRectF(0.0, 0.0, 1024.0, 1024.0),
+                lower_pm,
+                QRectF(0.0, 0.0, float(lower_pm.width()), float(lower_pm.height())),
+            )
         painter.restore()
 
         rot_rad = math.radians(rot_deg)
