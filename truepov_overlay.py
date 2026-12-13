@@ -2846,6 +2846,8 @@ class RadarSettingsWindow(QWidget):
         self.chk_square = QCheckBox("Square")
         self.chk_stretch = QCheckBox("4:3 Stretch")
         self.chk_utility = QCheckBox("Smokes / Fire")
+        self.chk_elev_arrows = QCheckBox("Elevation Arrows")
+        self.chk_elev_arrows.setToolTip("Show up/down triangle markers on players above or below your elevation.")
 
         r_row1 = QHBoxLayout()
         r_row1.addWidget(self.chk_radar, 1)
@@ -2862,6 +2864,10 @@ class RadarSettingsWindow(QWidget):
         r_row3.addWidget(self.chk_utility, 1)
         root.addLayout(r_row3)
 
+        r_row4 = QHBoxLayout()
+        r_row4.addWidget(self.chk_elev_arrows, 1)
+        root.addLayout(r_row4)
+
         for chk, key in (
             (self.chk_radar, "radar_enabled"),
             (self.chk_rotate, "rotate"),
@@ -2869,6 +2875,7 @@ class RadarSettingsWindow(QWidget):
             (self.chk_square, "square"),
             (self.chk_stretch, "stretch_43"),
             (self.chk_utility, "radar_utility"),
+            (self.chk_elev_arrows, "radar_elev_arrows"),
         ):
             chk.setChecked(bool(self.overlay.cfg[key]))
             chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
@@ -3100,6 +3107,7 @@ class RadarSettingsWindow(QWidget):
             (self.chk_radar, "radar_enabled"),
             (self.chk_stretch, "stretch_43"),
             (self.chk_utility, "radar_utility"),
+            (self.chk_elev_arrows, "radar_elev_arrows"),
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
             (self.chk_flash, "flash_enabled"),
@@ -3118,6 +3126,7 @@ class RadarSettingsWindow(QWidget):
             self.chk_square,
             self.chk_stretch,
             self.chk_utility,
+            self.chk_elev_arrows,
             self.cmb_hud_color,
             self.sld_size,
             self.sld_zoom,
@@ -4016,6 +4025,7 @@ class TruePovOverlay(QWidget):
             "hud_alpha": 0.60,
             "strafe_window_sec": STRAFE_TIME_DEFAULT,
             "radar_utility": False,
+            "radar_elev_arrows": False,
             "flash_enabled": True,
             "flash_rel_x": 0.45,
             "flash_rel_y": 0.74,
@@ -4082,6 +4092,7 @@ class TruePovOverlay(QWidget):
         except (ValueError, TypeError):
             self.cfg["strafe_window_sec"] = STRAFE_TIME_DEFAULT
         self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
+        self.cfg["radar_elev_arrows"] = bool(self.cfg.get("radar_elev_arrows", False))
         self.cfg["next_round_enabled"] = bool(self.cfg.get("next_round_enabled", True))
         self.cfg["nade_chat_enabled"] = bool(self.cfg.get("nade_chat_enabled", True))
         try:
@@ -7349,6 +7360,8 @@ class TruePovOverlay(QWidget):
         painter.restore()
 
     def _draw_elev_arrow(self, painter: QPainter, mx: float, my: float, pz: float, pov_z: float, dot_r: float, rot_deg: float, ref_zoom: float):
+        if not self.cfg.get("radar_elev_arrows", False):
+            return
         dz = pz - pov_z
         if abs(dz) <= ELEV_ARROW_THRESHOLD:
             return
