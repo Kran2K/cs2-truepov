@@ -111,6 +111,16 @@ RADAR_FLOOR_FADE_SEC = 0.5
 STEAMID64_BASE = 76561197960265728
 HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
 VOICE_MODES = ("off", "team", "all")
+KEYSTROKE_STYLES: tuple[tuple[str, str], ...] = (
+    ("classic", "Classic"),
+    ("mouse", "Classic + Mouse"),
+    ("wide", "Wide Bar"),
+    ("compact", "Compact Grid"),
+    ("stacked", "Stacked (WASD + Mouse)"),
+    ("minimal", "Minimal (WASD Only)"),
+)
+KEYSTROKE_STYLE_KEYS: tuple[str, ...] = tuple(k for k, _ in KEYSTROKE_STYLES)
+KEYSTROKE_STYLE_DEFAULT = "classic"
 STRAFE_STYLES = ("gauge", "graph")
 STRAFE_WIDTH_MIN = 200
 STRAFE_WIDTH_MAX = 800
@@ -1232,6 +1242,70 @@ class _DraggableHudOverlay(QWidget):
 class KeystrokeOverlay(_DraggableHudOverlay):
     BASE_W = 248
     BASE_H = 108
+    STYLE_DIMS: dict[str, tuple[int, int]] = {
+        "classic": (248, 108),
+        "mouse": (252, 108),
+        "wide": (276, 72),
+        "compact": (130, 100),
+        "stacked": (136, 132),
+        "minimal": (136, 104),
+    }
+    _WASD_BASE: tuple[tuple[QRectF, str, int, float], ...] = (
+        (QRectF(90.0, 4.0, 34.0, 34.0), "W", KEY_W, 13.0),
+        (QRectF(4.0, 42.0, 44.0, 34.0), "SHIFT", KEY_SHIFT, 9.5),
+        (QRectF(52.0, 42.0, 34.0, 34.0), "A", KEY_A, 13.0),
+        (QRectF(90.0, 42.0, 34.0, 34.0), "S", KEY_S, 13.0),
+        (QRectF(128.0, 42.0, 34.0, 34.0), "D", KEY_D, 13.0),
+        (QRectF(4.0, 80.0, 44.0, 24.0), "CTRL", KEY_CTRL, 9.5),
+        (QRectF(52.0, 80.0, 110.0, 24.0), "SPACE", KEY_SPACE, 9.5),
+    )
+    _STYLE_KEYS: dict[str, tuple[tuple[QRectF, str, int, float], ...]] = {
+        "classic": _WASD_BASE + (
+            (QRectF(168.0, 62.0, 36.0, 42.0), "LMB", KEY_LMB, 9.5),
+            (QRectF(208.0, 62.0, 36.0, 42.0), "RMB", KEY_RMB, 9.5),
+        ),
+        "mouse": _WASD_BASE,
+        "wide": (
+            (QRectF(4.0, 4.0, 44.0, 30.0), "SHIFT", KEY_SHIFT, 9.0),
+            (QRectF(4.0, 38.0, 44.0, 30.0), "CTRL", KEY_CTRL, 9.0),
+            (QRectF(88.0, 4.0, 32.0, 30.0), "W", KEY_W, 12.5),
+            (QRectF(52.0, 38.0, 32.0, 30.0), "A", KEY_A, 12.5),
+            (QRectF(88.0, 38.0, 32.0, 30.0), "S", KEY_S, 12.5),
+            (QRectF(124.0, 38.0, 32.0, 30.0), "D", KEY_D, 12.5),
+            (QRectF(164.0, 4.0, 52.0, 30.0), "LMB", KEY_LMB, 9.5),
+            (QRectF(220.0, 4.0, 52.0, 30.0), "RMB", KEY_RMB, 9.5),
+            (QRectF(164.0, 38.0, 108.0, 30.0), "SPACE", KEY_SPACE, 9.5),
+        ),
+        "compact": (
+            (QRectF(4.0, 4.0, 38.0, 30.0), "LMB", KEY_LMB, 9.0),
+            (QRectF(46.0, 4.0, 38.0, 30.0), "W", KEY_W, 12.5),
+            (QRectF(88.0, 4.0, 38.0, 30.0), "RMB", KEY_RMB, 9.0),
+            (QRectF(4.0, 38.0, 38.0, 30.0), "A", KEY_A, 12.5),
+            (QRectF(46.0, 38.0, 38.0, 30.0), "S", KEY_S, 12.5),
+            (QRectF(88.0, 38.0, 38.0, 30.0), "D", KEY_D, 12.5),
+            (QRectF(4.0, 72.0, 38.0, 24.0), "SHIFT", KEY_SHIFT, 8.0),
+            (QRectF(46.0, 72.0, 38.0, 24.0), "SPACE", KEY_SPACE, 8.0),
+            (QRectF(88.0, 72.0, 38.0, 24.0), "CTRL", KEY_CTRL, 8.0),
+        ),
+        "stacked": (
+            (QRectF(48.0, 4.0, 40.0, 34.0), "W", KEY_W, 13.0),
+            (QRectF(4.0, 42.0, 40.0, 34.0), "A", KEY_A, 13.0),
+            (QRectF(48.0, 42.0, 40.0, 34.0), "S", KEY_S, 13.0),
+            (QRectF(92.0, 42.0, 40.0, 34.0), "D", KEY_D, 13.0),
+            (QRectF(4.0, 80.0, 62.0, 24.0), "LMB", KEY_LMB, 9.5),
+            (QRectF(70.0, 80.0, 62.0, 24.0), "RMB", KEY_RMB, 9.5),
+            (QRectF(4.0, 108.0, 128.0, 20.0), "SPACE", KEY_SPACE, 9.0),
+        ),
+        "minimal": (
+            (QRectF(48.0, 4.0, 40.0, 34.0), "W", KEY_W, 13.0),
+            (QRectF(4.0, 42.0, 40.0, 34.0), "A", KEY_A, 13.0),
+            (QRectF(48.0, 42.0, 40.0, 34.0), "S", KEY_S, 13.0),
+            (QRectF(92.0, 42.0, 40.0, 34.0), "D", KEY_D, 13.0),
+            (QRectF(4.0, 80.0, 34.0, 20.0), "SHIFT", KEY_SHIFT, 8.0),
+            (QRectF(42.0, 80.0, 52.0, 20.0), "SPACE", KEY_SPACE, 8.5),
+            (QRectF(98.0, 80.0, 34.0, 20.0), "CTRL", KEY_CTRL, 8.0),
+        ),
+    }
     REL_X_KEY = "keys_rel_x"
     REL_Y_KEY = "keys_rel_y"
     SCALE_KEY = "keys_scale"
@@ -1239,8 +1313,25 @@ class KeystrokeOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Keystrokes"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        super().__init__(overlay)
         self.display_mask = 0
+        super().__init__(overlay)
+
+    def _style(self) -> str:
+        st = str(self.overlay.cfg.get("keys_style", KEYSTROKE_STYLE_DEFAULT))
+        return st if st in self.STYLE_DIMS else KEYSTROKE_STYLE_DEFAULT
+
+    def _logical_width(self) -> float:
+        return float(self.STYLE_DIMS[self._style()][0])
+
+    def _logical_height(self) -> float:
+        return float(self.STYLE_DIMS[self._style()][1])
+
+    def apply_scale(self):
+        s = self._scale()
+        w = max(80, int(round(self._logical_width() * s)))
+        h = max(40, int(round(self._logical_height() * s)))
+        if self.width() != w or self.height() != h:
+            self.resize(w, h)
 
     def _draw_keycap(
         self,
@@ -1279,15 +1370,90 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 
         self._draw_hud_text(painter, rect, Qt.AlignCenter, label, font_px, QFont.DemiBold, text_col, s, tight_vcenter=True)
 
+    def _draw_mouse_graphic(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        lmb_active: bool,
+        rmb_active: bool,
+        bg_alpha: int,
+        s: float,
+    ):
+        x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+        cx = x + w * 0.5
+        split_y = y + h * 0.44
+
+        mouse_path = QPainterPath()
+        mouse_path.moveTo(cx, y)
+        mouse_path.cubicTo(x + w * 0.86, y, x + w, y + h * 0.14, x + w, y + h * 0.36)
+        mouse_path.lineTo(x + w, y + h * 0.64)
+        mouse_path.cubicTo(x + w, y + h * 0.90, x + w * 0.80, y + h, cx, y + h)
+        mouse_path.cubicTo(x + w * 0.20, y + h, x, y + h * 0.90, x, y + h * 0.64)
+        mouse_path.lineTo(x, y + h * 0.36)
+        mouse_path.cubicTo(x, y + h * 0.14, x + w * 0.14, y, cx, y)
+        mouse_path.closeSubpath()
+
+        base_fill = QColor(21, 23, 26, bg_alpha)
+        base_border = QColor(54, 60, 71, min(230, bg_alpha + 45))
+        active_fill = QColor(55, 102, 152, 238)
+        active_border = QColor(92, 146, 204, 240)
+
+        painter.save()
+        painter.setClipPath(mouse_path)
+        painter.fillRect(rect, base_fill)
+        painter.fillRect(QRectF(x, y, w * 0.5, split_y - y), active_fill if lmb_active else base_fill)
+        painter.fillRect(QRectF(cx, y, w * 0.5, split_y - y), active_fill if rmb_active else base_fill)
+
+        painter.setPen(QPen(base_border, 1.0))
+        painter.drawLine(QPointF(x, split_y), QPointF(x + w, split_y))
+        painter.drawLine(QPointF(cx, y), QPointF(cx, split_y))
+        painter.restore()
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(active_border if (lmb_active or rmb_active) else base_border, 1.15))
+        painter.drawPath(mouse_path)
+
+        wheel_rect = QRectF(cx - 3.2, y + h * 0.13, 6.4, 14.0)
+        painter.setBrush(QColor(28, 32, 38, 240))
+        painter.setPen(QPen(QColor(72, 80, 94, 210), 0.9))
+        painter.drawRoundedRect(wheel_rect, 3.0, 3.0)
+
+        l_col = QColor("#f4f7fb") if lmb_active else QColor("#b8c2d0")
+        r_col = QColor("#f4f7fb") if rmb_active else QColor("#b8c2d0")
+        self._draw_hud_text(
+            painter,
+            QRectF(x + 2.0, y + h * 0.13, w * 0.5 - 6.0, split_y - (y + h * 0.13)),
+            Qt.AlignCenter,
+            "L",
+            10.0,
+            QFont.DemiBold,
+            l_col,
+            s,
+            tight_vcenter=True,
+        )
+        self._draw_hud_text(
+            painter,
+            QRectF(cx + 4.0, y + h * 0.13, w * 0.5 - 6.0, split_y - (y + h * 0.13)),
+            Qt.AlignCenter,
+            "R",
+            10.0,
+            QFont.DemiBold,
+            r_col,
+            s,
+            tight_vcenter=True,
+        )
+
     def paintEvent(self, event):
         tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
         if tab_held and not self.overlay.calib_mode:
             return
 
+        style = self._style()
+        w_log = self._logical_width()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
-        s = self.width() / float(self.BASE_W)
+        s = self.width() / max(1.0, w_log)
         painter.scale(s, s)
 
         mask = self.display_mask
@@ -1297,36 +1463,67 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             (mask & (KEY_A | KEY_D)) == (KEY_A | KEY_D)
         )
 
-        self._draw_keycap(painter, QRectF(90.0, 4.0, 34.0, 34.0), "W", bool(mask & KEY_W), False, bg_alpha, 13.0, s)
-
-        self._draw_keycap(painter, QRectF(4.0, 42.0, 44.0, 34.0), "SHIFT", bool(mask & KEY_SHIFT), False, bg_alpha, 9.5, s)
-        self._draw_keycap(painter, QRectF(52.0, 42.0, 34.0, 34.0), "A", bool(mask & KEY_A), ad_overlap, bg_alpha, 13.0, s)
-        self._draw_keycap(painter, QRectF(90.0, 42.0, 34.0, 34.0), "S", bool(mask & KEY_S), False, bg_alpha, 13.0, s)
-        self._draw_keycap(painter, QRectF(128.0, 42.0, 34.0, 34.0), "D", bool(mask & KEY_D), ad_overlap, bg_alpha, 13.0, s)
-
-        self._draw_keycap(painter, QRectF(4.0, 80.0, 44.0, 24.0), "CTRL", bool(mask & KEY_CTRL), False, bg_alpha, 9.5, s)
-        self._draw_keycap(painter, QRectF(52.0, 80.0, 110.0, 24.0), "SPACE", bool(mask & KEY_SPACE), False, bg_alpha, 9.5, s)
-
-        self._draw_keycap(painter, QRectF(168.0, 62.0, 36.0, 42.0), "LMB", bool(mask & KEY_LMB), False, bg_alpha, 9.5, s)
-        self._draw_keycap(painter, QRectF(208.0, 62.0, 36.0, 42.0), "RMB", bool(mask & KEY_RMB), False, bg_alpha, 9.5, s)
-
-        if self.overlay.calib_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
-            self._draw_hud_text(
+        for rect, label, bit, font_px in self._STYLE_KEYS[style]:
+            is_ad = bit in (KEY_A, KEY_D)
+            self._draw_keycap(
                 painter,
-                QRectF(168.0, 22.0, 76.0, 16.0),
-                Qt.AlignRight | Qt.AlignVCenter,
-                "No key data",
-                9.0,
-                QFont.Normal,
-                QColor("#e5a95c"),
+                rect,
+                label,
+                bool(mask & bit),
+                ad_overlap if is_ad else False,
+                bg_alpha,
+                font_px,
                 s,
             )
+
+        if style == "mouse":
+            self._draw_mouse_graphic(
+                painter,
+                QRectF(176.0, 26.0, 70.0, 78.0),
+                bool(mask & KEY_LMB),
+                bool(mask & KEY_RMB),
+                bg_alpha,
+                s,
+            )
+
+        if self.overlay.calib_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
+            if style in ("classic", "mouse"):
+                nk_y = 14.0 if style == "mouse" else 22.0
+                nk_rect = QRectF(168.0, nk_y, w_log - 172.0, 12.0)
+                self._draw_hud_text(
+                    painter,
+                    nk_rect,
+                    Qt.AlignRight | Qt.AlignVCenter,
+                    "No key data",
+                    8.5,
+                    QFont.Normal,
+                    QColor("#e5a95c"),
+                    s,
+                )
+            else:
+                pill = QRectF(4.0, 4.0, 62.0, 14.0)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(18, 20, 24, 215))
+                painter.drawRoundedRect(pill, 3.0, 3.0)
+                self._draw_hud_text(painter, pill, Qt.AlignCenter, "No key data", 8.0, QFont.Normal, QColor("#e5a95c"), s)
+
+        if style in ("classic", "mouse"):
+            title_rect = QRectF(168.0, 3.0, w_log - 172.0, 12.0)
+            title_align = Qt.AlignRight | Qt.AlignTop
+        else:
+            title_pill = QRectF(w_log - 62.0, 2.0, 60.0, 13.0)
+            if self.overlay.calib_mode:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(18, 20, 24, 215))
+                painter.drawRoundedRect(title_pill, 3.0, 3.0)
+            title_rect = QRectF(w_log - 62.0, 2.0, 58.0, 13.0)
+            title_align = Qt.AlignCenter
 
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=QRectF(168.0, 4.0, 76.0, 14.0),
-            title_align=Qt.AlignRight | Qt.AlignTop,
+            title_rect=title_rect,
+            title_align=title_align,
         )
 
 
@@ -3238,6 +3435,17 @@ class RadarSettingsWindow(QWidget):
         self.chk_keys = QCheckBox("Keystrokes")
         self.chk_keys.setStyleSheet("font-weight: 600;")
         self.keys_card_layout.addWidget(self.chk_keys)
+        ks_style_row = QHBoxLayout()
+        ks_style_row.setSpacing(6)
+        self.lbl_keys_style_name = QLabel("Layout")
+        self.lbl_keys_style_name.setFixedWidth(74)
+        self.cmb_keys_style = QComboBox()
+        for ks_key, ks_label in KEYSTROKE_STYLES:
+            self.cmb_keys_style.addItem(ks_label, ks_key)
+        self.cmb_keys_style.currentIndexChanged.connect(self._on_keys_style_changed)
+        ks_style_row.addWidget(self.lbl_keys_style_name)
+        ks_style_row.addWidget(self.cmb_keys_style, 1)
+        self.keys_card_layout.addLayout(ks_style_row)
         self.lbl_keys_scale_name, self.sld_keys_scale, self.lbl_keys_scale_val = add_slider(
             self.keys_card_layout,
             "Scale",
@@ -3493,8 +3701,21 @@ class RadarSettingsWindow(QWidget):
             w.setEnabled(radar_on)
 
         keys_on = bool(self.overlay.cfg.get("keys_enabled", True))
-        for w in (self.lbl_keys_scale_name, self.sld_keys_scale, self.lbl_keys_scale_val):
+        for w in (
+            self.lbl_keys_style_name,
+            self.cmb_keys_style,
+            self.lbl_keys_scale_name,
+            self.sld_keys_scale,
+            self.lbl_keys_scale_val,
+        ):
             w.setEnabled(keys_on)
+
+        k_style = str(self.overlay.cfg.get("keys_style", KEYSTROKE_STYLE_DEFAULT))
+        ks_idx = self.cmb_keys_style.findData(k_style)
+        if ks_idx >= 0 and self.cmb_keys_style.currentIndex() != ks_idx:
+            self.cmb_keys_style.blockSignals(True)
+            self.cmb_keys_style.setCurrentIndex(ks_idx)
+            self.cmb_keys_style.blockSignals(False)
 
         strafe_on = bool(self.overlay.cfg.get("strafe_enabled", True))
         for w in (
@@ -3597,6 +3818,13 @@ class RadarSettingsWindow(QWidget):
         if cid is not None:
             self.overlay.cfg["hud_color"] = int(cid)
             self.overlay.update()
+
+    def _on_keys_style_changed(self, idx: int):
+        style = self.cmb_keys_style.itemData(idx)
+        if style in KEYSTROKE_STYLE_KEYS:
+            self.overlay.cfg["keys_style"] = str(style)
+            self.overlay.keystroke_overlay.apply_scale()
+            self.overlay.keystroke_overlay.update()
 
     def _on_strafe_style_changed(self, style: str):
         if style in STRAFE_STYLES:
@@ -4484,6 +4712,7 @@ class TruePovOverlay(QWidget):
             "key_enemies": "F7",
             "key_settings": "F8",
             "keys_enabled": True,
+            "keys_style": KEYSTROKE_STYLE_DEFAULT,
             "keys_rel_x": 0.77,
             "keys_rel_y": 0.76,
             "keys_scale": 1.00,
@@ -4546,6 +4775,8 @@ class TruePovOverlay(QWidget):
         )
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
+        if self.cfg.get("keys_style") not in KEYSTROKE_STYLE_KEYS:
+            self.cfg["keys_style"] = KEYSTROKE_STYLE_DEFAULT
         if self.cfg.get("strafe_style") not in STRAFE_STYLES:
             self.cfg["strafe_style"] = "gauge"
         try:
