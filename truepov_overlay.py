@@ -284,6 +284,22 @@ MOD_NOREPEAT = 0x4000
 VK_F7 = 0x76
 VK_F8 = 0x77
 VK_TAB = 0x09
+_SKIP_CANCEL_BASE_VKS: tuple[int, ...] = (
+    0x08,  # Backspace
+    0x0D,  # Enter
+    0x1B,  # Esc
+    0x20,  # Space
+    *range(0x21, 0x29),  # PageUp..Down
+    0x2D,
+    0x2E,  # Insert, Delete
+    *range(0x30, 0x3A),  # 0-9
+    *range(0x41, 0x5B),  # A-Z
+    *range(0x60, 0x70),  # Numpad
+    *range(0x70, 0x7C),  # F1-F12
+    *range(0xBA, 0xC1),  # OEM ;=,-./`
+    *range(0xDB, 0xE0),  # OEM [\]'
+    0xE2,  # OEM <>
+)
 
 _VK_TO_NAME: dict[int, str] = {
     **{0x70 + i: f"F{i + 1}" for i in range(24)},
@@ -2424,7 +2440,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
 
 class NextRoundOverlay(_DraggableHudOverlay):
     BASE_W = 200
-    BASE_H = 44
+    BASE_H = 54
     REL_X_KEY = "next_round_rel_x"
     REL_Y_KEY = "next_round_rel_y"
     SCALE_KEY = "next_round_scale"
@@ -2570,28 +2586,28 @@ class NextRoundOverlay(_DraggableHudOverlay):
             painter.drawPolygon(
                 QPolygonF(
                     [
-                        QPointF(10.0, 17.6),
-                        QPointF(16.5, 22.0),
-                        QPointF(10.0, 26.4),
+                        QPointF(10.0, 21.6),
+                        QPointF(16.5, 26.0),
+                        QPointF(10.0, 30.4),
                     ]
                 )
             )
             painter.drawPolygon(
                 QPolygonF(
                     [
-                        QPointF(16.5, 17.6),
-                        QPointF(23.0, 22.0),
-                        QPointF(16.5, 26.4),
+                        QPointF(16.5, 21.6),
+                        QPointF(23.0, 26.0),
+                        QPointF(16.5, 30.4),
                     ]
                 )
             )
             eyebrow = "Enemy Save Round" if mode == "enemy_save_skip" else "Save Round"
             self._draw_hud_text(
                 painter,
-                QRectF(28.0, 5.0, self.BASE_W - 78.0, 13.0),
+                QRectF(28.0, 4.0, self.BASE_W - 78.0, 12.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 eyebrow,
-                9.0,
+                8.5,
                 QFont.DemiBold,
                 QColor(172, 202, 234, 230),
                 s,
@@ -2599,7 +2615,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             disp_label = "Cancel Skip" if hovered else label
             self._draw_hud_text(
                 painter,
-                QRectF(28.0, 18.0, self.BASE_W - 78.0, 20.0),
+                QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 disp_label,
                 11.5,
@@ -2607,15 +2623,26 @@ class NextRoundOverlay(_DraggableHudOverlay):
                 QColor(240, 244, 248, 248),
                 s,
             )
-        elif mode == "match_end_pause":
-            painter.drawRoundedRect(QRectF(12.0, 17.0, 3.2, 10.0), 1.0, 1.0)
-            painter.drawRoundedRect(QRectF(17.6, 17.0, 3.2, 10.0), 1.0, 1.0)
             self._draw_hud_text(
                 painter,
-                QRectF(28.0, 5.0, self.BASE_W - 78.0, 13.0),
+                QRectF(28.0, 35.0, self.BASE_W - 36.0, 13.0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                "Press any key to cancel",
+                8.5,
+                QFont.Normal,
+                QColor(176, 192, 212, 210),
+                s,
+            )
+            timer_rect = QRectF(self.BASE_W - 50.0, 6.0, 40.0, 28.0)
+        elif mode == "match_end_pause":
+            painter.drawRoundedRect(QRectF(12.0, 21.0, 3.2, 10.0), 1.0, 1.0)
+            painter.drawRoundedRect(QRectF(17.6, 21.0, 3.2, 10.0), 1.0, 1.0)
+            self._draw_hud_text(
+                painter,
+                QRectF(28.0, 4.0, self.BASE_W - 78.0, 12.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 "Match Ended",
-                9.0,
+                8.5,
                 QFont.DemiBold,
                 QColor(172, 202, 234, 230),
                 s,
@@ -2623,7 +2650,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             disp_label = "Cancel Pause" if hovered else label
             self._draw_hud_text(
                 painter,
-                QRectF(28.0, 18.0, self.BASE_W - 78.0, 20.0),
+                QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 disp_label,
                 11.5,
@@ -2631,29 +2658,52 @@ class NextRoundOverlay(_DraggableHudOverlay):
                 QColor(240, 244, 248, 248),
                 s,
             )
+            self._draw_hud_text(
+                painter,
+                QRectF(28.0, 35.0, self.BASE_W - 36.0, 13.0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                "Press any key to cancel",
+                8.5,
+                QFont.Normal,
+                QColor(176, 192, 212, 210),
+                s,
+            )
+            timer_rect = QRectF(self.BASE_W - 50.0, 6.0, 40.0, 28.0)
         else:
             painter.drawPolygon(
                 QPolygonF(
                     [
-                        QPointF(12.0, 17.2),
-                        QPointF(20.5, 22.0),
-                        QPointF(12.0, 26.8),
+                        QPointF(12.0, 21.2),
+                        QPointF(20.5, 26.0),
+                        QPointF(12.0, 30.8),
                     ]
                 )
             )
+            disp_label = "Skip Now" if hovered else label
             self._draw_hud_text(
                 painter,
-                QRectF(28.0, 1.0, self.BASE_W - 78.0, self.BASE_H - 2.0),
+                QRectF(28.0, 9.0, self.BASE_W - 78.0, 20.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
-                label,
+                disp_label,
                 11.5,
                 QFont.DemiBold,
                 QColor(240, 244, 248, 248),
                 s,
             )
+            self._draw_hud_text(
+                painter,
+                QRectF(28.0, 32.0, self.BASE_W - 36.0, 14.0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                "Press any key to cancel",
+                8.5,
+                QFont.Normal,
+                QColor(176, 192, 212, 210),
+                s,
+            )
+            timer_rect = QRectF(self.BASE_W - 50.0, 9.0, 40.0, 20.0)
         self._draw_hud_text(
             painter,
-            QRectF(self.BASE_W - 50.0, 1.0, 40.0, self.BASE_H - 2.0),
+            timer_rect,
             Qt.AlignRight | Qt.AlignVCenter,
             f"{max(0.0, rem_sec):.1f}s",
             11.0,
@@ -5194,6 +5244,9 @@ class TruePovOverlay(QWidget):
         self._lock_enemy_save_skip: bool = bool(self.cfg["player_lock_enemy_save_skip"])
         self._lock_save_segments: dict[int, list[tuple[int, int, int, str, str]]] = {}
         self._lock_cancelled_save_skips: set[tuple[int, int]] = set()
+        self._lock_cancelled_death_skips: set[tuple[int, int]] = set()
+        self._skip_cancel_active_id: tuple | None = None
+        self._skip_cancel_prev_down: set[int] = set()
         self._death_skip_shown_key: tuple[int, int] | None = None
         self._death_skip_shown_ts: float = 0.0
         self._final_pause_shown_key: tuple[int, int] | None = None
@@ -5576,6 +5629,9 @@ class TruePovOverlay(QWidget):
         self._lock_kills = []
         self._lock_save_segments = {}
         self._lock_cancelled_save_skips = set()
+        self._lock_cancelled_death_skips = set()
+        self._skip_cancel_active_id = None
+        self._skip_cancel_prev_down.clear()
         self._lock_last_kill_idx = None
         self._lock_jump_cooldown_until = 0.0
         self._lock_pending_target_tick = None
@@ -6235,6 +6291,7 @@ class TruePovOverlay(QWidget):
                 elif (
                     not in_next_freeze_lead
                     and death_tick is not None
+                    and (ri, int(death_tick)) not in self._lock_cancelled_death_skips
                     and cur_tick >= death_tick + delay_ticks
                     and (next_entry - cur_tick) > 128
                 ):
@@ -6376,6 +6433,10 @@ class TruePovOverlay(QWidget):
         if not ever_alive or death_tick is None:
             self._death_skip_shown_key = None
             return None
+        key = (ri, int(death_tick))
+        if key in self._lock_cancelled_death_skips:
+            self._death_skip_shown_key = None
+            return None
         next_ri = ri + 1
         next_entry = self._round_entry_tick(next_ri)
         if self._lock_auto_jumped_target == next_entry:
@@ -6387,7 +6448,6 @@ class TruePovOverlay(QWidget):
         if elapsed_ticks < 0.0 or elapsed_ticks >= total_ticks or (next_entry - cur_tick) <= 128:
             self._death_skip_shown_key = None
             return None
-        key = (ri, int(death_tick))
         now = time.monotonic()
         if self._death_skip_shown_key != key:
             self._death_skip_shown_key = key
@@ -6400,7 +6460,7 @@ class TruePovOverlay(QWidget):
         vis_elapsed = min(elapsed_sec, wall_elapsed) if self._is_playing else elapsed_sec
         t_fade = max(0.0, min(1.0, vis_elapsed / max(0.05, fade_sec)))
         fade_alpha = t_fade * t_fade * (3.0 - 2.0 * t_fade)
-        return (next_ri, next_entry, progress, rem_sec, float(self._lock_death_delay), "death_skip", "Next Round", None, fade_alpha)
+        return (next_ri, next_entry, progress, rem_sec, float(self._lock_death_delay), "death_skip", "Next Round", key, fade_alpha)
 
     def _get_active_final_pause(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
         fin = self._lock_final_round_info
@@ -6523,6 +6583,54 @@ class TruePovOverlay(QWidget):
         self.next_round_overlay.active_skip = None
         if not self.calib_mode and self.next_round_overlay.isVisible():
             self.next_round_overlay.hide()
+
+    def cancel_death_skip_now(self):
+        info = self.next_round_overlay.active_skip or self._get_active_death_skip()
+        if info is None or info[5] != "death_skip" or info[7] is None:
+            return
+        self._lock_cancelled_death_skips.add(info[7])
+        self._death_skip_shown_key = None
+        self.next_round_overlay.active_skip = None
+        if not self.calib_mode and self.next_round_overlay.isVisible():
+            self.next_round_overlay.hide()
+
+    def _excluded_hotkey_vks(self) -> set[int]:
+        excluded: set[int] = set()
+        for cfg_key, fallback_vk in (("key_enemies", VK_F7), ("key_settings", VK_F8)):
+            parsed = parse_hotkey(str(self.cfg.get(cfg_key, "")))
+            excluded.add(parsed[1] if parsed is not None else fallback_vk)
+        return excluded
+
+    def _poll_skip_cancel_key(self, cs_rect):
+        info = self.next_round_overlay.active_skip
+        if self.calib_mode or info is None:
+            self._skip_cancel_active_id = None
+            self._skip_cancel_prev_down.clear()
+            return
+        cur_id = (info[5], info[0], info[1], info[7])
+        excluded = self._excluded_hotkey_vks()
+        down_now = {
+            vk
+            for vk in _SKIP_CANCEL_BASE_VKS
+            if vk not in excluded and (user32.GetAsyncKeyState(vk) & 0x8000)
+        }
+        if cur_id != self._skip_cancel_active_id:
+            self._skip_cancel_active_id = cur_id
+            self._skip_cancel_prev_down = down_now
+            return
+        newly_pressed = down_now - self._skip_cancel_prev_down
+        self._skip_cancel_prev_down = down_now
+        focused = bool(cs_rect and cs_rect[4]) or (QApplication.activeWindow() is not None)
+        if newly_pressed and focused:
+            mode = info[5]
+            if mode in ("save_skip", "enemy_save_skip"):
+                self.cancel_save_skip_now()
+            elif mode == "match_end_pause":
+                self.cancel_final_pause_now()
+            elif mode == "death_skip":
+                self.cancel_death_skip_now()
+            self._skip_cancel_active_id = None
+            self._skip_cancel_prev_down.clear()
 
     def skip_death_wait_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_death_skip()
@@ -8225,6 +8333,7 @@ class TruePovOverlay(QWidget):
             self._update_last_seen_and_deaths(cur_floor)
 
         self._refresh_hud_overlays()
+        self._poll_skip_cancel_key(cs_rect)
         self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
         self._update_player_lock(
             now,
