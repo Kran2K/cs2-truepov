@@ -38,12 +38,15 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -2890,127 +2893,187 @@ class RadarSettingsWindow(QWidget):
                 background-color: #15171a;
                 border: 1px solid #2c313a;
             }
+            QFrame#headerBar {
+                background-color: #1a1e24;
+                border: none;
+                border-bottom: 1px solid #262c35;
+            }
+            QFrame#footerBar {
+                background-color: #1a1e24;
+                border: none;
+                border-top: 1px solid #262c35;
+            }
+            QFrame[class="card"] {
+                background-color: #1b1f25;
+                border: 1px solid #272d37;
+                border-radius: 6px;
+            }
+            QFrame[class="tabBar"] {
+                background-color: #111317;
+                border: 1px solid #252a33;
+                border-radius: 6px;
+            }
             QLabel, QCheckBox {
                 background: transparent;
                 color: #dcdfe4;
                 font-family: "Segoe UI", sans-serif;
                 font-size: 12px;
             }
-            QLabel.title { font-size: 12px; font-weight: 600; color: #e4e8ee; }
-            QLabel.sec { font-size: 11px; font-weight: 600; color: #8c96a6; }
+            QLabel:disabled, QCheckBox:disabled { color: #616975; }
+            QLabel[class="paneHdr"] {
+                font-size: 10px;
+                font-weight: 700;
+                color: #7d8797;
+                letter-spacing: 0.5px;
+            }
+            QLabel[class="cardTitle"] {
+                font-size: 11px;
+                font-weight: 600;
+                color: #9aa4b2;
+            }
+            QLabel[class="hint"] {
+                font-size: 10.5px;
+                color: #788291;
+            }
+            QLabel[class="valLbl"] {
+                font-size: 11px;
+                color: #b8c2d0;
+                font-weight: 600;
+            }
             QSlider::groove:horizontal { height: 4px; background: #2a2e35; border-radius: 2px; }
-            QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; background: #cfd5de; }
+            QSlider::sub-page:horizontal { height: 4px; background: #3b6998; border-radius: 2px; }
+            QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; background: #d4dbe4; }
+            QSlider::handle:horizontal:disabled { background: #4a505b; }
+            QSlider::sub-page:horizontal:disabled { background: #262b33; }
             QPushButton {
-                background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
-                padding: 5px 10px; font-weight: 600; color: #f0f4f8;
-            }
-            QPushButton:hover { background: #3d6da1; }
-            QPushButton[class="keybtn"] {
-                background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: 600;
-                padding: 3px 8px; min-width: 82px;
-            }
-            QPushButton[class="keybtn"]:hover { background: #282d35; border-color: #487bb0; }
-            QCheckBox { spacing: 5px; }
-            QComboBox {
                 background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                padding: 4px 10px; font-family: "Segoe UI", sans-serif; font-size: 12px; font-weight: 500; color: #dcdfe4;
+            }
+            QPushButton:hover { background: #282d35; border-color: #487bb0; }
+            QPushButton:disabled { background: #181b20; color: #5b626e; border-color: #252932; }
+            QPushButton[class="primary"] {
+                background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
+                padding: 5px 12px; font-weight: 600; color: #f0f4f8;
+            }
+            QPushButton[class="primary"]:hover { background: #3d6da1; }
+            QPushButton[class="tabBtn"] {
+                background: transparent; border: none; border-radius: 4px;
+                padding: 4px 8px; font-size: 11.5px; font-weight: 600; color: #8c96a6;
+            }
+            QPushButton[class="tabBtn"]:hover { color: #dcdfe4; background: #1d2229; }
+            QPushButton[class="tabBtn"][active="true"] {
+                background: #2c4f75; border: 1px solid #4372a3; color: #f4f7fb;
+            }
+            QPushButton[class="segBtn"] {
+                background: #16191e; border: 1px solid #2b303a; border-radius: 4px;
+                padding: 3px 8px; font-size: 11px; font-weight: 500; color: #9aa4b2;
+            }
+            QPushButton[class="segBtn"]:hover { background: #21262e; border-color: #487bb0; color: #e4e8ee; }
+            QPushButton[class="segBtn"][active="true"] {
+                background: #335d8a; border: 1px solid #487bb0; color: #f4f7fb; font-weight: 600;
+            }
+            QPushButton[class="segBtn"]:disabled {
+                background: #16191e; border-color: #22262e; color: #525965;
+            }
+            QPushButton[class="keybtn"] {
+                background: #16191e; border: 1px solid #303640; color: #e4e8ee; font-weight: 600;
+                padding: 3px 10px; min-width: 86px;
+            }
+            QPushButton[class="keybtn"]:hover { background: #252b34; border-color: #487bb0; }
+            QCheckBox { spacing: 6px; }
+            QComboBox {
+                background: #16191e; border: 1px solid #2e343f; border-radius: 4px;
                 color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
                 padding: 3px 8px; min-height: 18px;
             }
             QComboBox:hover { border-color: #487bb0; }
-            QComboBox:disabled { background: #181b20; color: #7c8594; border-color: #252932; }
+            QComboBox:disabled { background: #16181c; color: #636b78; border-color: #232730; }
             QComboBox::drop-down { border: none; width: 18px; }
             QComboBox QAbstractItemView {
                 background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
                 selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
             }
             QSpinBox {
-                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
+                background: #16191e; border: 1px solid #2e343f; border-radius: 4px;
                 color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
                 padding: 2px 6px; min-height: 18px;
                 selection-background-color: #335d8a; selection-color: #f0f4f8;
             }
             QSpinBox:hover, QSpinBox:focus { border-color: #487bb0; }
+            QSpinBox:disabled { background: #16181c; color: #636b78; border-color: #232730; }
             QSpinBox::up-button, QSpinBox::down-button {
                 subcontrol-origin: border; width: 0px; height: 0px; border: none;
             }
             """
         )
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(6)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        hdr = QLabel("TruePOV Settings")
-        hdr.setProperty("class", "title")
-        hdr.setCursor(Qt.SizeAllCursor)
-        root.addWidget(hdr)
+        header_bar = QFrame()
+        header_bar.setObjectName("headerBar")
+        header_bar.setFixedHeight(32)
+        header_bar.setCursor(Qt.SizeAllCursor)
+        hdr_l = QHBoxLayout(header_bar)
+        hdr_l.setContentsMargins(14, 0, 14, 0)
+        hdr_l.setSpacing(8)
+        title_lbl = QLabel("TruePOV")
+        title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #eef2f7;")
+        sub_lbl = QLabel("Overlay & Demo Control")
+        sub_lbl.setStyleSheet("font-size: 11px; color: #7f8a9a;")
+        hint_pill = QLabel("Drag HUDs on screen · Scroll to resize")
+        hint_pill.setStyleSheet(
+            "background: #14171c; border: 1px solid #262c35; border-radius: 4px; "
+            "padding: 2px 8px; color: #8c96a6; font-size: 10.5px;"
+        )
+        hdr_l.addWidget(title_lbl)
+        hdr_l.addWidget(sub_lbl)
+        hdr_l.addStretch(1)
+        hdr_l.addWidget(hint_pill)
+        outer.addWidget(header_bar)
 
-        self.mode_btn = QPushButton()
-        self.mode_btn.clicked.connect(self._toggle_mode)
-        root.addWidget(self.mode_btn)
+        body_wrap = QWidget()
+        panes = QHBoxLayout(body_wrap)
+        panes.setContentsMargins(14, 8, 14, 8)
+        panes.setSpacing(12)
+        outer.addWidget(body_wrap, 1)
 
-        sec_radar = QLabel("Radar")
-        sec_radar.setProperty("class", "sec")
-        root.addWidget(sec_radar)
+        left_pane = QWidget()
+        left_pane.setFixedWidth(348)
+        left_l = QVBoxLayout(left_pane)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        left_l.setSpacing(8)
+        panes.addWidget(left_pane)
 
-        self.chk_radar = QCheckBox("Show Radar")
-        self.chk_radar.setToolTip("Show TruePOV radar overlay (when unchecked, restores CS2's default radar).")
-        self.chk_rotate = QCheckBox("Rotate")
-        self.chk_centered = QCheckBox("Always Centered")
-        self.chk_square = QCheckBox("Square")
-        self.chk_stretch = QCheckBox("4:3 Stretch")
-        self.chk_utility = QCheckBox("Smokes / Fire")
-        self.chk_elev_arrows = QCheckBox("Elevation Arrows")
-        self.chk_elev_arrows.setToolTip("Show up/down triangle markers on players above or below your elevation.")
+        v_sep = QWidget()
+        v_sep.setFixedWidth(1)
+        v_sep.setStyleSheet("background-color: #262b34;")
+        panes.addWidget(v_sep)
 
-        r_row1 = QHBoxLayout()
-        r_row1.addWidget(self.chk_radar, 1)
-        r_row1.addWidget(self.chk_rotate, 1)
-        root.addLayout(r_row1)
+        self.remote_panel = DemoRemotePanel(self.overlay, self)
+        panes.addWidget(self.remote_panel)
 
-        r_row2 = QHBoxLayout()
-        r_row2.addWidget(self.chk_centered, 1)
-        r_row2.addWidget(self.chk_square, 1)
-        root.addLayout(r_row2)
+        def make_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
+            card = QFrame()
+            card.setProperty("class", "card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(10, 7, 10, 7)
+            cl.setSpacing(5)
+            if title:
+                tl = QLabel(title)
+                tl.setProperty("class", "cardTitle")
+                cl.addWidget(tl)
+            return card, cl
 
-        r_row3 = QHBoxLayout()
-        r_row3.addWidget(self.chk_stretch, 1)
-        r_row3.addWidget(self.chk_utility, 1)
-        root.addLayout(r_row3)
-
-        r_row4 = QHBoxLayout()
-        r_row4.addWidget(self.chk_elev_arrows, 1)
-        root.addLayout(r_row4)
-
-        for chk, key in (
-            (self.chk_radar, "radar_enabled"),
-            (self.chk_rotate, "rotate"),
-            (self.chk_centered, "always_centered"),
-            (self.chk_square, "square"),
-            (self.chk_stretch, "stretch_43"),
-            (self.chk_utility, "radar_utility"),
-            (self.chk_elev_arrows, "radar_elev_arrows"),
-        ):
-            chk.setChecked(bool(self.overlay.cfg[key]))
-            chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
-
-        theme_row = QHBoxLayout()
-        lbl_theme = QLabel("HUD Color")
-        lbl_theme.setMinimumWidth(78)
-        self.cmb_hud_color = QComboBox()
-        for cid, label, col in HUD_COLOR_PRESETS:
-            self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), label, cid)
-        self.cmb_hud_color.currentIndexChanged.connect(self._on_hud_color_changed)
-        theme_row.addWidget(lbl_theme)
-        theme_row.addWidget(self.cmb_hud_color, 1)
-        root.addLayout(theme_row)
-
-        def add_slider(label: str, min_v: int, max_v: int, init_v: int, fmt, on_change):
+        def add_slider(parent_l: QVBoxLayout, label: str, min_v: int, max_v: int, init_v: int, fmt, on_change):
             row = QHBoxLayout()
+            row.setSpacing(6)
             lbl = QLabel(label)
-            lbl.setMinimumWidth(78)
+            lbl.setFixedWidth(74)
             val_lbl = QLabel(fmt(init_v))
-            val_lbl.setMinimumWidth(42)
+            val_lbl.setProperty("class", "valLbl")
+            val_lbl.setFixedWidth(40)
             val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             sld = QSlider(Qt.Horizontal)
             sld.setRange(min_v, max_v)
@@ -3024,10 +3087,97 @@ class RadarSettingsWindow(QWidget):
             row.addWidget(lbl)
             row.addWidget(sld, 1)
             row.addWidget(val_lbl)
-            root.addLayout(row)
-            return sld, val_lbl
+            parent_l.addLayout(row)
+            return lbl, sld, val_lbl
 
-        self.sld_size, self.lbl_size_val = add_slider(
+        left_hdr = QLabel("OVERLAY SETTINGS")
+        left_hdr.setProperty("class", "paneHdr")
+        left_l.addWidget(left_hdr)
+
+        tab_bar = QFrame()
+        tab_bar.setProperty("class", "tabBar")
+        tab_bar_l = QHBoxLayout(tab_bar)
+        tab_bar_l.setContentsMargins(3, 3, 3, 3)
+        tab_bar_l.setSpacing(3)
+        self._left_tab_btns: list[QPushButton] = []
+        self.left_stack = QStackedWidget()
+        for idx, t_label in enumerate(("Radar", "POV HUD", "Hotkeys")):
+            tb = QPushButton(t_label)
+            tb.setProperty("class", "tabBtn")
+            tb.setCursor(Qt.PointingHandCursor)
+            tb.clicked.connect(lambda _=False, i=idx: self._set_left_tab(i))
+            self._left_tab_btns.append(tb)
+            tab_bar_l.addWidget(tb, 1)
+        left_l.addWidget(tab_bar)
+        left_l.addWidget(self.left_stack, 1)
+
+        # --- Tab 0: Radar ---
+        page_radar = QWidget()
+        pr_l = QVBoxLayout(page_radar)
+        pr_l.setContentsMargins(0, 0, 0, 0)
+        pr_l.setSpacing(8)
+
+        card_r_disp, crd_l = make_card("Display")
+        r_top = QHBoxLayout()
+        r_top.setSpacing(6)
+        self.chk_radar = QCheckBox("Enable Radar")
+        self.chk_radar.setToolTip("Show TruePOV radar overlay (when unchecked, restores CS2's default radar).")
+        self.mode_btn = QPushButton()
+        self.mode_btn.setCursor(Qt.PointingHandCursor)
+        self.mode_btn.clicked.connect(self._toggle_mode)
+        r_top.addWidget(self.chk_radar, 1)
+        r_top.addWidget(self.mode_btn)
+        crd_l.addLayout(r_top)
+
+        theme_row = QHBoxLayout()
+        theme_row.setSpacing(6)
+        self.lbl_hud_color = QLabel("HUD Color")
+        self.lbl_hud_color.setFixedWidth(74)
+        self.cmb_hud_color = QComboBox()
+        for cid, label, col in HUD_COLOR_PRESETS:
+            self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), label, cid)
+        self.cmb_hud_color.currentIndexChanged.connect(self._on_hud_color_changed)
+        theme_row.addWidget(self.lbl_hud_color)
+        theme_row.addWidget(self.cmb_hud_color, 1)
+        crd_l.addLayout(theme_row)
+        pr_l.addWidget(card_r_disp)
+
+        card_r_opts, cro_l = make_card("Map Options")
+        self.chk_rotate = QCheckBox("Rotate")
+        self.chk_centered = QCheckBox("Always Centered")
+        self.chk_square = QCheckBox("Square")
+        self.chk_stretch = QCheckBox("4:3 Stretch")
+        self.chk_utility = QCheckBox("Smokes / Fire")
+        self.chk_elev_arrows = QCheckBox("Elevation Arrows")
+        self.chk_elev_arrows.setToolTip("Show up/down triangle markers on players above or below your elevation.")
+        r_grid = QGridLayout()
+        r_grid.setContentsMargins(0, 0, 0, 0)
+        r_grid.setHorizontalSpacing(10)
+        r_grid.setVerticalSpacing(6)
+        r_grid.addWidget(self.chk_rotate, 0, 0)
+        r_grid.addWidget(self.chk_centered, 0, 1)
+        r_grid.addWidget(self.chk_square, 1, 0)
+        r_grid.addWidget(self.chk_stretch, 1, 1)
+        r_grid.addWidget(self.chk_utility, 2, 0)
+        r_grid.addWidget(self.chk_elev_arrows, 2, 1)
+        cro_l.addLayout(r_grid)
+        pr_l.addWidget(card_r_opts)
+
+        for chk, key in (
+            (self.chk_radar, "radar_enabled"),
+            (self.chk_rotate, "rotate"),
+            (self.chk_centered, "always_centered"),
+            (self.chk_square, "square"),
+            (self.chk_stretch, "stretch_43"),
+            (self.chk_utility, "radar_utility"),
+            (self.chk_elev_arrows, "radar_elev_arrows"),
+        ):
+            chk.setChecked(bool(self.overlay.cfg[key]))
+            chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
+
+        card_r_dim, crdim_l = make_card("Size & Opacity")
+        self.lbl_size_name, self.sld_size, self.lbl_size_val = add_slider(
+            crdim_l,
             "Size",
             160,
             720,
@@ -3035,7 +3185,8 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v}px",
             self._on_size_slider,
         )
-        self.sld_zoom, _ = add_slider(
+        self.lbl_zoom_name, self.sld_zoom, self.lbl_zoom_val = add_slider(
+            crdim_l,
             "Zoom",
             25,
             100,
@@ -3043,7 +3194,8 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v / 100:.2f}",
             lambda v: self._set_cfg("radar_scale", round(v / 100.0, 2)),
         )
-        self.sld_icons, _ = add_slider(
+        self.lbl_icons_name, self.sld_icons, self.lbl_icons_val = add_slider(
+            crdim_l,
             "Icons",
             40,
             140,
@@ -3051,7 +3203,8 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v / 100:.2f}",
             lambda v: self._set_cfg("icon_scale", round(v / 100.0, 2)),
         )
-        self.sld_opacity, _ = add_slider(
+        self.lbl_opacity_name, self.sld_opacity, self.lbl_opacity_val = add_slider(
+            crdim_l,
             "Opacity",
             10,
             95,
@@ -3059,48 +3212,120 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"{v}%",
             lambda v: self._set_cfg("bg_alpha", round(v / 100.0, 2)),
         )
+        pr_l.addWidget(card_r_dim)
+        pr_l.addStretch(1)
+        self.left_stack.addWidget(page_radar)
 
-        sep = QWidget()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet("background-color: #2a2f38;")
-        root.addWidget(sep)
+        # --- Tab 1: POV HUD ---
+        page_hud = QWidget()
+        ph_l = QVBoxLayout(page_hud)
+        ph_l.setContentsMargins(0, 0, 0, 0)
+        ph_l.setSpacing(7)
 
-        sec_hud = QLabel("POV HUD")
-        sec_hud.setProperty("class", "sec")
-        root.addWidget(sec_hud)
+        card_h_glob, chg_l = make_card()
+        _, self.sld_hud_alpha, self.lbl_hud_alpha_val = add_slider(
+            chg_l,
+            "HUD Opacity",
+            15,
+            95,
+            int(round(self.overlay.cfg["hud_alpha"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._set_hud_cfg("hud_alpha", round(v / 100.0, 2)),
+        )
+        ph_l.addWidget(card_h_glob)
 
+        card_h_keys, self.keys_card_layout = make_card()
         self.chk_keys = QCheckBox("Keystrokes")
+        self.chk_keys.setStyleSheet("font-weight: 600;")
+        self.keys_card_layout.addWidget(self.chk_keys)
+        self.lbl_keys_scale_name, self.sld_keys_scale, self.lbl_keys_scale_val = add_slider(
+            self.keys_card_layout,
+            "Scale",
+            50,
+            180,
+            int(round(self.overlay.cfg["keys_scale"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._on_hud_scale("keys_scale", v),
+        )
+        ph_l.addWidget(card_h_keys)
+
+        card_h_strafe, chs_l = make_card()
+        st_hdr = QHBoxLayout()
+        st_hdr.setSpacing(6)
         self.chk_strafe = QCheckBox("Velocity / Strafe")
+        self.chk_strafe.setStyleSheet("font-weight: 600;")
+        st_hdr.addWidget(self.chk_strafe, 1)
+        self._strafe_style_btns: dict[str, QPushButton] = {}
+        for st_key, st_label in (("gauge", "Gauge"), ("graph", "Graph")):
+            sb = QPushButton(st_label)
+            sb.setProperty("class", "segBtn")
+            sb.setFixedWidth(56)
+            sb.setCursor(Qt.PointingHandCursor)
+            sb.clicked.connect(lambda _=False, sk=st_key: self._on_strafe_style_changed(sk))
+            self._strafe_style_btns[st_key] = sb
+            st_hdr.addWidget(sb)
+        chs_l.addLayout(st_hdr)
+
+        self.lbl_strafe_scale_name, self.sld_strafe_scale, self.lbl_strafe_scale_val = add_slider(
+            chs_l,
+            "Scale",
+            50,
+            180,
+            int(round(self.overlay.cfg["strafe_scale"] * 100)),
+            lambda v: f"{v}%",
+            lambda v: self._on_hud_scale("strafe_scale", v),
+        )
+        sw_init = int(self.overlay.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(6)
+        self.lbl_sw = QLabel("Width")
+        self.lbl_sw.setFixedWidth(74)
+        self.sld_strafe_width = QSlider(Qt.Horizontal)
+        self.sld_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
+        self.sld_strafe_width.setValue(sw_init)
+        self.spn_strafe_width = QSpinBox()
+        self.spn_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
+        self.spn_strafe_width.setSuffix("px")
+        self.spn_strafe_width.setButtonSymbols(QSpinBox.NoButtons)
+        self.spn_strafe_width.setAlignment(Qt.AlignRight)
+        self.spn_strafe_width.setFixedWidth(48)
+        self.spn_strafe_width.setValue(sw_init)
+        self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
+        self.spn_strafe_width.valueChanged.connect(self._on_strafe_width)
+        sw_row.addWidget(self.lbl_sw)
+        sw_row.addWidget(self.sld_strafe_width, 1)
+        sw_row.addWidget(self.spn_strafe_width)
+        chs_l.addLayout(sw_row)
+
+        self.lbl_strafe_time_name, self.sld_strafe_time, self.lbl_strafe_time_val = add_slider(
+            chs_l,
+            "Time Window",
+            int(round(STRAFE_TIME_MIN * 10)),
+            int(round(STRAFE_TIME_MAX * 10)),
+            int(round(self.overlay.cfg["strafe_window_sec"] * 10)),
+            lambda v: f"{v / 10:.1f}s",
+            lambda v: self._set_hud_cfg("strafe_window_sec", round(v / 10.0, 1)),
+        )
+        ph_l.addWidget(card_h_strafe)
+
+        card_h_alerts, cha_l = make_card("Alerts & Radio")
         self.chk_flash = QCheckBox("Utility Hit")
         self.chk_flash.setToolTip("Show enemy Flash, HE Grenade, and Molotov/Incendiary hits.")
         self.chk_next_round = QCheckBox("Next Round")
         self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
         self.chk_nade_chat = QCheckBox("Utility Chat")
         self.chk_nade_chat.setToolTip("Simulate CS2 team radio chat (Smoke, Flash, HE, Molotov, Decoy, Planting, Defusing).")
-        hud_row = QHBoxLayout()
-        hud_row.addWidget(self.chk_keys, 1)
-        hud_row.addWidget(self.chk_strafe, 1)
-        root.addLayout(hud_row)
-
-        hud_row2 = QHBoxLayout()
-        hud_row2.addWidget(self.chk_flash, 1)
-        hud_row2.addWidget(self.chk_next_round, 1)
-        root.addLayout(hud_row2)
-
-        hud_row3 = QHBoxLayout()
-        hud_row3.addWidget(self.chk_nade_chat, 1)
-        root.addLayout(hud_row3)
-
-        strafe_style_row = QHBoxLayout()
-        lbl_strafe_style = QLabel("Velocity Style")
-        lbl_strafe_style.setMinimumWidth(78)
-        self.cmb_strafe_style = QComboBox()
-        self.cmb_strafe_style.addItem("Gauge", "gauge")
-        self.cmb_strafe_style.addItem("Graph", "graph")
-        self.cmb_strafe_style.currentIndexChanged.connect(self._on_strafe_style_changed)
-        strafe_style_row.addWidget(lbl_strafe_style)
-        strafe_style_row.addWidget(self.cmb_strafe_style, 1)
-        root.addLayout(strafe_style_row)
+        a_grid = QGridLayout()
+        a_grid.setContentsMargins(0, 0, 0, 0)
+        a_grid.setHorizontalSpacing(10)
+        a_grid.setVerticalSpacing(6)
+        a_grid.addWidget(self.chk_flash, 0, 0)
+        a_grid.addWidget(self.chk_next_round, 0, 1)
+        a_grid.addWidget(self.chk_nade_chat, 1, 0)
+        cha_l.addLayout(a_grid)
+        ph_l.addWidget(card_h_alerts)
+        ph_l.addStretch(1)
+        self.left_stack.addWidget(page_hud)
 
         for chk, key in (
             (self.chk_keys, "keys_enabled"),
@@ -3112,84 +3337,88 @@ class RadarSettingsWindow(QWidget):
             chk.setChecked(bool(self.overlay.cfg[key]))
             chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
 
-        self.sld_keys_scale, self.lbl_keys_scale_val = add_slider(
-            "Key Size",
-            50,
-            180,
-            int(round(self.overlay.cfg["keys_scale"] * 100)),
-            lambda v: f"{v}%",
-            lambda v: self._on_hud_scale("keys_scale", v),
-        )
-        self.sld_strafe_scale, self.lbl_strafe_scale_val = add_slider(
-            "Velocity Size",
-            50,
-            180,
-            int(round(self.overlay.cfg["strafe_scale"] * 100)),
-            lambda v: f"{v}%",
-            lambda v: self._on_hud_scale("strafe_scale", v),
-        )
-        sw_init = int(self.overlay.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))
-        sw_row = QHBoxLayout()
-        lbl_sw = QLabel("Graph Width")
-        lbl_sw.setMinimumWidth(78)
-        self.sld_strafe_width = QSlider(Qt.Horizontal)
-        self.sld_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
-        self.sld_strafe_width.setValue(sw_init)
-        self.spn_strafe_width = QSpinBox()
-        self.spn_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
-        self.spn_strafe_width.setSuffix("px")
-        self.spn_strafe_width.setButtonSymbols(QSpinBox.NoButtons)
-        self.spn_strafe_width.setAlignment(Qt.AlignRight)
-        self.spn_strafe_width.setFixedWidth(52)
-        self.spn_strafe_width.setValue(sw_init)
-        self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
-        self.spn_strafe_width.valueChanged.connect(self._on_strafe_width)
-        sw_row.addWidget(lbl_sw)
-        sw_row.addWidget(self.sld_strafe_width, 1)
-        sw_row.addWidget(self.spn_strafe_width)
-        root.addLayout(sw_row)
+        # --- Tab 2: Hotkeys ---
+        page_keys = QWidget()
+        pk_l = QVBoxLayout(page_keys)
+        pk_l.setContentsMargins(0, 0, 0, 0)
+        pk_l.setSpacing(8)
 
-        self.sld_hud_alpha, self.lbl_hud_alpha_val = add_slider(
-            "HUD Opacity",
-            15,
-            95,
-            int(round(self.overlay.cfg["hud_alpha"] * 100)),
-            lambda v: f"{v}%",
-            lambda v: self._set_hud_cfg("hud_alpha", round(v / 100.0, 2)),
-        )
-        self.sld_strafe_time, self.lbl_strafe_time_val = add_slider(
-            "Time Window",
-            int(round(STRAFE_TIME_MIN * 10)),
-            int(round(STRAFE_TIME_MAX * 10)),
-            int(round(self.overlay.cfg["strafe_window_sec"] * 10)),
-            lambda v: f"{v / 10:.1f}s",
-            lambda v: self._set_hud_cfg("strafe_window_sec", round(v / 10.0, 1)),
-        )
-
+        card_hk, chk_l = make_card("Global Shortcuts")
         self.btn_key_enemies = _HotkeyButton(self, "key_enemies")
         self.btn_key_settings = _HotkeyButton(self, "key_settings")
-        for label_txt, key_btn in (("Enemies Key", self.btn_key_enemies), ("Settings Key", self.btn_key_settings)):
+        for title_txt, desc_txt, key_btn in (
+            ("Toggle Enemies", "Show or hide unspotted enemies on radar", self.btn_key_enemies),
+            ("Settings / Save", "Unlock overlays to edit, or save & lock", self.btn_key_settings),
+        ):
             k_row = QHBoxLayout()
-            k_row.addWidget(QLabel(label_txt), 1)
+            k_row.setSpacing(8)
+            info_col = QVBoxLayout()
+            info_col.setSpacing(1)
+            lbl_t = QLabel(title_txt)
+            lbl_t.setStyleSheet("font-weight: 600;")
+            lbl_d = QLabel(desc_txt)
+            lbl_d.setProperty("class", "hint")
+            info_col.addWidget(lbl_t)
+            info_col.addWidget(lbl_d)
+            k_row.addLayout(info_col, 1)
             k_row.addWidget(key_btn)
-            root.addLayout(k_row)
+            chk_l.addLayout(k_row)
+        pk_l.addWidget(card_hk)
 
-        btn_row = QHBoxLayout()
+        card_cal, ccal_l = make_card("On-Screen Calibration")
+        for action_txt, detail_txt in (
+            ("Drag overlay", "Move position"),
+            ("Corner grip / Wheel", "Resize scale"),
+            ("Velocity side edges", "Adjust graph width"),
+        ):
+            c_row = QHBoxLayout()
+            c_row.setSpacing(6)
+            l_act = QLabel(action_txt)
+            l_act.setStyleSheet("color: #c8d0dc;")
+            l_det = QLabel(detail_txt)
+            l_det.setProperty("class", "hint")
+            l_det.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            c_row.addWidget(l_act)
+            c_row.addStretch(1)
+            c_row.addWidget(l_det)
+            ccal_l.addLayout(c_row)
+        pk_l.addWidget(card_cal)
+        pk_l.addStretch(1)
+        self.left_stack.addWidget(page_keys)
+
+        footer_bar = QFrame()
+        footer_bar.setObjectName("footerBar")
+        footer_l = QHBoxLayout(footer_bar)
+        footer_l.setContentsMargins(14, 8, 14, 8)
+        footer_l.setSpacing(8)
         self.done_btn = QPushButton()
+        self.done_btn.setProperty("class", "primary")
+        self.done_btn.setCursor(Qt.PointingHandCursor)
         self.done_btn.clicked.connect(self.overlay._toggle_calib_mode)
-        btn_row.addWidget(self.done_btn, 1)
+        footer_l.addWidget(self.done_btn, 1)
 
         quit_btn = QPushButton("Exit")
+        quit_btn.setFixedWidth(72)
+        quit_btn.setCursor(Qt.PointingHandCursor)
         quit_btn.setStyleSheet(
-            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: normal; }"
+            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: 500; padding: 5px 10px; }"
             "QPushButton:hover { background: #3a2326; border-color: #64383d; color: #f4d8da; }"
         )
         quit_btn.clicked.connect(self.overlay.quit_overlay)
-        btn_row.addWidget(quit_btn)
-        root.addLayout(btn_row)
+        footer_l.addWidget(quit_btn)
+        outer.addWidget(footer_bar)
 
-        self.setFixedWidth(284)
+        self._set_left_tab(0)
+        self.setFixedWidth(726)
         self.refresh_labels()
+
+    def _set_left_tab(self, idx: int):
+        idx = max(0, min(len(self._left_tab_btns) - 1, idx))
+        self.left_stack.setCurrentIndex(idx)
+        for i, btn in enumerate(self._left_tab_btns):
+            btn.setProperty("active", "true" if i == idx else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     def _toggle_mode(self):
         self.overlay.pov_mode = not self.overlay.pov_mode
@@ -3200,18 +3429,20 @@ class RadarSettingsWindow(QWidget):
         k_enemies = str(self.overlay.cfg.get("key_enemies", "F7"))
         k_settings = str(self.overlay.cfg.get("key_settings", "F8"))
         if self.overlay.pov_mode:
-            self.mode_btn.setText(f"Show Enemies: OFF ({k_enemies})")
+            self.mode_btn.setText(f"Enemies: OFF ({k_enemies})")
             self.mode_btn.setStyleSheet(
-                "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: normal; }"
-                "QPushButton:hover { background: #282d35; }"
+                "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; font-weight: 500; padding: 3px 9px; font-size: 11.5px; }"
+                "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
+                "QPushButton:disabled { background: #16181c; color: #5b626e; border-color: #232730; }"
             )
         else:
-            self.mode_btn.setText(f"Show Enemies: ON ({k_enemies})")
+            self.mode_btn.setText(f"Enemies: ON ({k_enemies})")
             self.mode_btn.setStyleSheet(
-                "QPushButton { background: #335d8a; border: 1px solid #487bb0; color: #f0f4f8; font-weight: 600; }"
+                "QPushButton { background: #335d8a; border: 1px solid #487bb0; color: #f0f4f8; font-weight: 600; padding: 3px 9px; font-size: 11.5px; }"
                 "QPushButton:hover { background: #3d6da1; }"
+                "QPushButton:disabled { background: #16181c; color: #5b626e; border-color: #232730; }"
             )
-        self.done_btn.setText(f"Lock ({k_settings})")
+        self.done_btn.setText(f"Save ({k_settings})")
         if not self.btn_key_enemies._capturing:
             self.btn_key_enemies.setText(k_enemies)
         if not self.btn_key_settings._capturing:
@@ -3219,6 +3450,9 @@ class RadarSettingsWindow(QWidget):
 
         for chk, key in (
             (self.chk_radar, "radar_enabled"),
+            (self.chk_rotate, "rotate"),
+            (self.chk_centered, "always_centered"),
+            (self.chk_square, "square"),
             (self.chk_stretch, "stretch_43"),
             (self.chk_utility, "radar_utility"),
             (self.chk_elev_arrows, "radar_elev_arrows"),
@@ -3235,6 +3469,7 @@ class RadarSettingsWindow(QWidget):
         radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
         for w in (
             self.mode_btn,
+            self.lbl_hud_color,
             self.chk_rotate,
             self.chk_centered,
             self.chk_square,
@@ -3242,12 +3477,39 @@ class RadarSettingsWindow(QWidget):
             self.chk_utility,
             self.chk_elev_arrows,
             self.cmb_hud_color,
+            self.lbl_size_name,
             self.sld_size,
+            self.lbl_size_val,
+            self.lbl_zoom_name,
             self.sld_zoom,
+            self.lbl_zoom_val,
+            self.lbl_icons_name,
             self.sld_icons,
+            self.lbl_icons_val,
+            self.lbl_opacity_name,
             self.sld_opacity,
+            self.lbl_opacity_val,
         ):
             w.setEnabled(radar_on)
+
+        keys_on = bool(self.overlay.cfg.get("keys_enabled", True))
+        for w in (self.lbl_keys_scale_name, self.sld_keys_scale, self.lbl_keys_scale_val):
+            w.setEnabled(keys_on)
+
+        strafe_on = bool(self.overlay.cfg.get("strafe_enabled", True))
+        for w in (
+            self.lbl_strafe_scale_name,
+            self.sld_strafe_scale,
+            self.lbl_strafe_scale_val,
+            self.lbl_sw,
+            self.sld_strafe_width,
+            self.spn_strafe_width,
+            self.lbl_strafe_time_name,
+            self.sld_strafe_time,
+            self.lbl_strafe_time_val,
+            *self._strafe_style_btns.values(),
+        ):
+            w.setEnabled(strafe_on)
 
         active_cid = self.overlay._active_hud_color_id()
         cmb_idx = self.cmb_hud_color.findData(active_cid)
@@ -3275,11 +3537,10 @@ class RadarSettingsWindow(QWidget):
         self.lbl_strafe_scale_val.setText(f"{ss_pct}%")
 
         s_style = str(self.overlay.cfg.get("strafe_style", "gauge"))
-        st_idx = self.cmb_strafe_style.findData(s_style)
-        if st_idx >= 0:
-            self.cmb_strafe_style.blockSignals(True)
-            self.cmb_strafe_style.setCurrentIndex(st_idx)
-            self.cmb_strafe_style.blockSignals(False)
+        for st_key, btn in self._strafe_style_btns.items():
+            btn.setProperty("active", "true" if st_key == s_style else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
         sw_val = max(
             STRAFE_WIDTH_MIN,
@@ -3317,9 +3578,11 @@ class RadarSettingsWindow(QWidget):
             self.overlay.update()
         elif key == "keys_enabled":
             self.overlay.keystroke_overlay.sync_calib_mode(self.overlay.calib_mode)
+            self.refresh_labels()
         elif key == "strafe_enabled":
             self.overlay.strafe_overlay.sync_calib_mode(self.overlay.calib_mode)
             self.overlay.keystroke_overlay.update()
+            self.refresh_labels()
         elif key == "flash_enabled":
             self.overlay.flash_overlay.sync_calib_mode(self.overlay.calib_mode)
         elif key == "next_round_enabled":
@@ -3335,13 +3598,13 @@ class RadarSettingsWindow(QWidget):
             self.overlay.cfg["hud_color"] = int(cid)
             self.overlay.update()
 
-    def _on_strafe_style_changed(self, idx: int):
-        style = self.cmb_strafe_style.itemData(idx)
+    def _on_strafe_style_changed(self, style: str):
         if style in STRAFE_STYLES:
             self.overlay.cfg["strafe_style"] = str(style)
             self.overlay.strafe_overlay.apply_scale()
             self.overlay._refresh_hud_overlays()
             self.overlay.strafe_overlay.update()
+            self.refresh_labels()
 
     def _set_cfg(self, key: str, val):
         self.overlay.cfg[key] = val
@@ -3380,11 +3643,31 @@ class RadarSettingsWindow(QWidget):
         self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
         self.overlay.update()
 
+    def populate_players(self, players: list[dict]):
+        self.remote_panel.populate_players(players)
+
+    def refresh_state(self):
+        self.remote_panel.refresh_state()
+
+    def refresh_info(self):
+        self.remote_panel.refresh_info()
+
+    def refresh_voice_ui(self):
+        self.remote_panel.refresh_voice_ui()
+
     def position_center(self):
-        screen = _primary_screen_geom()
+        cs_rect = find_cs2_client_rect()
+        if cs_rect:
+            rx, ry, rw, rh, _ = cs_rect
+        else:
+            sg = _primary_screen_geom()
+            rx, ry, rw, rh = sg.left(), sg.top(), sg.width(), sg.height()
         self.adjustSize()
-        x = screen.left() + (screen.width() - self.width()) // 2
-        y = screen.top() + (screen.height() - self.height()) // 2
+        x = rx + max(0, (rw - self.width()) // 2)
+        y = ry + max(0, (rh - self.height()) // 2)
+        screen = _primary_screen_geom()
+        x = max(screen.left(), min(x, screen.right() + 1 - self.width()))
+        y = max(screen.top(), min(y, screen.bottom() + 1 - self.height()))
         self.move(x, y)
         self._positioned_once = True
 
@@ -3400,63 +3683,26 @@ class RadarSettingsWindow(QWidget):
         self._drag_origin = None
 
 
-class DemoRemoteWindow(QWidget):
-    def __init__(self, overlay: "TruePovOverlay"):
-        super().__init__()
+class DemoRemotePanel(QWidget):
+    def __init__(self, overlay: "TruePovOverlay", parent: QWidget | None = None):
+        super().__init__(parent)
         self.overlay = overlay
-        self._positioned_once = False
-        self._drag_origin = None
         self._last_info_text: str | None = None
+        self._last_info_kind: str | None = None
         self._feedback_text = ""
         self._feedback_until = 0.0
         self._mixer_rows: dict[int, tuple[QLabel, QLabel, str, QPushButton, QPushButton]] = {}
         self._last_voice_ui_sig: tuple | None = None
 
         self.setObjectName("remoteRoot")
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setStyleSheet(
             """
-            QWidget#remoteRoot {
-                background-color: #15171a;
-                border: 1px solid #2c313a;
+            QWidget#remoteRoot QPushButton[class="navBtn"] {
+                background: #16191e; border: 1px solid #2e343f; border-radius: 4px;
+                padding: 5px 8px; color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 11.5px; font-weight: 600;
             }
-            QLabel, QCheckBox {
-                background: transparent;
-                color: #dcdfe4;
-                font-family: "Segoe UI", sans-serif;
-                font-size: 12px;
-            }
-            QLabel.title { font-size: 12px; font-weight: 600; color: #e4e8ee; }
-            QLabel.sec { font-size: 11px; font-weight: 600; color: #8c96a6; }
-            QPushButton {
-                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
-                padding: 5px 10px; color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
-            }
-            QPushButton:hover { background: #282d35; border-color: #487bb0; }
-            QPushButton:disabled { background: #181b20; color: #5b626e; border-color: #252932; }
-            QCheckBox { spacing: 5px; }
-            QComboBox {
-                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
-                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
-                padding: 3px 8px; min-height: 18px;
-            }
-            QComboBox:hover { border-color: #487bb0; }
-            QComboBox:disabled { background: #181b20; color: #7c8594; border-color: #252932; }
-            QComboBox::drop-down { border: none; width: 18px; }
-            QComboBox QAbstractItemView {
-                background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
-                selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
-            }
-            QSpinBox {
-                background: #1f2329; border: 1px solid #303640; border-radius: 4px;
-                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
-                padding: 2px 6px; min-height: 18px;
-                selection-background-color: #335d8a; selection-color: #f0f4f8;
-            }
-            QSpinBox:hover, QSpinBox:focus { border-color: #487bb0; }
-            QSpinBox::up-button, QSpinBox::down-button {
-                subcontrol-origin: border; width: 0px; height: 0px; border: none;
-            }
+            QWidget#remoteRoot QPushButton[class="navBtn"]:hover { background: #232832; border-color: #487bb0; color: #f2f6fb; }
+            QWidget#remoteRoot QPushButton[class="navBtn"]:disabled { background: #16181c; color: #525965; border-color: #22262e; }
             QScrollArea#voiceMixerScroll, QWidget#voiceMixerBody {
                 background: transparent;
                 border: none;
@@ -3478,55 +3724,77 @@ class DemoRemoteWindow(QWidget):
         )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        hdr = QLabel("Demo Remote")
-        hdr.setProperty("class", "title")
-        hdr.setCursor(Qt.SizeAllCursor)
-        root.addWidget(hdr)
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(6)
+        hdr = QLabel("DEMO REMOTE")
+        hdr.setProperty("class", "paneHdr")
+        hdr_row.addWidget(hdr)
+        hdr_row.addStretch(1)
+        self.info_lbl = QLabel("")
+        self.info_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.info_lbl.setMinimumHeight(18)
+        hdr_row.addWidget(self.info_lbl)
+        root.addLayout(hdr_row)
 
-        lock_row = QHBoxLayout()
-        self.chk_player_lock = QCheckBox("Player Lock")
-        self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
-        self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
-        lock_row.addWidget(self.chk_player_lock)
-        lock_row.addStretch(1)
-        root.addLayout(lock_row)
+        def make_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
+            card = QFrame()
+            card.setProperty("class", "card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(10, 7, 10, 7)
+            cl.setSpacing(5)
+            if title:
+                tl = QLabel(title)
+                tl.setProperty("class", "cardTitle")
+                cl.addWidget(tl)
+            return card, cl
 
-        self.cmb_lock_player = QComboBox()
-        self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
-        root.addWidget(self.cmb_lock_player)
+        # Always-visible Quick Transport card
+        card_nav, cnav_l = make_card("Quick Transport")
+        nav_grid = QGridLayout()
+        nav_grid.setContentsMargins(0, 0, 0, 0)
+        nav_grid.setHorizontalSpacing(6)
+        nav_grid.setVerticalSpacing(5)
 
-        death_delay_row = QHBoxLayout()
-        lbl_delay = QLabel("Death Wait")
-        lbl_delay.setStyleSheet("color: #8c96a6; font-size: 11px;")
-        death_delay_row.addWidget(lbl_delay)
-        death_delay_row.addStretch(1)
+        self.btn_prev_round = QPushButton("◀ Prev Round")
+        self.btn_prev_round.setProperty("class", "navBtn")
+        self.btn_prev_round.setCursor(Qt.PointingHandCursor)
+        self.btn_prev_round.clicked.connect(lambda: self._on_remote_round(-1))
 
-        self.cmb_lock_delay = QComboBox()
-        self.cmb_lock_delay.setFixedWidth(116)
-        self.cmb_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
-        for sec in range(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX + 1):
-            label = "0s (Instant)" if sec == 0 else f"{sec}s"
-            self.cmb_lock_delay.addItem(label, sec)
-        d_idx = self.cmb_lock_delay.findData(
-            int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
-        )
-        if d_idx >= 0:
-            self.cmb_lock_delay.setCurrentIndex(d_idx)
-        self.cmb_lock_delay.currentIndexChanged.connect(self._on_player_lock_changed)
-        death_delay_row.addWidget(self.cmb_lock_delay)
-        root.addLayout(death_delay_row)
+        self.btn_next_round = QPushButton("Next Round ▶")
+        self.btn_next_round.setProperty("class", "navBtn")
+        self.btn_next_round.setCursor(Qt.PointingHandCursor)
+        self.btn_next_round.clicked.connect(lambda: self._on_remote_round(1))
+
+        self.btn_prev_kill = QPushButton("◀ Prev Kill")
+        self.btn_prev_kill.setProperty("class", "navBtn")
+        self.btn_prev_kill.setCursor(Qt.PointingHandCursor)
+        self.btn_prev_kill.setToolTip("Jump to previous kill of locked player")
+        self.btn_prev_kill.clicked.connect(lambda: self._on_remote_kill(-1))
+
+        self.btn_next_kill = QPushButton("Next Kill ▶")
+        self.btn_next_kill.setProperty("class", "navBtn")
+        self.btn_next_kill.setCursor(Qt.PointingHandCursor)
+        self.btn_next_kill.setToolTip("Jump to next kill of locked player")
+        self.btn_next_kill.clicked.connect(lambda: self._on_remote_kill(1))
+
+        nav_grid.addWidget(self.btn_prev_round, 0, 0)
+        nav_grid.addWidget(self.btn_next_round, 0, 1)
+        nav_grid.addWidget(self.btn_prev_kill, 1, 0)
+        nav_grid.addWidget(self.btn_next_kill, 1, 1)
+        cnav_l.addLayout(nav_grid)
 
         round_lead_row = QHBoxLayout()
+        round_lead_row.setSpacing(6)
         lbl_round_lead = QLabel("Round Start")
-        lbl_round_lead.setStyleSheet("color: #8c96a6; font-size: 11px;")
+        lbl_round_lead.setStyleSheet("color: #9aa4b2; font-size: 11.5px;")
         round_lead_row.addWidget(lbl_round_lead)
         round_lead_row.addStretch(1)
 
         self.cmb_round_lead = QComboBox()
-        self.cmb_round_lead.setFixedWidth(116)
+        self.cmb_round_lead.setFixedWidth(124)
         self.cmb_round_lead.addItem("Auto", PLAYER_LOCK_ROUND_LEAD_AUTO)
         self.cmb_round_lead.setItemData(0, PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP, Qt.ToolTipRole)
         for sec in range(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX + 1):
@@ -3545,21 +3813,81 @@ class DemoRemoteWindow(QWidget):
         self._update_round_lead_tooltip()
         self.cmb_round_lead.currentIndexChanged.connect(self._on_player_lock_changed)
         round_lead_row.addWidget(self.cmb_round_lead)
-        root.addLayout(round_lead_row)
+        cnav_l.addLayout(round_lead_row)
+        root.addWidget(card_nav)
 
-        save_skip_row = QHBoxLayout()
-        self.chk_save_skip = QCheckBox("Auto Skip Save Round")
+        # Sub-tabs: Player Lock | Voice
+        sub_tab_bar = QFrame()
+        sub_tab_bar.setProperty("class", "tabBar")
+        stb_l = QHBoxLayout(sub_tab_bar)
+        stb_l.setContentsMargins(3, 3, 3, 3)
+        stb_l.setSpacing(3)
+        self._remote_tab_btns: list[QPushButton] = []
+        self.remote_stack = QStackedWidget()
+        for idx, t_label in enumerate(("Player Lock", "Voice")):
+            tb = QPushButton(t_label)
+            tb.setProperty("class", "tabBtn")
+            tb.setCursor(Qt.PointingHandCursor)
+            tb.clicked.connect(lambda _=False, i=idx: self._set_remote_tab(i))
+            self._remote_tab_btns.append(tb)
+            stb_l.addWidget(tb, 1)
+        root.addWidget(sub_tab_bar)
+        root.addWidget(self.remote_stack, 1)
+
+        # --- Sub-Tab 0: Player Lock ---
+        page_lock = QWidget()
+        pl_l = QVBoxLayout(page_lock)
+        pl_l.setContentsMargins(0, 0, 0, 0)
+        pl_l.setSpacing(8)
+
+        card_target, ctar_l = make_card("Target Player")
+        self.chk_player_lock = QCheckBox("Enable Player Lock")
+        self.chk_player_lock.setStyleSheet("font-weight: 600;")
+        self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
+        self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
+        ctar_l.addWidget(self.chk_player_lock)
+
+        lock_hint = QLabel("Auto-spectate selected player & skip round downtime")
+        lock_hint.setProperty("class", "hint")
+        ctar_l.addWidget(lock_hint)
+
+        self.cmb_lock_player = QComboBox()
+        self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
+        ctar_l.addWidget(self.cmb_lock_player)
+        pl_l.addWidget(card_target)
+
+        card_rules, crul_l = make_card("Auto-Skip Rules")
+        death_delay_row = QHBoxLayout()
+        death_delay_row.setSpacing(6)
+        self.lbl_lock_delay = QLabel("Death Wait")
+        self.lbl_lock_delay.setStyleSheet("color: #9aa4b2; font-size: 11.5px;")
+        death_delay_row.addWidget(self.lbl_lock_delay)
+        death_delay_row.addStretch(1)
+
+        self.cmb_lock_delay = QComboBox()
+        self.cmb_lock_delay.setFixedWidth(124)
+        self.cmb_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
+        for sec in range(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX + 1):
+            label = "0s (Instant)" if sec == 0 else f"{sec}s"
+            self.cmb_lock_delay.addItem(label, sec)
+        d_idx = self.cmb_lock_delay.findData(
+            int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
+        )
+        if d_idx >= 0:
+            self.cmb_lock_delay.setCurrentIndex(d_idx)
+        self.cmb_lock_delay.currentIndexChanged.connect(self._on_player_lock_changed)
+        death_delay_row.addWidget(self.cmb_lock_delay)
+        crul_l.addLayout(death_delay_row)
+
+        self.chk_save_skip = QCheckBox("Skip Own Save Round")
         self.chk_save_skip.setToolTip(
             "Skip long save-round waits (to next round or upcoming kill/fight/death). Click the countdown banner to cancel."
         )
         self.chk_save_skip.setChecked(bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)))
         self.chk_save_skip.toggled.connect(self._on_player_lock_changed)
-        save_skip_row.addWidget(self.chk_save_skip)
-        save_skip_row.addStretch(1)
-        root.addLayout(save_skip_row)
+        crul_l.addWidget(self.chk_save_skip)
 
-        enemy_save_row = QHBoxLayout()
-        self.chk_enemy_save_skip = QCheckBox("Auto Skip Enemy Save")
+        self.chk_enemy_save_skip = QCheckBox("Skip Enemy Save Round")
         self.chk_enemy_save_skip.setToolTip(
             "Also skip long quiet waits when the enemy team is saving while your team wins. Click the banner to cancel."
         )
@@ -3567,68 +3895,20 @@ class DemoRemoteWindow(QWidget):
             bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
         )
         self.chk_enemy_save_skip.toggled.connect(self._on_player_lock_changed)
-        enemy_save_row.addWidget(self.chk_enemy_save_skip)
-        enemy_save_row.addStretch(1)
-        root.addLayout(enemy_save_row)
+        crul_l.addWidget(self.chk_enemy_save_skip)
+        pl_l.addWidget(card_rules)
+        pl_l.addStretch(1)
+        self.remote_stack.addWidget(page_lock)
 
-        round_row = QHBoxLayout()
-        self.btn_prev_round = QPushButton("◀ Round")
-        self.btn_prev_round.clicked.connect(lambda: self._on_remote_round(-1))
-        round_row.addWidget(self.btn_prev_round, 1)
+        # --- Sub-Tab 1: Voice ---
+        page_voice = QWidget()
+        pv_l = QVBoxLayout(page_voice)
+        pv_l.setContentsMargins(0, 0, 0, 0)
+        pv_l.setSpacing(6)
 
-        self.btn_next_round = QPushButton("Round ▶")
-        self.btn_next_round.clicked.connect(lambda: self._on_remote_round(1))
-        round_row.addWidget(self.btn_next_round, 1)
-        root.addLayout(round_row)
-
-        kill_row = QHBoxLayout()
-        self.btn_prev_kill = QPushButton("◀ Kill")
-        self.btn_prev_kill.setToolTip("Jump to previous kill of locked player")
-        self.btn_prev_kill.clicked.connect(lambda: self._on_remote_kill(-1))
-        kill_row.addWidget(self.btn_prev_kill, 1)
-
-        self.btn_next_kill = QPushButton("Kill ▶")
-        self.btn_next_kill.setToolTip("Jump to next kill of locked player")
-        self.btn_next_kill.clicked.connect(lambda: self._on_remote_kill(1))
-        kill_row.addWidget(self.btn_next_kill, 1)
-        root.addLayout(kill_row)
-
-        self.info_lbl = QLabel("")
-        self.info_lbl.setAlignment(Qt.AlignCenter)
-        self.info_lbl.setMinimumHeight(16)
-        self.info_lbl.setStyleSheet("color: #9aa4b2; font-size: 11px;")
-        root.addWidget(self.info_lbl)
-
-        sep_voice = QWidget()
-        sep_voice.setFixedHeight(1)
-        sep_voice.setStyleSheet("background-color: #2a2f38;")
-        root.addWidget(sep_voice)
-
-        voice_hdr_row = QHBoxLayout()
-        voice_hdr_row.setSpacing(6)
-        sec_voice = QLabel("Voice")
-        sec_voice.setProperty("class", "sec")
-        voice_hdr_row.addWidget(sec_voice)
-        self.voice_status_lbl = QLabel("")
-        self.voice_status_lbl.setStyleSheet("color: #8c96a6; font-size: 11px;")
-        voice_hdr_row.addWidget(self.voice_status_lbl, 1)
-        self.btn_voice_reset = QPushButton("Reset")
-        self.btn_voice_reset.setToolTip("Clear all Mute / Solo overrides")
-        self.btn_voice_reset.setCursor(Qt.PointingHandCursor)
-        self.btn_voice_reset.setStyleSheet(
-            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #b8c2d0; padding: 2px 7px; font-size: 11px; }"
-            "QPushButton:hover { background: #282d35; border-color: #487bb0; color: #f0f4f8; }"
-            "QPushButton:disabled { background: #181b20; color: #4c535e; border-color: #22262e; }"
-        )
-        self.btn_voice_reset.clicked.connect(self.overlay.clear_voice_mixer)
-        voice_hdr_row.addWidget(self.btn_voice_reset)
-        root.addLayout(voice_hdr_row)
-
+        card_comms, ccm_l = make_card("Comms")
         voice_row = QHBoxLayout()
         voice_row.setSpacing(4)
-        lbl_comms = QLabel("Comms")
-        lbl_comms.setMinimumWidth(48)
-        voice_row.addWidget(lbl_comms)
         self._voice_mode_btns: dict[str, QPushButton] = {}
         for v_mode, v_label, v_tip in (
             ("off", "Off", "Disable demo voice chat"),
@@ -3636,22 +3916,23 @@ class DemoRemoteWindow(QWidget):
             ("all", "All", "Listen to all players on both teams"),
         ):
             btn = QPushButton(v_label)
+            btn.setProperty("class", "segBtn")
             btn.setToolTip(v_tip)
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda _=False, m=v_mode: self.overlay.set_voice_mode(m))
             self._voice_mode_btns[v_mode] = btn
             voice_row.addWidget(btn, 1)
-        root.addLayout(voice_row)
+        ccm_l.addLayout(voice_row)
 
+        reaction_row = QHBoxLayout()
+        reaction_row.setSpacing(6)
         self.chk_voice_hud = QCheckBox("Speaker HUD")
         self.chk_voice_hud.setToolTip("Show bottom-left speaker indicator (drag or scroll in Settings to move/resize).")
         self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
         self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
-        root.addWidget(self.chk_voice_hud)
+        reaction_row.addWidget(self.chk_voice_hud)
 
-        reaction_row = QHBoxLayout()
-        reaction_row.setSpacing(6)
-        self.chk_voice_reaction = QCheckBox("Enemy Reaction")
+        self.chk_voice_reaction = QCheckBox("Kill Reaction")
         self.chk_voice_reaction.setToolTip(
             "Briefly unmute enemies you kill in Team mode to hear their reaction."
         )
@@ -3660,7 +3941,7 @@ class DemoRemoteWindow(QWidget):
         reaction_row.addWidget(self.chk_voice_reaction, 1)
 
         self.cmb_voice_reaction_sec = QComboBox()
-        self.cmb_voice_reaction_sec.setFixedWidth(68)
+        self.cmb_voice_reaction_sec.setFixedWidth(56)
         self.cmb_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy.")
         for sec in range(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX + 1):
             self.cmb_voice_reaction_sec.addItem(f"{sec}s", sec)
@@ -3671,7 +3952,45 @@ class DemoRemoteWindow(QWidget):
             self.cmb_voice_reaction_sec.setCurrentIndex(r_idx)
         self.cmb_voice_reaction_sec.currentIndexChanged.connect(self._on_voice_reaction_sec_changed)
         reaction_row.addWidget(self.cmb_voice_reaction_sec)
-        root.addLayout(reaction_row)
+        ccm_l.addLayout(reaction_row)
+        pv_l.addWidget(card_comms)
+
+        card_mixer, cmx_l = make_card()
+        cmx_l.setSpacing(4)
+        voice_hdr_row = QHBoxLayout()
+        voice_hdr_row.setSpacing(6)
+        sec_voice = QLabel("Player Mixer")
+        sec_voice.setProperty("class", "cardTitle")
+        voice_hdr_row.addWidget(sec_voice)
+        self.voice_status_lbl = QLabel("")
+        self.voice_status_lbl.setStyleSheet("color: #8c96a6; font-size: 10.5px;")
+        voice_hdr_row.addWidget(self.voice_status_lbl, 1)
+        self.btn_voice_reset = QPushButton("Reset")
+        self.btn_voice_reset.setToolTip("Clear all Mute / Solo overrides")
+        self.btn_voice_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_voice_reset.setStyleSheet(
+            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; padding: 1px 8px; font-size: 10.5px; }"
+            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
+            "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
+        )
+        self.btn_voice_reset.clicked.connect(self.overlay.clear_voice_mixer)
+        voice_hdr_row.addWidget(self.btn_voice_reset)
+        cmx_l.addLayout(voice_hdr_row)
+
+        col_hdr_row = QHBoxLayout()
+        col_hdr_row.setContentsMargins(2, 0, 8, 0)
+        col_hdr_row.setSpacing(5)
+        lbl_pl_col = QLabel("Player")
+        lbl_pl_col.setStyleSheet("color: #6b7380; font-size: 10px; font-weight: 600;")
+        col_hdr_row.addWidget(lbl_pl_col, 1)
+        for ch_txt, ch_tip in (("M", "Mute"), ("S", "Solo")):
+            ch_lbl = QLabel(ch_txt)
+            ch_lbl.setFixedWidth(22)
+            ch_lbl.setAlignment(Qt.AlignCenter)
+            ch_lbl.setToolTip(ch_tip)
+            ch_lbl.setStyleSheet("color: #6b7380; font-size: 10px; font-weight: 700;")
+            col_hdr_row.addWidget(ch_lbl)
+        cmx_l.addLayout(col_hdr_row)
 
         self.voice_scroll = QScrollArea()
         self.voice_scroll.setObjectName("voiceMixerScroll")
@@ -3679,16 +3998,45 @@ class DemoRemoteWindow(QWidget):
         self.voice_scroll.setFrameShape(QFrame.NoFrame)
         self.voice_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.voice_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.voice_scroll.setFixedHeight(132)
         self._mixer_body = QWidget()
         self._mixer_body.setObjectName("voiceMixerBody")
         self._mixer_layout = QVBoxLayout(self._mixer_body)
-        self._mixer_layout.setContentsMargins(0, 2, 2, 2)
+        self._mixer_layout.setContentsMargins(0, 1, 2, 1)
         self._mixer_layout.setSpacing(2)
         self.voice_scroll.setWidget(self._mixer_body)
-        root.addWidget(self.voice_scroll)
+        cmx_l.addWidget(self.voice_scroll)
+        pv_l.addWidget(card_mixer)
+        self.remote_stack.addWidget(page_voice)
 
-        self.setFixedWidth(284)
+        self._set_remote_tab(0)
+        self.setFixedWidth(338)
         self.populate_players(self.overlay.players)
+
+    def _set_remote_tab(self, idx: int):
+        idx = max(0, min(len(self._remote_tab_btns) - 1, idx))
+        self.remote_stack.setCurrentIndex(idx)
+        for i, btn in enumerate(self._remote_tab_btns):
+            btn.setProperty("active", "true" if i == idx else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _refresh_tab_badges(self):
+        lock_on = bool(self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
+        self._remote_tab_btns[0].setText("Player Lock · ON" if lock_on else "Player Lock")
+
+        vmode = str(self.overlay.cfg.get("voice_mode", "team"))
+        solo = self.overlay._voice_solo
+        muted = self.overlay._voice_muted
+        if solo:
+            v_badge = f"Solo ({len(solo)})"
+        elif vmode == "off":
+            v_badge = "Off"
+        elif vmode == "all":
+            v_badge = f"All (-{len(muted)})" if muted else "All"
+        else:
+            v_badge = f"Team (-{len(muted)})" if muted else "Team"
+        self._remote_tab_btns[1].setText(f"Voice · {v_badge}")
 
     def _rebuild_voice_mixer(self, players: list[dict]):
         while self._mixer_layout.count():
@@ -3705,24 +4053,33 @@ class DemoRemoteWindow(QWidget):
                 else "No players found"
             )
             empty_lbl = QLabel(msg)
-            empty_lbl.setStyleSheet("color: #6b7380; font-size: 11px; padding: 4px 2px;")
+            empty_lbl.setAlignment(Qt.AlignCenter)
+            empty_lbl.setStyleSheet("color: #6b7380; font-size: 11px; padding: 24px 4px;")
             self._mixer_layout.addWidget(empty_lbl)
-            self.voice_scroll.setFixedHeight(28)
+            self._mixer_layout.addStretch(1)
             return
 
         ct_list = sorted((p for p in players if int(p.get("init_team", 0)) == 3), key=lambda p: str(p.get("name", "")).lower())
         t_list = sorted((p for p in players if int(p.get("init_team", 0)) == 2), key=lambda p: str(p.get("name", "")).lower())
         other_list = sorted((p for p in players if int(p.get("init_team", 0)) not in (2, 3)), key=lambda p: str(p.get("name", "")).lower())
-        groups = [g for g in (ct_list, t_list, other_list) if g]
+        groups = [
+            ("COUNTER-TERRORISTS", "#7ab3ea", ct_list),
+            ("TERRORISTS", "#e3b859", t_list),
+            ("OTHER", "#8c96a6", other_list),
+        ]
+        groups = [(title, col, grp) for title, col, grp in groups if grp]
 
-        row_count = 0
-        gap_count = max(0, len(groups) - 1)
-        for g_idx, grp in enumerate(groups):
+        for g_idx, (grp_title, grp_col, grp) in enumerate(groups):
             if g_idx > 0:
                 spacer = QWidget()
                 spacer.setFixedHeight(4)
                 spacer.setStyleSheet("background: transparent;")
                 self._mixer_layout.addWidget(spacer)
+            grp_lbl = QLabel(grp_title)
+            grp_lbl.setStyleSheet(
+                f"color: {grp_col}; font-size: 9.5px; font-weight: 700; padding: 1px 2px;"
+            )
+            self._mixer_layout.addWidget(grp_lbl)
             for p in grp:
                 p_idx = int(p.get("idx", 0))
                 raw_name = str(p.get("name", "Player"))
@@ -3742,7 +4099,7 @@ class DemoRemoteWindow(QWidget):
                 name_font.setPixelSize(11)
                 name_font.setWeight(QFont.DemiBold)
                 name_lbl.setFont(name_font)
-                elided_name = QFontMetrics(name_font).elidedText(raw_name, Qt.ElideRight, 180)
+                elided_name = QFontMetrics(name_font).elidedText(raw_name, Qt.ElideRight, 210)
                 name_lbl.setText(elided_name)
                 if elided_name != raw_name:
                     name_lbl.setToolTip(raw_name)
@@ -3764,10 +4121,7 @@ class DemoRemoteWindow(QWidget):
 
                 self._mixer_layout.addWidget(row_w)
                 self._mixer_rows[p_idx] = (dot_lbl, name_lbl, elided_name, btn_m, btn_s)
-                row_count += 1
-
-        content_h = row_count * 23 + gap_count * 6 + 6
-        self.voice_scroll.setFixedHeight(min(252, max(28, content_h)))
+        self._mixer_layout.addStretch(1)
 
     def _on_voice_reaction_sec_changed(self):
         val = self.cmb_voice_reaction_sec.currentData()
@@ -3808,21 +4162,16 @@ class DemoRemoteWindow(QWidget):
         self._last_voice_ui_sig = sig
 
         for m_key, btn in self._voice_mode_btns.items():
-            if m_key == vmode and not (solo and m_key != "off"):
+            btn.setProperty("active", "true" if (m_key == vmode and not (solo and m_key != "off")) else "false")
+            if m_key == vmode and (solo and m_key != "off"):
                 btn.setStyleSheet(
-                    "QPushButton { background: #335d8a; border: 1px solid #487bb0; color: #f0f4f8; font-weight: 600; padding: 3px 6px; }"
-                    "QPushButton:hover { background: #3d6da1; }"
-                )
-            elif m_key == vmode:
-                btn.setStyleSheet(
-                    "QPushButton { background: #26394d; border: 1px solid #3c5b7c; color: #c8d6e5; font-weight: 600; padding: 3px 6px; }"
-                    "QPushButton:hover { background: #2f465e; }"
+                    "QPushButton { background: #223244; border: 1px solid #35506d; color: #b8c8da; font-weight: 600; padding: 3px 6px; font-size: 11px; }"
+                    "QPushButton:hover { background: #2a3e54; }"
                 )
             else:
-                btn.setStyleSheet(
-                    "QPushButton { background: #1f2329; border: 1px solid #303640; color: #b8c2d0; font-weight: normal; padding: 3px 6px; }"
-                    "QPushButton:hover { background: #282d35; border-color: #487bb0; }"
-                )
+                btn.setStyleSheet("")
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
 
         self.chk_voice_hud.blockSignals(True)
         self.chk_voice_hud.setChecked(hud_on)
@@ -3866,6 +4215,7 @@ class DemoRemoteWindow(QWidget):
             "QPushButton:hover { background: #bf8d28; }"
         )
 
+        self._refresh_tab_badges()
         init_teams = {int(p["idx"]): int(p.get("init_team", 0)) for p in self.overlay.players}
         for p_idx, (dot_lbl, name_lbl, _, btn_m, btn_s) in self._mixer_rows.items():
             if p_idx in meta:
@@ -4004,6 +4354,9 @@ class DemoRemoteWindow(QWidget):
         has_kills = lock_active and self.overlay.locked_kill_count() > 0
         self.btn_prev_kill.setEnabled(has_kills)
         self.btn_next_kill.setEnabled(has_kills)
+        for w in (self.lbl_lock_delay, self.cmb_lock_delay, self.chk_save_skip, self.chk_enemy_save_skip):
+            w.setEnabled(lock_active)
+        self._refresh_tab_badges()
 
     def _set_feedback(self, text: str, duration: float = 1.8):
         self._feedback_text = text
@@ -4014,6 +4367,7 @@ class DemoRemoteWindow(QWidget):
         now = time.monotonic()
         if self._feedback_text and now < self._feedback_until:
             text = self._feedback_text
+            kind = "feedback"
         else:
             self._feedback_text = ""
             self._feedback_until = 0.0
@@ -4024,10 +4378,34 @@ class DemoRemoteWindow(QWidget):
             kill_info = self.overlay.current_locked_kill_info()
             if kill_info is not None:
                 parts.append(f"Kill {kill_info[0]} / {kill_info[1]}")
-            text = "  ·  ".join(parts)
-        if text != self._last_info_text:
+            if parts:
+                text = "  ·  ".join(parts)
+                kind = "live"
+            elif getattr(self.overlay, "_is_preview", False):
+                text = "Preview Mode"
+                kind = "idle"
+            else:
+                text = "Ready"
+                kind = "idle"
+        if text != self._last_info_text or kind != self._last_info_kind:
             self._last_info_text = text
+            self._last_info_kind = kind
             self.info_lbl.setText(text)
+            if kind == "feedback":
+                self.info_lbl.setStyleSheet(
+                    "background: #2b2217; border: 1px solid #6b4d25; border-radius: 4px; "
+                    "padding: 1px 7px; color: #f0b36a; font-size: 10.5px; font-weight: 600;"
+                )
+            elif kind == "live":
+                self.info_lbl.setStyleSheet(
+                    "background: #1a2634; border: 1px solid #2d4663; border-radius: 4px; "
+                    "padding: 1px 7px; color: #b8d2ef; font-size: 10.5px; font-weight: 600;"
+                )
+            else:
+                self.info_lbl.setStyleSheet(
+                    "background: #181b21; border: 1px solid #272d37; border-radius: 4px; "
+                    "padding: 1px 7px; color: #8c96a6; font-size: 10.5px; font-weight: 500;"
+                )
 
     def refresh_state(self):
         delay_sec = max(
@@ -4083,27 +4461,6 @@ class DemoRemoteWindow(QWidget):
             self.refresh_info()
         else:
             self._set_feedback("No next kill" if delta > 0 else "No previous kill")
-
-    def position_beside(self, settings_win: RadarSettingsWindow):
-        screen = _primary_screen_geom()
-        self.adjustSize()
-        x = settings_win.x() + settings_win.width() + 12
-        if x + self.width() > screen.right() + 1:
-            x = max(screen.left(), settings_win.x() - self.width() - 12)
-        y = max(screen.top(), min(settings_win.y(), screen.bottom() + 1 - self.height()))
-        self.move(x, y)
-        self._positioned_once = True
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, event):
-        if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
-            self.move(event.globalPosition().toPoint() - self._drag_origin)
-
-    def mouseReleaseEvent(self, event):
-        self._drag_origin = None
 
 
 class TruePovOverlay(QWidget):
@@ -4312,7 +4669,6 @@ class TruePovOverlay(QWidget):
         self.next_round_overlay = NextRoundOverlay(self)
         self.nade_chat_overlay = NadeChatOverlay(self)
         self.settings_win = RadarSettingsWindow(self)
-        self.remote_win = DemoRemoteWindow(self)
         int(self.winId())
         if self.cfg.get("radar_enabled", True) and not self._is_preview:
             self.show()
@@ -5803,7 +6159,6 @@ class TruePovOverlay(QWidget):
         self._unregister_hotkeys()
         self.netcon.stop_and_restore()
         self.settings_win.close()
-        self.remote_win.close()
         self.keystroke_overlay.close()
         self.strafe_overlay.close()
         self.flash_overlay.close()
@@ -5814,22 +6169,7 @@ class TruePovOverlay(QWidget):
         QApplication.quit()
 
     def _position_calib_windows(self):
-        cs_rect = find_cs2_client_rect()
-        if cs_rect:
-            rx, ry, rw, rh, _ = cs_rect
-        else:
-            sg = _primary_screen_geom()
-            rx, ry, rw, rh = sg.left(), sg.top(), sg.width(), sg.height()
-        self.settings_win.adjustSize()
-        self.remote_win.adjustSize()
-        gap = 12
-        total_w = self.settings_win.width() + gap + self.remote_win.width()
-        sx = rx + max(0, (rw - total_w) // 2)
-        sy = ry + max(0, (rh - self.settings_win.height()) // 2)
-        self.settings_win.move(sx, sy)
-        self.remote_win.move(sx + self.settings_win.width() + gap, sy)
-        self.settings_win._positioned_once = True
-        self.remote_win._positioned_once = True
+        self.settings_win.position_center()
 
     def set_radar_enabled(self, enabled: bool):
         enabled = bool(enabled)
@@ -5873,25 +6213,17 @@ class TruePovOverlay(QWidget):
         self.nade_chat_overlay.sync_calib_mode(self.calib_mode)
         if self.calib_mode:
             self.settings_win.refresh_labels()
-            self.remote_win.refresh_state()
-            if not self.settings_win._positioned_once and not self.remote_win._positioned_once:
+            self.settings_win.refresh_state()
+            if not self.settings_win._positioned_once:
                 self._position_calib_windows()
-            else:
-                if not self.settings_win._positioned_once:
-                    self.settings_win.position_center()
-                if not self.remote_win._positioned_once:
-                    self.remote_win.position_beside(self.settings_win)
             self.settings_win.show()
             self.settings_win.raise_()
-            self.remote_win.show()
-            self.remote_win.raise_()
             if radar_on:
                 self.activateWindow()
             else:
                 self.settings_win.activateWindow()
         else:
             self.settings_win.hide()
-            self.remote_win.hide()
             self._save_cfg()
         self._refresh_hud_overlays()
         if not self.calib_mode and not self.flash_overlay.active_hits and self.flash_overlay.isVisible():
@@ -5933,10 +6265,10 @@ class TruePovOverlay(QWidget):
 
     def reload_demo(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
-        self.remote_win.populate_players(self.players)
-        self.remote_win.refresh_state()
-        if self.remote_win.isVisible():
-            self.remote_win.adjustSize()
+        self.settings_win.populate_players(self.players)
+        self.settings_win.refresh_state()
+        if self.settings_win.isVisible():
+            self.settings_win.adjustSize()
         self.settings_win.refresh_labels()
         self.update()
 
@@ -6709,8 +7041,8 @@ class TruePovOverlay(QWidget):
             self.voice_overlay.sync_calib_mode(self.calib_mode)
         self._refresh_hud_overlays()
         self.update()
-        if hasattr(self, "remote_win"):
-            self.remote_win.refresh_voice_ui()
+        if hasattr(self, "settings_win"):
+            self.settings_win.refresh_voice_ui()
 
     def set_voice_mode(self, mode: str):
         if mode not in VOICE_MODES:
@@ -6726,8 +7058,8 @@ class TruePovOverlay(QWidget):
         self._save_cfg()
         self.voice_overlay.sync_calib_mode(self.calib_mode)
         self._refresh_hud_overlays()
-        if hasattr(self, "remote_win"):
-            self.remote_win.refresh_voice_ui()
+        if hasattr(self, "settings_win"):
+            self.settings_win.refresh_voice_ui()
 
     def set_voice_enemy_reaction(self, enabled: bool):
         self.cfg["voice_enemy_reaction"] = bool(enabled)
@@ -7236,8 +7568,8 @@ class TruePovOverlay(QWidget):
             gsi_phase_fresh,
         )
         if self.calib_mode:
-            self.remote_win.refresh_info()
-            self.remote_win.refresh_voice_ui()
+            self.settings_win.refresh_info()
+            self.settings_win.refresh_voice_ui()
         if not self.calib_mode and cs_rect:
             if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_hits:
                 self.flash_overlay.update_placement(cs_rect)
