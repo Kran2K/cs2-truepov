@@ -94,16 +94,9 @@ SAVE_SKIP_GRACE_SEC = 4.0
 SAVE_SKIP_FADE_IN_SEC = 0.8
 SAVE_SKIP_COUNTDOWN_SEC = 4.0
 DEATH_SKIP_FADE_IN_SEC = 0.8
-SAVE_SKIP_PRE_ACTION_SEC = 4.0
 SAVE_SKIP_MIN_END_SEC = 13.0
-SAVE_SKIP_MIN_ACTION_SEC = 12.0
-SAVE_SKIP_BURST_SEC = 8.0
-SAVE_SKIP_PRE_COMBAT_LEAD_SEC = 5.0
 SAVE_SKIP_LABELS: dict[str, str] = {
     "next_round": "Skip to Next Round",
-    "kill": "Skip to Kill",
-    "fight": "Skip to Fight",
-    "death": "Skip to Death",
 }
 HALFTIME_SKIP_DEFAULT = True
 HALFTIME_MIN_GAP_SEC = 14.0
@@ -4485,7 +4478,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save Round")
         self.chk_enemy_save_skip.setToolTip(
-            "Also skip long quiet waits when the enemy team is saving while your team wins. Press any key or click the banner to cancel."
+            "Skip blatant enemy save rounds straight to the next round once combat is over. Press any key or click the banner to cancel."
         )
         self.chk_enemy_save_skip.setChecked(
             bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
@@ -5469,7 +5462,7 @@ class TruePovOverlay(QWidget):
         return (winner, reason, plant_t, ct_end, t_end)
 
     def _compute_round_save_segments(self, ri: int, t_idx: int) -> list[tuple[int, int, int, str, str]]:
-        if ri < 0 or ri >= len(self.rounds) or not self.frames:
+        if ri < 0 or ri + 1 >= len(self.rounds) or not self.frames:
             return []
         r = self.rounds[ri]
         tr = max(1.0, self.tickrate)
@@ -5537,29 +5530,27 @@ class TruePovOverlay(QWidget):
         if combat_death_tick is not None and reason == "exploded" and combat_death_tick >= re_act - 8:
             combat_death_tick = None
 
+        if combat_death_tick is not None:
+            return []
+
         cands: list[int] = []
         if not is_enemy_save:
-            if combat_death_tick is not None:
-                return []
             if pov_team == 3 and reason == "exploded" and plant_t is not None:
                 cands.append(plant_t)
             else:
                 return []
         else:
-            if plant_t is not None and pov_team == 2 and (ct_end > 0 or en_outnumbered_tick is not None):
+            if pov_team == 2 and reason == "exploded" and plant_t is not None and ct_end > 0:
                 cands.append(plant_t)
-            if en_outnumbered_tick is not None:
-                cands.append(en_outnumbered_tick)
-            if not cands and reason == "time_expired" and pov_team == 3 and t_end > 0:
-                cands.append(fe + int(30.0 * tr))
+            elif pov_team == 3 and reason == "time_expired" and t_end > 0:
+                cands.append(en_outnumbered_tick if en_outnumbered_tick is not None else (fe + int(30.0 * tr)))
+            else:
+                return []
         if not cands:
             return []
         save_gate = min(cands)
 
-        if combat_death_tick is not None and save_gate >= combat_death_tick:
-            return []
-
-        end_tick_lim = min(re_act, combat_death_tick) if combat_death_tick is not None else re_act
+        end_tick_lim = re_act
 
         combat: list[tuple[int, str]] = []
         if 0 <= t_idx < len(self.kills):
@@ -5617,54 +5608,14 @@ class TruePovOverlay(QWidget):
 
         grace = int(round(SAVE_SKIP_GRACE_SEC * tr))
         cd = int(round((SAVE_SKIP_FADE_IN_SEC + SAVE_SKIP_COUNTDOWN_SEC) * tr))
-        pre_act = int(round(SAVE_SKIP_PRE_ACTION_SEC * tr))
         min_skip_end = int(round(SAVE_SKIP_MIN_END_SEC * tr))
-        min_skip_ev = int(round(SAVE_SKIP_MIN_ACTION_SEC * tr))
-        burst_win = int(round(SAVE_SKIP_BURST_SEC * tr))
-        pre_lead = int(round(SAVE_SKIP_PRE_COMBAT_LEAD_SEC * tr))
 
-        segs: list[tuple[int, int, int, str, str]] = []
-        cur = save_gate
-        while cur < end_tick_lim:
-            nxt_c = next((c for c in combat if c[0] > cur), None)
-            if nxt_c is None:
-                nxt_act = next((a for a in activity if cur < a < end_tick_lim), None)
-                if nxt_act is not None:
-                    cur = nxt_act
-                    continue
-                if ri + 1 < len(self.rounds):
-                    trig = cur + grace
-                    exec_t = trig + cd
-                    if (re_act - exec_t) >= min_skip_end:
-                        segs.append((trig, exec_t, -1, "next_round", source))
-                break
-            ev_t = nxt_c[0]
-            if not is_enemy_save:
-                cur = ev_t
-                if nxt_c[1] == "death":
-                    break
-                continue
-            lead_lo = max(cur + 1, ev_t - pre_lead)
-            combat_start = ev_t
-            for a in activity:
-                if lead_lo <= a <= ev_t:
-                    combat_start = a
-                    break
-            nxt_act = next((a for a in activity if cur < a < combat_start), None)
-            if nxt_act is not None:
-                cur = nxt_act
-                continue
-            trig = cur + grace
-            exec_t = trig + cd
-            dest_t = combat_start - pre_act
-            if (dest_t - exec_t) >= min_skip_ev:
-                burst = [c[1] for c in combat if ev_t <= c[0] <= min(re_act + 16, ev_t + burst_win)]
-                kind = "kill" if "kill" in burst else ("death" if "death" in burst else "fight")
-                segs.append((trig, exec_t, dest_t, kind, source))
-            cur = ev_t
-            if nxt_c[1] == "death":
-                break
-        return segs
+        last_act = max((a for a in activity if save_gate <= a < end_tick_lim), default=save_gate)
+        trig = last_act + grace
+        exec_t = trig + cd
+        if (re_act - exec_t) >= min_skip_end:
+            return [(trig, exec_t, -1, "next_round", source)]
+        return []
 
     def _rebuild_lock_schedule(self):
         self._lock_rounds = []
