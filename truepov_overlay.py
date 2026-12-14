@@ -105,6 +105,12 @@ SAVE_SKIP_LABELS: dict[str, str] = {
     "fight": "Skip to Fight",
     "death": "Skip to Death",
 }
+HALFTIME_SKIP_DEFAULT = True
+HALFTIME_MIN_GAP_SEC = 14.0
+HALFTIME_SKIP_GRACE_SEC = 3.5
+HALFTIME_SKIP_FADE_IN_SEC = 0.8
+HALFTIME_SKIP_COUNTDOWN_SEC = 4.0
+HALFTIME_MIN_REMAINING_SEC = 5.0
 POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
 RADAR_FLOOR_FADE_SEC = 0.5
@@ -2489,6 +2495,8 @@ class NextRoundOverlay(_DraggableHudOverlay):
         elif event.button() == Qt.LeftButton:
             if self.active_skip is not None and self.active_skip[5] in ("save_skip", "enemy_save_skip"):
                 self.overlay.cancel_save_skip_now()
+            elif self.active_skip is not None and self.active_skip[5] == "halftime_skip":
+                self.overlay.cancel_halftime_skip_now()
             elif self.active_skip is not None and self.active_skip[5] == "match_end_pause":
                 self.overlay.cancel_final_pause_now()
             else:
@@ -2582,7 +2590,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(240, 244, 248, 245))
-        if mode in ("save_skip", "enemy_save_skip"):
+        if mode in ("save_skip", "enemy_save_skip", "halftime_skip"):
             painter.drawPolygon(
                 QPolygonF(
                     [
@@ -2601,7 +2609,12 @@ class NextRoundOverlay(_DraggableHudOverlay):
                     ]
                 )
             )
-            eyebrow = "Enemy Save Round" if mode == "enemy_save_skip" else "Save Round"
+            if mode == "halftime_skip":
+                eyebrow = "Halftime"
+            elif mode == "enemy_save_skip":
+                eyebrow = "Enemy Save Round"
+            else:
+                eyebrow = "Save Round"
             self._draw_hud_text(
                 painter,
                 QRectF(28.0, 4.0, self.BASE_W - 78.0, 12.0),
@@ -4403,6 +4416,14 @@ class DemoRemotePanel(QWidget):
         self.lbl_round_lead_hint = QLabel("")
         self.lbl_round_lead_hint.setProperty("class", "hint")
         cnav_l.addWidget(self.lbl_round_lead_hint)
+
+        self.chk_halftime_skip = _DarkCheckBox("Skip Halftime")
+        self.chk_halftime_skip.setToolTip(
+            "Skip long halftime breaks (such as 60s GOTV halftimes) to the next half. Press any key or click the banner to cancel."
+        )
+        self.chk_halftime_skip.setChecked(bool(self.overlay.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT)))
+        self.chk_halftime_skip.toggled.connect(self._on_player_lock_changed)
+        cnav_l.addWidget(self.chk_halftime_skip)
         root.addWidget(card_nav)
 
         # Card 2: Player Lock & Auto-Skip Rules
@@ -4569,6 +4590,7 @@ class DemoRemotePanel(QWidget):
         round_lead = _normalize_round_lead(self._current_round_lead_value())
         save_skip = bool(self.chk_save_skip.isChecked())
         enemy_save_skip = bool(self.chk_enemy_save_skip.isChecked())
+        halftime_skip = bool(self.chk_halftime_skip.isChecked())
         self.overlay.set_player_lock(
             enabled and bool(sid),
             sid,
@@ -4576,6 +4598,7 @@ class DemoRemotePanel(QWidget):
             round_lead,
             save_skip=save_skip,
             enemy_save_skip=enemy_save_skip,
+            halftime_skip=halftime_skip,
         )
         self._refresh_round_lead_ui()
         self._refresh_death_delay_label()
@@ -4604,6 +4627,10 @@ class DemoRemotePanel(QWidget):
         enemy_save_val = bool(self.chk_enemy_save_skip.isChecked())
         if bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)) != enemy_save_val:
             self.overlay.cfg["player_lock_enemy_save_skip"] = enemy_save_val
+            changed = True
+        halftime_val = bool(self.chk_halftime_skip.isChecked())
+        if bool(self.overlay.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT)) != halftime_val:
+            self.overlay.cfg["halftime_skip"] = halftime_val
             changed = True
         if changed:
             self.overlay._save_cfg()
@@ -4716,6 +4743,11 @@ class DemoRemotePanel(QWidget):
             self.chk_enemy_save_skip.blockSignals(True)
             self.chk_enemy_save_skip.setChecked(enemy_save)
             self.chk_enemy_save_skip.blockSignals(False)
+        halftime_skip = bool(self.overlay.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT))
+        if self.chk_halftime_skip.isChecked() != halftime_skip:
+            self.chk_halftime_skip.blockSignals(True)
+            self.chk_halftime_skip.setChecked(halftime_skip)
+            self.chk_halftime_skip.blockSignals(False)
 
         self._update_buttons()
         self.refresh_info()
@@ -5159,6 +5191,7 @@ class TruePovOverlay(QWidget):
             "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
             "player_lock_save_skip": PLAYER_LOCK_SAVE_SKIP_DEFAULT,
             "player_lock_enemy_save_skip": PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
+            "halftime_skip": HALFTIME_SKIP_DEFAULT,
         }
         if CONFIG_PATH.exists():
             try:
@@ -5182,6 +5215,7 @@ class TruePovOverlay(QWidget):
         self.cfg["player_lock_enemy_save_skip"] = bool(
             self.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)
         )
+        self.cfg["halftime_skip"] = bool(self.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT))
         if self.cfg.get("voice_mode") not in VOICE_MODES:
             self.cfg["voice_mode"] = "team"
         if self.cfg.get("keys_style") not in KEYSTROKE_STYLE_KEYS:
@@ -5242,6 +5276,9 @@ class TruePovOverlay(QWidget):
         self._lock_death_delay: float = float(self.cfg["player_lock_delay"])
         self._lock_save_skip: bool = bool(self.cfg["player_lock_save_skip"])
         self._lock_enemy_save_skip: bool = bool(self.cfg["player_lock_enemy_save_skip"])
+        self._halftime_skip: bool = bool(self.cfg["halftime_skip"])
+        self._halftime_segments: dict[int, tuple[int, int, int]] = {}
+        self._cancelled_halftime_skips: set[int] = set()
         self._lock_save_segments: dict[int, list[tuple[int, int, int, str, str]]] = {}
         self._lock_cancelled_save_skips: set[tuple[int, int]] = set()
         self._lock_cancelled_death_skips: set[tuple[int, int]] = set()
@@ -5635,6 +5672,7 @@ class TruePovOverlay(QWidget):
         self._lock_save_segments = {}
         self._lock_cancelled_save_skips = set()
         self._lock_cancelled_death_skips = set()
+        self._cancelled_halftime_skips = set()
         self._skip_cancel_active_id = None
         self._skip_cancel_prev_down.clear()
         self._lock_last_kill_idx = None
@@ -6053,6 +6091,7 @@ class TruePovOverlay(QWidget):
         round_lead: str | int | float = PLAYER_LOCK_ROUND_LEAD_DEFAULT,
         save_skip: bool | None = None,
         enemy_save_skip: bool | None = None,
+        halftime_skip: bool | None = None,
     ):
         was_enabled = self._lock_enabled
         self._lock_enabled = bool(enabled)
@@ -6065,6 +6104,8 @@ class TruePovOverlay(QWidget):
             self._lock_save_skip = bool(save_skip)
         if enemy_save_skip is not None:
             self._lock_enemy_save_skip = bool(enemy_save_skip)
+        if halftime_skip is not None:
+            self._halftime_skip = bool(halftime_skip)
         norm_lead = _normalize_round_lead(round_lead)
         self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
         self._lock_round_lead = (
@@ -6580,6 +6621,133 @@ class TruePovOverlay(QWidget):
             return (target_ri, target_tick, progress, rem_sec, count_sec, mode, label, (ri, trig), fade_alpha)
         return None
 
+    def _build_halftime_segments(self):
+        self._halftime_segments = {}
+        self._cancelled_halftime_skips = set()
+        if not self.rounds or not self._round_next_starts:
+            return
+        tr = max(1.0, self.tickrate)
+        min_gap = int(round(HALFTIME_MIN_GAP_SEC * tr))
+        grace = int(round(HALFTIME_SKIP_GRACE_SEC * tr))
+        cd = int(round((HALFTIME_SKIP_FADE_IN_SEC + HALFTIME_SKIP_COUNTDOWN_SEC) * tr))
+        min_rem = int(round(HALFTIME_MIN_REMAINING_SEC * tr))
+        for ri in range(len(self.rounds) - 1):
+            r = self.rounds[ri]
+            raw_end = max(int(r["start_tick"]), int(r["end_tick"]) - 128)
+            next_rs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
+            if next_rs is None or (next_rs - raw_end) < min_gap:
+                continue
+            trig = raw_end + grace
+            exec_t = trig + cd
+            if (next_rs - exec_t) >= min_rem:
+                self._halftime_segments[ri] = (trig, exec_t, int(next_rs))
+
+    def _get_active_halftime_skip(
+        self,
+    ) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
+        if (
+            not self._halftime_skip
+            or not self._halftime_segments
+            or not self.rounds
+            or not self.frames
+            or self._lock_pending_target_tick is not None
+        ):
+            return None
+        cur_tick = int(round(self._exact_tick))
+        tr = max(1.0, self.tickrate)
+        fade_sec = float(HALFTIME_SKIP_FADE_IN_SEC)
+        count_sec = float(HALFTIME_SKIP_COUNTDOWN_SEC)
+        for ri, (trig, exec_t, _) in self._halftime_segments.items():
+            if ri in self._cancelled_halftime_skips or ri + 1 >= len(self.rounds):
+                continue
+            if not (trig <= self._exact_tick < exec_t):
+                continue
+            target_ri = ri + 1
+            target_tick = self._round_entry_tick(target_ri)
+            if self._lock_auto_jumped_target == target_tick or (target_tick - cur_tick) <= 128:
+                continue
+            elapsed_sec = (self._exact_tick - float(trig)) / tr
+            if elapsed_sec < fade_sec:
+                t_fade = max(0.0, min(1.0, elapsed_sec / max(0.05, fade_sec)))
+                fade_alpha = 1.0 - (1.0 - t_fade) * (1.0 - t_fade)
+                progress = 0.0
+                rem_sec = count_sec
+            else:
+                fade_alpha = 1.0
+                cd_elapsed = elapsed_sec - fade_sec
+                progress = max(0.0, min(1.0, cd_elapsed / max(0.1, count_sec)))
+                rem_sec = max(0.0, (float(exec_t) - self._exact_tick) / tr)
+            return (target_ri, target_tick, progress, rem_sec, count_sec, "halftime_skip", "Skip to Next Round", (ri, trig), fade_alpha)
+        return None
+
+    def cancel_halftime_skip_now(self):
+        info = self.next_round_overlay.active_skip or self._get_active_halftime_skip()
+        if info is None or info[5] != "halftime_skip" or info[7] is None:
+            return
+        self._cancelled_halftime_skips.add(int(info[7][0]))
+        self.next_round_overlay.active_skip = None
+        if not self.calib_mode and self.next_round_overlay.isVisible():
+            self.next_round_overlay.hide()
+
+    def _update_halftime_skip(
+        self,
+        now: float,
+        gsi_ok: bool,
+        activity: str,
+        obs_slots: dict[str, int],
+        p_names: dict[str, str],
+    ):
+        if (
+            not self._halftime_skip
+            or not self._halftime_segments
+            or not gsi_ok
+            or activity == "menu"
+            or not self._is_playing
+            or self.calib_mode
+            or not self.rounds
+            or not self.frames
+        ):
+            return
+        cur_tick = int(round(self._exact_tick))
+        if not self._lock_enabled:
+            if self._lock_pending_target_tick is not None:
+                pending = self._lock_pending_target_tick
+                if (pending - 96) <= cur_tick <= (pending + 450):
+                    self._lock_pending_target_tick = None
+                    self._lock_last_enforce_ts = 0.0
+                elif now < self._lock_jump_cooldown_until + 2.5:
+                    return
+                else:
+                    self._lock_pending_target_tick = None
+            if self._lock_auto_jumped_target is not None:
+                if cur_tick >= self._lock_auto_jumped_target + 128 or cur_tick < self._lock_auto_jumped_target - 5000:
+                    self._lock_auto_jumped_target = None
+                    self._lock_auto_jump_retries = 0
+        if self._lock_pending_target_tick is not None or now < self._lock_jump_cooldown_until:
+            return
+        for ri, (_, exec_t, next_rs) in self._halftime_segments.items():
+            if ri in self._cancelled_halftime_skips or ri + 1 >= len(self.rounds):
+                continue
+            if not (exec_t <= cur_tick < next_rs - 64):
+                continue
+            dest_t = self._round_entry_tick(ri + 1)
+            if (dest_t - cur_tick) <= 128:
+                continue
+            if dest_t == self._lock_auto_jumped_target:
+                if (
+                    self._lock_auto_jump_retries >= 1
+                    or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_death_delay + 2.0)
+                ):
+                    return
+                self._lock_auto_jump_retries += 1
+            else:
+                self._lock_auto_jumped_target = dest_t
+                self._lock_auto_jump_retries = 0
+            self._lock_auto_jumped_ts = now
+            self._lock_last_kill_idx = None
+            self._jump_locked_to(dest_t, now, obs_slots, p_names)
+            break
+
     def cancel_save_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_save_skip()
         if info is None or info[5] not in ("save_skip", "enemy_save_skip") or info[7] is None:
@@ -6630,6 +6798,8 @@ class TruePovOverlay(QWidget):
             mode = info[5]
             if mode in ("save_skip", "enemy_save_skip"):
                 self.cancel_save_skip_now()
+            elif mode == "halftime_skip":
+                self.cancel_halftime_skip_now()
             elif mode == "match_end_pause":
                 self.cancel_final_pause_now()
             elif mode == "death_skip":
@@ -6801,6 +6971,7 @@ class TruePovOverlay(QWidget):
         self._round_start_ticks = sorted({t for t in self._round_next_starts if t is not None})
         self._round_entry_cache_key = None
         self._round_entry_cache = []
+        self._build_halftime_segments()
         self._build_c4_timeline(data.get("c4_timeline"))
         if self.frames and init_fi > 0:
             self._last_frame_floor = init_fi
@@ -7641,6 +7812,7 @@ class TruePovOverlay(QWidget):
             self.next_round_overlay.active_skip = (
                 self._get_active_death_skip()
                 or self._get_active_final_pause()
+                or self._get_active_halftime_skip()
                 or self._get_active_save_skip()
             )
             if self.next_round_overlay.isVisible():
@@ -8351,6 +8523,7 @@ class TruePovOverlay(QWidget):
             gsi_phase_ends_in,
             gsi_phase_fresh,
         )
+        self._update_halftime_skip(now, gsi_ok, activity, obs_slots, p_names)
         if self.calib_mode:
             self.settings_win.refresh_info()
             self.settings_win.refresh_voice_ui()
