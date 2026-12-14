@@ -128,6 +128,30 @@ STRAFE_WIDTH_DEFAULT = 248
 STRAFE_TIME_MIN = 0.5
 STRAFE_TIME_MAX = 10.0
 STRAFE_TIME_DEFAULT = 2.0
+DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
+    "rel_x": 0.022,
+    "rel_y": 0.030,
+    "rel_size": 350.0 / 1080.0,
+    "keys_rel_x": 0.77,
+    "keys_rel_y": 0.76,
+    "keys_scale": 1.00,
+    "strafe_rel_x": 0.43,
+    "strafe_rel_y": 0.81,
+    "strafe_scale": 1.00,
+    "strafe_width": STRAFE_WIDTH_DEFAULT,
+    "flash_rel_x": 0.45,
+    "flash_rel_y": 0.74,
+    "flash_scale": 1.00,
+    "next_round_rel_x": 0.83,
+    "next_round_rel_y": 0.84,
+    "next_round_scale": 1.00,
+    "nade_chat_rel_x": 0.014,
+    "nade_chat_rel_y": 0.825,
+    "nade_chat_scale": 1.00,
+    "voice_rel_x": 0.014,
+    "voice_rel_y": 0.70,
+    "voice_scale": 1.00,
+}
 VOICE_HOLD_SEC = 0.25
 VOICE_FADE_SEC = 0.18
 VOICE_MAX_ROWS = 10
@@ -3302,12 +3326,26 @@ class _StyledComboBox(QComboBox):
         )
 
 
+def _make_settings_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setProperty("class", "card")
+    cl = QVBoxLayout(card)
+    cl.setContentsMargins(10, 7, 10, 7)
+    cl.setSpacing(5)
+    if title:
+        tl = QLabel(title)
+        tl.setProperty("class", "cardTitle")
+        cl.addWidget(tl)
+    return card, cl
+
+
 class RadarSettingsWindow(QWidget):
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
         self.overlay = overlay
         self._positioned_once = False
         self._drag_origin = None
+        self._last_conn_sig: tuple | None = None
         self.setObjectName("settingsRoot")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setStyleSheet(
@@ -3400,7 +3438,7 @@ class RadarSettingsWindow(QWidget):
             }
             QPushButton[class="keybtn"] {
                 background: #16191e; border: 1px solid #303640; color: #e4e8ee; font-weight: 600;
-                padding: 3px 10px; min-width: 86px;
+                padding: 3px 8px; min-width: 72px;
             }
             QPushButton[class="keybtn"]:hover { background: #252b34; border-color: #487bb0; }
             QCheckBox { spacing: 6px; }
@@ -3436,7 +3474,7 @@ class RadarSettingsWindow(QWidget):
 
         header_bar = QFrame()
         header_bar.setObjectName("headerBar")
-        header_bar.setFixedHeight(32)
+        header_bar.setFixedHeight(34)
         header_bar.setCursor(Qt.SizeAllCursor)
         hdr_l = QHBoxLayout(header_bar)
         hdr_l.setContentsMargins(14, 0, 14, 0)
@@ -3445,6 +3483,21 @@ class RadarSettingsWindow(QWidget):
         title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #eef2f7;")
         sub_lbl = QLabel("Overlay & Demo Control")
         sub_lbl.setStyleSheet("font-size: 11px; color: #7f8a9a;")
+
+        status_pill = QFrame()
+        status_pill.setStyleSheet(
+            "QFrame { background: #14171c; border: 1px solid #262c35; border-radius: 4px; }"
+        )
+        sp_l = QHBoxLayout(status_pill)
+        sp_l.setContentsMargins(7, 2, 8, 2)
+        sp_l.setSpacing(5)
+        self.status_dot = QLabel()
+        self.status_dot.setFixedSize(7, 7)
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #9aa4b2;")
+        sp_l.addWidget(self.status_dot)
+        sp_l.addWidget(self.status_lbl)
+
         hint_pill = QLabel("Drag HUDs on screen · Scroll to resize")
         hint_pill.setStyleSheet(
             "background: #14171c; border: 1px solid #262c35; border-radius: 4px; "
@@ -3452,42 +3505,41 @@ class RadarSettingsWindow(QWidget):
         )
         hdr_l.addWidget(title_lbl)
         hdr_l.addWidget(sub_lbl)
+        hdr_l.addWidget(status_pill)
         hdr_l.addStretch(1)
         hdr_l.addWidget(hint_pill)
         outer.addWidget(header_bar)
 
         body_wrap = QWidget()
         panes = QHBoxLayout(body_wrap)
-        panes.setContentsMargins(14, 8, 14, 8)
-        panes.setSpacing(12)
+        panes.setContentsMargins(12, 8, 12, 8)
+        panes.setSpacing(10)
         outer.addWidget(body_wrap, 1)
 
         left_pane = QWidget()
-        left_pane.setFixedWidth(348)
+        left_pane.setFixedWidth(326)
         left_l = QVBoxLayout(left_pane)
         left_l.setContentsMargins(0, 0, 0, 0)
-        left_l.setSpacing(8)
+        left_l.setSpacing(7)
         panes.addWidget(left_pane)
 
-        v_sep = QWidget()
-        v_sep.setFixedWidth(1)
-        v_sep.setStyleSheet("background-color: #262b34;")
-        panes.addWidget(v_sep)
+        v_sep1 = QWidget()
+        v_sep1.setFixedWidth(1)
+        v_sep1.setStyleSheet("background-color: #262b34;")
+        panes.addWidget(v_sep1)
 
         self.remote_panel = DemoRemotePanel(self.overlay, self)
         panes.addWidget(self.remote_panel)
 
-        def make_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
-            card = QFrame()
-            card.setProperty("class", "card")
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(10, 7, 10, 7)
-            cl.setSpacing(5)
-            if title:
-                tl = QLabel(title)
-                tl.setProperty("class", "cardTitle")
-                cl.addWidget(tl)
-            return card, cl
+        v_sep2 = QWidget()
+        v_sep2.setFixedWidth(1)
+        v_sep2.setStyleSheet("background-color: #262b34;")
+        panes.addWidget(v_sep2)
+
+        self.voice_panel = VoicePanel(self.overlay, self)
+        panes.addWidget(self.voice_panel)
+
+        make_card = _make_settings_card
 
         def add_slider(parent_l: QVBoxLayout, label: str, min_v: int, max_v: int, init_v: int, fmt, on_change):
             row = QHBoxLayout()
@@ -3779,8 +3831,8 @@ class RadarSettingsWindow(QWidget):
         self.btn_key_enemies = _HotkeyButton(self, "key_enemies")
         self.btn_key_settings = _HotkeyButton(self, "key_settings")
         for title_txt, desc_txt, key_btn in (
-            ("Toggle Enemies", "Show or hide unspotted enemies on radar", self.btn_key_enemies),
-            ("Settings / Save", "Unlock overlays to edit, or save & lock", self.btn_key_settings),
+            ("Toggle Enemies", "Show / hide unspotted enemies", self.btn_key_enemies),
+            ("Settings / Save", "Open or save & lock overlays", self.btn_key_settings),
         ):
             k_row = QHBoxLayout()
             k_row.setSpacing(8)
@@ -3815,13 +3867,23 @@ class RadarSettingsWindow(QWidget):
             c_row.addWidget(l_det)
             ccal_l.addLayout(c_row)
         pk_l.addWidget(card_cal)
+
+        self.btn_reset_layout = QPushButton("Reset HUD Layout")
+        self.btn_reset_layout.setCursor(Qt.PointingHandCursor)
+        self.btn_reset_layout.setToolTip("Restore all overlay positions, scales, and widths to default.")
+        self.btn_reset_layout.setStyleSheet(
+            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; font-weight: 500; padding: 5px 10px; }"
+            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
+        )
+        self.btn_reset_layout.clicked.connect(self._on_reset_layout)
+        pk_l.addWidget(self.btn_reset_layout)
         pk_l.addStretch(1)
         self.left_stack.addWidget(page_keys)
 
         footer_bar = QFrame()
         footer_bar.setObjectName("footerBar")
         footer_l = QHBoxLayout(footer_bar)
-        footer_l.setContentsMargins(14, 8, 14, 8)
+        footer_l.setContentsMargins(12, 8, 12, 8)
         footer_l.setSpacing(8)
         self.done_btn = QPushButton()
         self.done_btn.setProperty("class", "primary")
@@ -3841,8 +3903,9 @@ class RadarSettingsWindow(QWidget):
         outer.addWidget(footer_bar)
 
         self._set_left_tab(0)
-        self.setFixedWidth(726)
+        self.setFixedWidth(962)
         self.refresh_labels()
+        self.refresh_connection_status()
 
     def _set_left_tab(self, idx: int):
         idx = max(0, min(len(self._left_tab_btns) - 1, idx))
@@ -4089,23 +4152,64 @@ class RadarSettingsWindow(QWidget):
         self.overlay.cfg[key] = val
         self.overlay._refresh_hud_overlays()
 
+    def _on_reset_layout(self):
+        self.overlay.reset_hud_layout()
+
     def _on_size_slider(self, px: int):
         self.overlay._resize_by_height(px)
         _, _, _, ch = self.overlay._ref_rect()
         self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
         self.overlay.update()
 
+    def refresh_connection_status(self):
+        now = time.monotonic()
+        with self.overlay.sync_state.lock:
+            gsi_ok = self.overlay.sync_state.gsi_connected and (now - self.overlay.sync_state.gsi_last_ts < 5.0)
+            nc_ok = self.overlay.sync_state.netcon_connected
+        is_preview = bool(getattr(self.overlay, "_is_preview", False))
+        map_name = str(self.overlay.overview.get("map_name", "") or "").strip()
+        if map_name == "preview":
+            map_name = ""
+        if gsi_ok or nc_ok:
+            state = "live"
+            txt = f"CS2 Connected · {map_name}" if map_name else "CS2 Connected"
+            dot_col = "#4cc38a"
+            txt_col = "#b8e6cf"
+        elif is_preview:
+            state = "preview"
+            txt = "Preview"
+            dot_col = "#6d7785"
+            txt_col = "#8c96a6"
+        else:
+            state = "demo"
+            txt = f"Demo · {map_name}" if map_name else "Demo Loaded"
+            dot_col = "#5e9ad6"
+            txt_col = "#b8d2ef"
+        sig = (state, txt)
+        if sig == self._last_conn_sig:
+            return
+        self._last_conn_sig = sig
+        self.status_dot.setStyleSheet(f"background: {dot_col}; border-radius: 3.5px;")
+        self.status_lbl.setText(txt)
+        self.status_lbl.setStyleSheet(f"font-size: 10.5px; font-weight: 600; color: {txt_col};")
+
     def populate_players(self, players: list[dict]):
         self.remote_panel.populate_players(players)
+        self.voice_panel.rebuild_voice_mixer(players)
+        self.voice_panel.refresh_voice_ui()
+        self.refresh_connection_status()
 
     def refresh_state(self):
         self.remote_panel.refresh_state()
+        self.voice_panel.refresh_voice_ui()
+        self.refresh_connection_status()
 
     def refresh_info(self):
         self.remote_panel.refresh_info()
+        self.refresh_connection_status()
 
     def refresh_voice_ui(self):
-        self.remote_panel.refresh_voice_ui()
+        self.voice_panel.refresh_voice_ui()
 
     def position_center(self):
         cs_rect = find_cs2_client_rect()
@@ -4143,8 +4247,14 @@ class DemoRemotePanel(QWidget):
         self._last_info_kind: str | None = None
         self._feedback_text = ""
         self._feedback_until = 0.0
-        self._mixer_rows: dict[int, tuple[QLabel, QLabel, str, QPushButton, QPushButton]] = {}
-        self._last_voice_ui_sig: tuple | None = None
+
+        init_lead = _normalize_round_lead(
+            self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
+        )
+        self._round_lead_auto = init_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
+        self._last_manual_round_lead = (
+            PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC if self._round_lead_auto else int(init_lead)
+        )
 
         self.setObjectName("remoteRoot")
         self.setStyleSheet(
@@ -4155,29 +4265,12 @@ class DemoRemotePanel(QWidget):
             }
             QWidget#remoteRoot QPushButton[class="navBtn"]:hover { background: #232832; border-color: #487bb0; color: #f2f6fb; }
             QWidget#remoteRoot QPushButton[class="navBtn"]:disabled { background: #16181c; color: #525965; border-color: #22262e; }
-            QScrollArea#voiceMixerScroll, QWidget#voiceMixerBody {
-                background: transparent;
-                border: none;
-            }
-            QScrollBar:vertical {
-                background: #15171a;
-                width: 6px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #303640;
-                border-radius: 3px;
-                min-height: 18px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
             """
         )
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(7)
 
         hdr_row = QHBoxLayout()
         hdr_row.setSpacing(6)
@@ -4191,20 +4284,8 @@ class DemoRemotePanel(QWidget):
         hdr_row.addWidget(self.info_lbl)
         root.addLayout(hdr_row)
 
-        def make_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
-            card = QFrame()
-            card.setProperty("class", "card")
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(10, 7, 10, 7)
-            cl.setSpacing(5)
-            if title:
-                tl = QLabel(title)
-                tl.setProperty("class", "cardTitle")
-                cl.addWidget(tl)
-            return card, cl
-
-        # Always-visible Quick Transport card
-        card_nav, cnav_l = make_card("Quick Transport")
+        # Card 1: Quick Transport + Round Start
+        card_nav, cnav_l = _make_settings_card("Quick Transport")
         nav_grid = QGridLayout()
         nav_grid.setContentsMargins(0, 0, 0, 0)
         nav_grid.setHorizontalSpacing(6)
@@ -4238,97 +4319,90 @@ class DemoRemotePanel(QWidget):
         nav_grid.addWidget(self.btn_next_kill, 1, 1)
         cnav_l.addLayout(nav_grid)
 
-        round_lead_row = QHBoxLayout()
-        round_lead_row.setSpacing(6)
-        lbl_round_lead = QLabel("Round Start")
-        lbl_round_lead.setStyleSheet("color: #9aa4b2; font-size: 11.5px;")
-        round_lead_row.addWidget(lbl_round_lead)
-        round_lead_row.addStretch(1)
+        sep_nav = QWidget()
+        sep_nav.setFixedHeight(1)
+        sep_nav.setStyleSheet("background-color: #252b34;")
+        cnav_l.addWidget(sep_nav)
 
-        self.cmb_round_lead = _StyledComboBox()
-        self.cmb_round_lead.setFixedWidth(124)
-        self.cmb_round_lead.addItem("Auto", PLAYER_LOCK_ROUND_LEAD_AUTO)
-        self.cmb_round_lead.setItemData(0, PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP, Qt.ToolTipRole)
-        for sec in range(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX + 1):
-            if sec == 0:
-                label = "0s (Instant)"
-            elif sec == PLAYER_LOCK_ROUND_LEAD_MAX:
-                label = f"{sec}s (No skip)"
-            else:
-                label = f"{sec}s"
-            self.cmb_round_lead.addItem(label, sec)
-        rl_idx = self.cmb_round_lead.findData(
-            _normalize_round_lead(self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT))
-        )
-        if rl_idx >= 0:
-            self.cmb_round_lead.setCurrentIndex(rl_idx)
-        self._update_round_lead_tooltip()
-        self.cmb_round_lead.currentIndexChanged.connect(self._on_player_lock_changed)
-        round_lead_row.addWidget(self.cmb_round_lead)
-        cnav_l.addLayout(round_lead_row)
+        rl_top = QHBoxLayout()
+        rl_top.setSpacing(6)
+        lbl_round_lead = QLabel("Round Start")
+        lbl_round_lead.setStyleSheet("color: #c8d0dc; font-size: 11.5px; font-weight: 600;")
+        self.btn_round_lead_auto = QPushButton("Auto")
+        self.btn_round_lead_auto.setProperty("class", "segBtn")
+        self.btn_round_lead_auto.setFixedWidth(48)
+        self.btn_round_lead_auto.setCursor(Qt.PointingHandCursor)
+        self.btn_round_lead_auto.setToolTip(PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP)
+        self.btn_round_lead_auto.clicked.connect(self._toggle_round_lead_auto)
+
+        self.lbl_round_lead_val = QLabel("")
+        self.lbl_round_lead_val.setProperty("class", "valLbl")
+        self.lbl_round_lead_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        rl_top.addWidget(lbl_round_lead)
+        rl_top.addWidget(self.btn_round_lead_auto)
+        rl_top.addStretch(1)
+        rl_top.addWidget(self.lbl_round_lead_val)
+        cnav_l.addLayout(rl_top)
+
+        self.sld_round_lead = QSlider(Qt.Horizontal)
+        self.sld_round_lead.setRange(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX)
+        self.sld_round_lead.setValue(self._last_manual_round_lead)
+        self.sld_round_lead.valueChanged.connect(self._on_round_lead_slider)
+        cnav_l.addWidget(self.sld_round_lead)
+
+        self.lbl_round_lead_hint = QLabel("")
+        self.lbl_round_lead_hint.setProperty("class", "hint")
+        cnav_l.addWidget(self.lbl_round_lead_hint)
         root.addWidget(card_nav)
 
-        # Sub-tabs: Player Lock | Voice
-        sub_tab_bar = QFrame()
-        sub_tab_bar.setProperty("class", "tabBar")
-        stb_l = QHBoxLayout(sub_tab_bar)
-        stb_l.setContentsMargins(3, 3, 3, 3)
-        stb_l.setSpacing(3)
-        self._remote_tab_btns: list[QPushButton] = []
-        self.remote_stack = QStackedWidget()
-        for idx, t_label in enumerate(("Player Lock", "Voice")):
-            tb = QPushButton(t_label)
-            tb.setProperty("class", "tabBtn")
-            tb.setCursor(Qt.PointingHandCursor)
-            tb.clicked.connect(lambda _=False, i=idx: self._set_remote_tab(i))
-            self._remote_tab_btns.append(tb)
-            stb_l.addWidget(tb, 1)
-        root.addWidget(sub_tab_bar)
-        root.addWidget(self.remote_stack, 1)
-
-        # --- Sub-Tab 0: Player Lock ---
-        page_lock = QWidget()
-        pl_l = QVBoxLayout(page_lock)
-        pl_l.setContentsMargins(0, 0, 0, 0)
-        pl_l.setSpacing(8)
-
-        card_target, ctar_l = make_card("Target Player")
+        # Card 2: Player Lock & Auto-Skip Rules
+        card_lock, clk_l = _make_settings_card("Player Lock")
         self.chk_player_lock = _ToggleSwitch("Enable Player Lock")
         self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
         self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
-        ctar_l.addWidget(self.chk_player_lock)
+        clk_l.addWidget(self.chk_player_lock)
 
-        lock_hint = QLabel("Auto-spectate selected player & skip round downtime")
+        lock_hint = QLabel("Lock camera to player & skip downtime")
         lock_hint.setProperty("class", "hint")
-        ctar_l.addWidget(lock_hint)
+        clk_l.addWidget(lock_hint)
 
         self.cmb_lock_player = _StyledComboBox()
         self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
-        ctar_l.addWidget(self.cmb_lock_player)
-        pl_l.addWidget(card_target)
+        clk_l.addWidget(self.cmb_lock_player)
 
-        card_rules, crul_l = make_card("Auto-Skip Rules")
+        sep_rules = QWidget()
+        sep_rules.setFixedHeight(1)
+        sep_rules.setStyleSheet("background-color: #252b34;")
+        clk_l.addWidget(sep_rules)
+
         death_delay_row = QHBoxLayout()
         death_delay_row.setSpacing(6)
         self.lbl_lock_delay = QLabel("Death Wait")
-        self.lbl_lock_delay.setStyleSheet("color: #9aa4b2; font-size: 11.5px;")
-        death_delay_row.addWidget(self.lbl_lock_delay)
-        death_delay_row.addStretch(1)
-
-        self.cmb_lock_delay = _StyledComboBox()
-        self.cmb_lock_delay.setFixedWidth(124)
-        self.cmb_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
-        for sec in range(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX + 1):
-            label = "0s (Instant)" if sec == 0 else f"{sec}s"
-            self.cmb_lock_delay.addItem(label, sec)
-        d_idx = self.cmb_lock_delay.findData(
-            int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
+        self.lbl_lock_delay.setFixedWidth(68)
+        init_delay = max(
+            PLAYER_LOCK_DEATH_DELAY_MIN,
+            min(
+                PLAYER_LOCK_DEATH_DELAY_MAX,
+                int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT)),
+            ),
         )
-        if d_idx >= 0:
-            self.cmb_lock_delay.setCurrentIndex(d_idx)
-        self.cmb_lock_delay.currentIndexChanged.connect(self._on_player_lock_changed)
-        death_delay_row.addWidget(self.cmb_lock_delay)
-        crul_l.addLayout(death_delay_row)
+        self.sld_lock_delay = QSlider(Qt.Horizontal)
+        self.sld_lock_delay.setRange(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX)
+        self.sld_lock_delay.setValue(init_delay)
+        self.sld_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
+        self.sld_lock_delay.valueChanged.connect(self._on_player_lock_changed)
+        self.lbl_lock_delay_val = QLabel("")
+        self.lbl_lock_delay_val.setProperty("class", "valLbl")
+        self.lbl_lock_delay_val.setFixedWidth(44)
+        self.lbl_lock_delay_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        death_delay_row.addWidget(self.lbl_lock_delay)
+        death_delay_row.addWidget(self.sld_lock_delay, 1)
+        death_delay_row.addWidget(self.lbl_lock_delay_val)
+        clk_l.addLayout(death_delay_row)
+
+        self.lbl_lock_delay_hint = QLabel("")
+        self.lbl_lock_delay_hint.setProperty("class", "hint")
+        clk_l.addWidget(self.lbl_lock_delay_hint)
 
         self.chk_save_skip = _DarkCheckBox("Skip Own Save Round")
         self.chk_save_skip.setToolTip(
@@ -4336,7 +4410,7 @@ class DemoRemotePanel(QWidget):
         )
         self.chk_save_skip.setChecked(bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)))
         self.chk_save_skip.toggled.connect(self._on_player_lock_changed)
-        crul_l.addWidget(self.chk_save_skip)
+        clk_l.addWidget(self.chk_save_skip)
 
         self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save Round")
         self.chk_enemy_save_skip.setToolTip(
@@ -4346,360 +4420,60 @@ class DemoRemotePanel(QWidget):
             bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
         )
         self.chk_enemy_save_skip.toggled.connect(self._on_player_lock_changed)
-        crul_l.addWidget(self.chk_enemy_save_skip)
-        pl_l.addWidget(card_rules)
-        pl_l.addStretch(1)
-        self.remote_stack.addWidget(page_lock)
+        clk_l.addWidget(self.chk_enemy_save_skip)
+        root.addWidget(card_lock)
+        root.addStretch(1)
 
-        # --- Sub-Tab 1: Voice ---
-        page_voice = QWidget()
-        pv_l = QVBoxLayout(page_voice)
-        pv_l.setContentsMargins(0, 0, 0, 0)
-        pv_l.setSpacing(6)
-
-        card_comms, ccm_l = make_card("Comms")
-        voice_row = QHBoxLayout()
-        voice_row.setSpacing(4)
-        self._voice_mode_btns: dict[str, QPushButton] = {}
-        for v_mode, v_label, v_tip in (
-            ("off", "Off", "Disable demo voice chat"),
-            ("team", "Team", "Listen to current POV player and teammates only"),
-            ("all", "All", "Listen to all players on both teams"),
-        ):
-            btn = QPushButton(v_label)
-            btn.setProperty("class", "segBtn")
-            btn.setToolTip(v_tip)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, m=v_mode: self.overlay.set_voice_mode(m))
-            self._voice_mode_btns[v_mode] = btn
-            voice_row.addWidget(btn, 1)
-        ccm_l.addLayout(voice_row)
-
-        reaction_row = QHBoxLayout()
-        reaction_row.setSpacing(6)
-        self.chk_voice_hud = _DarkCheckBox("Speaker HUD")
-        self.chk_voice_hud.setToolTip("Show bottom-left speaker indicator (drag or scroll in Settings to move/resize).")
-        self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
-        self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
-        reaction_row.addWidget(self.chk_voice_hud)
-
-        self.chk_voice_reaction = _DarkCheckBox("Kill Reaction")
-        self.chk_voice_reaction.setToolTip(
-            "Briefly unmute enemies you kill in Team mode to hear their reaction."
-        )
-        self.chk_voice_reaction.setChecked(bool(self.overlay.cfg.get("voice_enemy_reaction", False)))
-        self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
-        reaction_row.addWidget(self.chk_voice_reaction, 1)
-
-        self.cmb_voice_reaction_sec = _StyledComboBox()
-        self.cmb_voice_reaction_sec.setFixedWidth(56)
-        self.cmb_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy.")
-        for sec in range(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX + 1):
-            self.cmb_voice_reaction_sec.addItem(f"{sec}s", sec)
-        r_idx = self.cmb_voice_reaction_sec.findData(
-            int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))
-        )
-        if r_idx >= 0:
-            self.cmb_voice_reaction_sec.setCurrentIndex(r_idx)
-        self.cmb_voice_reaction_sec.currentIndexChanged.connect(self._on_voice_reaction_sec_changed)
-        reaction_row.addWidget(self.cmb_voice_reaction_sec)
-        ccm_l.addLayout(reaction_row)
-        pv_l.addWidget(card_comms)
-
-        card_mixer, cmx_l = make_card()
-        cmx_l.setSpacing(4)
-        voice_hdr_row = QHBoxLayout()
-        voice_hdr_row.setSpacing(6)
-        sec_voice = QLabel("Player Mixer")
-        sec_voice.setProperty("class", "cardTitle")
-        voice_hdr_row.addWidget(sec_voice)
-        self.voice_status_lbl = QLabel("")
-        self.voice_status_lbl.setStyleSheet("color: #8c96a6; font-size: 10.5px;")
-        voice_hdr_row.addWidget(self.voice_status_lbl, 1)
-        self.btn_voice_reset = QPushButton("Reset")
-        self.btn_voice_reset.setToolTip("Clear all Mute / Solo overrides")
-        self.btn_voice_reset.setCursor(Qt.PointingHandCursor)
-        self.btn_voice_reset.setStyleSheet(
-            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; padding: 1px 8px; font-size: 10.5px; }"
-            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
-            "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
-        )
-        self.btn_voice_reset.clicked.connect(self.overlay.clear_voice_mixer)
-        voice_hdr_row.addWidget(self.btn_voice_reset)
-        cmx_l.addLayout(voice_hdr_row)
-
-        col_hdr_row = QHBoxLayout()
-        col_hdr_row.setContentsMargins(2, 0, 8, 0)
-        col_hdr_row.setSpacing(5)
-        lbl_pl_col = QLabel("Player")
-        lbl_pl_col.setStyleSheet("color: #6b7380; font-size: 10px; font-weight: 600;")
-        col_hdr_row.addWidget(lbl_pl_col, 1)
-        for ch_txt, ch_tip in (("M", "Mute"), ("S", "Solo")):
-            ch_lbl = QLabel(ch_txt)
-            ch_lbl.setFixedWidth(22)
-            ch_lbl.setAlignment(Qt.AlignCenter)
-            ch_lbl.setToolTip(ch_tip)
-            ch_lbl.setStyleSheet("color: #6b7380; font-size: 10px; font-weight: 700;")
-            col_hdr_row.addWidget(ch_lbl)
-        cmx_l.addLayout(col_hdr_row)
-
-        self.voice_scroll = QScrollArea()
-        self.voice_scroll.setObjectName("voiceMixerScroll")
-        self.voice_scroll.setWidgetResizable(True)
-        self.voice_scroll.setFrameShape(QFrame.NoFrame)
-        self.voice_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.voice_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.voice_scroll.setFixedHeight(132)
-        self._mixer_body = QWidget()
-        self._mixer_body.setObjectName("voiceMixerBody")
-        self._mixer_layout = QVBoxLayout(self._mixer_body)
-        self._mixer_layout.setContentsMargins(0, 1, 2, 1)
-        self._mixer_layout.setSpacing(2)
-        self.voice_scroll.setWidget(self._mixer_body)
-        cmx_l.addWidget(self.voice_scroll)
-        pv_l.addWidget(card_mixer)
-        self.remote_stack.addWidget(page_voice)
-
-        self._set_remote_tab(0)
-        self.setFixedWidth(338)
+        self.setFixedWidth(286)
+        self._refresh_round_lead_ui()
+        self._refresh_death_delay_label()
         self.populate_players(self.overlay.players)
 
-    def _set_remote_tab(self, idx: int):
-        idx = max(0, min(len(self._remote_tab_btns) - 1, idx))
-        self.remote_stack.setCurrentIndex(idx)
-        for i, btn in enumerate(self._remote_tab_btns):
-            btn.setProperty("active", "true" if i == idx else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+    def _current_round_lead_value(self) -> str | int:
+        return PLAYER_LOCK_ROUND_LEAD_AUTO if self._round_lead_auto else int(self.sld_round_lead.value())
 
-    def _refresh_tab_badges(self):
-        lock_on = bool(self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
-        self._remote_tab_btns[0].setText("Player Lock · ON" if lock_on else "Player Lock")
+    def _refresh_round_lead_ui(self):
+        self.btn_round_lead_auto.setProperty("active", "true" if self._round_lead_auto else "false")
+        self.btn_round_lead_auto.style().unpolish(self.btn_round_lead_auto)
+        self.btn_round_lead_auto.style().polish(self.btn_round_lead_auto)
+        self.sld_round_lead.setEnabled(not self._round_lead_auto)
 
-        vmode = str(self.overlay.cfg.get("voice_mode", "team"))
-        solo = self.overlay._voice_solo
-        muted = self.overlay._voice_muted
-        if solo:
-            v_badge = f"Solo ({len(solo)})"
-        elif vmode == "off":
-            v_badge = "Off"
-        elif vmode == "all":
-            v_badge = f"All (-{len(muted)})" if muted else "All"
+        if self._round_lead_auto:
+            self.lbl_round_lead_val.setText("Auto")
+            self.lbl_round_lead_hint.setText("1s before first voice comm (3s fallback)")
         else:
-            v_badge = f"Team (-{len(muted)})" if muted else "Team"
-        self._remote_tab_btns[1].setText(f"Voice · {v_badge}")
-
-    def _rebuild_voice_mixer(self, players: list[dict]):
-        while self._mixer_layout.count():
-            item = self._mixer_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-        self._mixer_rows.clear()
-        self._last_voice_ui_sig = None
-
-        if not players:
-            msg = (
-                "Load a demo to use Voice Mixer"
-                if getattr(self.overlay, "_is_preview", False)
-                else "No players found"
-            )
-            empty_lbl = QLabel(msg)
-            empty_lbl.setAlignment(Qt.AlignCenter)
-            empty_lbl.setStyleSheet("color: #6b7380; font-size: 11px; padding: 24px 4px;")
-            self._mixer_layout.addWidget(empty_lbl)
-            self._mixer_layout.addStretch(1)
-            return
-
-        ct_list = sorted((p for p in players if int(p.get("init_team", 0)) == 3), key=lambda p: str(p.get("name", "")).lower())
-        t_list = sorted((p for p in players if int(p.get("init_team", 0)) == 2), key=lambda p: str(p.get("name", "")).lower())
-        other_list = sorted((p for p in players if int(p.get("init_team", 0)) not in (2, 3)), key=lambda p: str(p.get("name", "")).lower())
-        groups = [
-            ("COUNTER-TERRORISTS", "#7ab3ea", ct_list),
-            ("TERRORISTS", "#e3b859", t_list),
-            ("OTHER", "#8c96a6", other_list),
-        ]
-        groups = [(title, col, grp) for title, col, grp in groups if grp]
-
-        for g_idx, (grp_title, grp_col, grp) in enumerate(groups):
-            if g_idx > 0:
-                spacer = QWidget()
-                spacer.setFixedHeight(4)
-                spacer.setStyleSheet("background: transparent;")
-                self._mixer_layout.addWidget(spacer)
-            grp_lbl = QLabel(grp_title)
-            grp_lbl.setStyleSheet(
-                f"color: {grp_col}; font-size: 9.5px; font-weight: 700; padding: 1px 2px;"
-            )
-            self._mixer_layout.addWidget(grp_lbl)
-            for p in grp:
-                p_idx = int(p.get("idx", 0))
-                raw_name = str(p.get("name", "Player"))
-                row_w = QWidget()
-                row_l = QHBoxLayout(row_w)
-                row_l.setContentsMargins(2, 1, 2, 1)
-                row_l.setSpacing(5)
-
-                dot_lbl = QLabel()
-                dot_lbl.setFixedSize(8, 8)
-                dot_lbl.setStyleSheet("background: #9aa4b2; border-radius: 4px;")
-                row_l.addWidget(dot_lbl)
-
-                name_lbl = QLabel()
-                name_lbl.setMinimumWidth(0)
-                name_font = name_lbl.font()
-                name_font.setPixelSize(11)
-                name_font.setWeight(QFont.DemiBold)
-                name_lbl.setFont(name_font)
-                elided_name = QFontMetrics(name_font).elidedText(raw_name, Qt.ElideRight, 210)
-                name_lbl.setText(elided_name)
-                if elided_name != raw_name:
-                    name_lbl.setToolTip(raw_name)
-                row_l.addWidget(name_lbl, 1)
-
-                btn_m = QPushButton("M")
-                btn_m.setFixedSize(22, 19)
-                btn_m.setCursor(Qt.PointingHandCursor)
-                btn_m.setToolTip("Mute player")
-                btn_m.clicked.connect(lambda _=False, pid=p_idx: self.overlay.toggle_voice_mute(pid))
-                row_l.addWidget(btn_m)
-
-                btn_s = QPushButton("S")
-                btn_s.setFixedSize(22, 19)
-                btn_s.setCursor(Qt.PointingHandCursor)
-                btn_s.setToolTip("Solo player (hear soloed players only)")
-                btn_s.clicked.connect(lambda _=False, pid=p_idx: self.overlay.toggle_voice_solo(pid))
-                row_l.addWidget(btn_s)
-
-                self._mixer_layout.addWidget(row_w)
-                self._mixer_rows[p_idx] = (dot_lbl, name_lbl, elided_name, btn_m, btn_s)
-        self._mixer_layout.addStretch(1)
-
-    def _on_voice_reaction_sec_changed(self):
-        val = self.cmb_voice_reaction_sec.currentData()
-        if val is not None:
-            self.overlay.set_voice_enemy_reaction_sec(int(val))
-
-    def refresh_voice_ui(self):
-        vmode = str(self.overlay.cfg.get("voice_mode", "team"))
-        hud_on = bool(self.overlay.cfg.get("voice_hud_enabled", True))
-        reaction_on = bool(self.overlay.cfg.get("voice_enemy_reaction", False))
-        reaction_sec = max(
-            VOICE_REACTION_SEC_MIN,
-            min(
-                VOICE_REACTION_SEC_MAX,
-                int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
-            ),
-        )
-        muted = frozenset(self.overlay._voice_muted)
-        solo = frozenset(self.overlay._voice_solo)
-        allowed, use_all = self.overlay._effective_voice_pidxs()
-        reaction_map = self.overlay._active_enemy_reaction_map()
-        meta = self.overlay._get_player_frame_meta()
-        meta_sig = tuple(sorted((pid, meta[pid][0], meta[pid][2]) for pid in meta))
-        sig = (
-            vmode,
-            hud_on,
-            reaction_on,
-            reaction_sec,
-            muted,
-            solo,
-            frozenset(allowed),
-            frozenset(reaction_map.keys()),
-            use_all,
-            meta_sig,
-        )
-        if sig == self._last_voice_ui_sig:
-            return
-        self._last_voice_ui_sig = sig
-
-        for m_key, btn in self._voice_mode_btns.items():
-            btn.setProperty("active", "true" if (m_key == vmode and not (solo and m_key != "off")) else "false")
-            if m_key == vmode and (solo and m_key != "off"):
-                btn.setStyleSheet(
-                    "QPushButton { background: #223244; border: 1px solid #35506d; color: #b8c8da; font-weight: 600; padding: 3px 6px; font-size: 11px; }"
-                    "QPushButton:hover { background: #2a3e54; }"
-                )
+            sec = int(self.sld_round_lead.value())
+            if sec == 0:
+                self.lbl_round_lead_val.setText("0s (Instant)")
+                self.lbl_round_lead_hint.setText("Skip entire freezetime")
+            elif sec == PLAYER_LOCK_ROUND_LEAD_MAX:
+                self.lbl_round_lead_val.setText(f"{sec}s (No skip)")
+                self.lbl_round_lead_hint.setText("Keep full freezetime")
             else:
-                btn.setStyleSheet("")
-                btn.style().unpolish(btn)
-                btn.style().polish(btn)
+                self.lbl_round_lead_val.setText(f"{sec}s")
+                self.lbl_round_lead_hint.setText(f"Start with {sec}s of freezetime left")
 
-        self.chk_voice_hud.blockSignals(True)
-        self.chk_voice_hud.setChecked(hud_on)
-        self.chk_voice_hud.blockSignals(False)
+    def _refresh_death_delay_label(self):
+        sec = int(self.sld_lock_delay.value())
+        if sec == 0:
+            self.lbl_lock_delay_val.setText("Instant")
+            self.lbl_lock_delay_hint.setText("Skip to next round immediately on death")
+        else:
+            self.lbl_lock_delay_val.setText(f"{sec}s")
+            self.lbl_lock_delay_hint.setText(f"Wait {sec}s after death before skipping")
 
-        self.chk_voice_reaction.blockSignals(True)
-        self.chk_voice_reaction.setChecked(reaction_on)
-        self.chk_voice_reaction.blockSignals(False)
+    def _toggle_round_lead_auto(self):
+        self._round_lead_auto = not self._round_lead_auto
+        if not self._round_lead_auto:
+            self.sld_round_lead.blockSignals(True)
+            self.sld_round_lead.setValue(self._last_manual_round_lead)
+            self.sld_round_lead.blockSignals(False)
+        self._on_player_lock_changed()
 
-        r_idx = self.cmb_voice_reaction_sec.findData(reaction_sec)
-        if r_idx >= 0 and self.cmb_voice_reaction_sec.currentIndex() != r_idx:
-            self.cmb_voice_reaction_sec.blockSignals(True)
-            self.cmb_voice_reaction_sec.setCurrentIndex(r_idx)
-            self.cmb_voice_reaction_sec.blockSignals(False)
-        self.cmb_voice_reaction_sec.setEnabled(reaction_on)
-
-        self.btn_voice_reset.setEnabled(bool(muted or solo))
-        status_parts: list[str] = []
-        if solo:
-            status_parts.append(f"Solo: {len(solo)}")
-        if muted:
-            status_parts.append(f"Muted: {len(muted)}")
-        if reaction_map:
-            status_parts.append(f"Reaction: {len(reaction_map)}")
-        self.voice_status_lbl.setText(" · ".join(status_parts))
-
-        m_off_css = (
-            "QPushButton { background: #1f2329; border: 1px solid #303640; border-radius: 3px; "
-            "color: #7c8594; font-size: 10px; font-weight: 600; padding: 0px; }"
-            "QPushButton:hover { background: #282d35; border-color: #487bb0; color: #dcdfe4; }"
-        )
-        m_on_css = (
-            "QPushButton { background: #9e343b; border: 1px solid #d45b63; border-radius: 3px; "
-            "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: #b43c44; }"
-        )
-        s_off_css = m_off_css
-        s_on_css = (
-            "QPushButton { background: #a87b22; border: 1px solid #e0b048; border-radius: 3px; "
-            "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: #bf8d28; }"
-        )
-
-        self._refresh_tab_badges()
-        init_teams = {int(p["idx"]): int(p.get("init_team", 0)) for p in self.overlay.players}
-        for p_idx, (dot_lbl, name_lbl, _, btn_m, btn_s) in self._mixer_rows.items():
-            if p_idx in meta:
-                p_team, _, p_color = meta[p_idx]
-            else:
-                p_team = init_teams.get(p_idx, 0)
-                p_color = "gray"
-
-            dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
-            audible = vmode != "off" and (use_all or p_idx in allowed)
-            dot_a = 240 if audible else 85
-            dot_lbl.setStyleSheet(
-                f"background: rgba({dot_col.red()},{dot_col.green()},{dot_col.blue()},{dot_a}); border-radius: 4px;"
-            )
-
-            if p_idx in reaction_map:
-                name_lbl.setStyleSheet(
-                    "color: #ff747c; font-size: 11px; font-weight: 600;"
-                )
-            elif audible:
-                t_col = HUD_TEAM_COLORS.get(p_team, QColor(220, 224, 232))
-                name_lbl.setStyleSheet(
-                    f"color: rgb({t_col.red()},{t_col.green()},{t_col.blue()}); font-size: 11px; font-weight: 600;"
-                )
-            elif p_idx in muted:
-                name_lbl.setStyleSheet(
-                    "color: #5d6572; font-size: 11px; font-weight: 600; text-decoration: line-through;"
-                )
-            else:
-                name_lbl.setStyleSheet("color: #5d6572; font-size: 11px; font-weight: 600;")
-
-            btn_m.setStyleSheet(m_on_css if p_idx in muted else m_off_css)
-            btn_s.setStyleSheet(s_on_css if p_idx in solo else s_off_css)
+    def _on_round_lead_slider(self, val: int):
+        self._last_manual_round_lead = int(val)
+        self._round_lead_auto = False
+        self._on_player_lock_changed()
 
     def populate_players(self, players: list[dict]):
         prev_sid = str(self.cmb_lock_player.currentData() or "")
@@ -4736,24 +4510,13 @@ class DemoRemotePanel(QWidget):
 
         self.cmb_lock_player.blockSignals(False)
         self.chk_player_lock.blockSignals(False)
-        self._rebuild_voice_mixer(players)
         self._sync_player_lock()
-        self.refresh_voice_ui()
-
-    def _update_round_lead_tooltip(self):
-        if self.cmb_round_lead.currentData() == PLAYER_LOCK_ROUND_LEAD_AUTO:
-            self.cmb_round_lead.setToolTip(f"Auto: {PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP}")
-        else:
-            self.cmb_round_lead.setToolTip(
-                "Freezetime seconds remaining when jumping into a round (Auto = 1s before first voice comm, 0s = instant start, 20s = don't skip freezetime)."
-            )
 
     def _sync_player_lock(self):
         enabled = self.chk_player_lock.isChecked()
         sid = str(self.cmb_lock_player.currentData() or "")
-        delay_raw = self.cmb_lock_delay.currentData()
-        delay_sec = PLAYER_LOCK_DEATH_DELAY_DEFAULT if delay_raw is None else int(delay_raw)
-        round_lead = _normalize_round_lead(self.cmb_round_lead.currentData())
+        delay_sec = int(self.sld_lock_delay.value())
+        round_lead = _normalize_round_lead(self._current_round_lead_value())
         save_skip = bool(self.chk_save_skip.isChecked())
         enemy_save_skip = bool(self.chk_enemy_save_skip.isChecked())
         self.overlay.set_player_lock(
@@ -4764,24 +4527,26 @@ class DemoRemotePanel(QWidget):
             save_skip=save_skip,
             enemy_save_skip=enemy_save_skip,
         )
+        self._refresh_round_lead_ui()
+        self._refresh_death_delay_label()
         self._update_buttons()
         self.refresh_info()
-        self.refresh_voice_ui()
+        if hasattr(self.overlay, "settings_win"):
+            self.overlay.settings_win.refresh_voice_ui()
 
     def _on_player_lock_changed(self):
         changed = False
-        delay_val = self.cmb_lock_delay.currentData()
-        if delay_val is not None:
-            clamped_delay = max(PLAYER_LOCK_DEATH_DELAY_MIN, min(PLAYER_LOCK_DEATH_DELAY_MAX, int(delay_val)))
-            if int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT)) != clamped_delay:
-                self.overlay.cfg["player_lock_delay"] = clamped_delay
-                changed = True
-        lead_val = self.cmb_round_lead.currentData()
-        if lead_val is not None:
-            norm_lead = _normalize_round_lead(lead_val)
-            if self.overlay.cfg.get("player_lock_round_lead") != norm_lead:
-                self.overlay.cfg["player_lock_round_lead"] = norm_lead
-                changed = True
+        clamped_delay = max(
+            PLAYER_LOCK_DEATH_DELAY_MIN,
+            min(PLAYER_LOCK_DEATH_DELAY_MAX, int(self.sld_lock_delay.value())),
+        )
+        if int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT)) != clamped_delay:
+            self.overlay.cfg["player_lock_delay"] = clamped_delay
+            changed = True
+        norm_lead = _normalize_round_lead(self._current_round_lead_value())
+        if self.overlay.cfg.get("player_lock_round_lead") != norm_lead:
+            self.overlay.cfg["player_lock_round_lead"] = norm_lead
+            changed = True
         save_skip_val = bool(self.chk_save_skip.isChecked())
         if bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)) != save_skip_val:
             self.overlay.cfg["player_lock_save_skip"] = save_skip_val
@@ -4790,7 +4555,6 @@ class DemoRemotePanel(QWidget):
         if bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)) != enemy_save_val:
             self.overlay.cfg["player_lock_enemy_save_skip"] = enemy_save_val
             changed = True
-        self._update_round_lead_tooltip()
         if changed:
             self.overlay._save_cfg()
         self._feedback_text = ""
@@ -4805,9 +4569,15 @@ class DemoRemotePanel(QWidget):
         has_kills = lock_active and self.overlay.locked_kill_count() > 0
         self.btn_prev_kill.setEnabled(has_kills)
         self.btn_next_kill.setEnabled(has_kills)
-        for w in (self.lbl_lock_delay, self.cmb_lock_delay, self.chk_save_skip, self.chk_enemy_save_skip):
+        for w in (
+            self.lbl_lock_delay,
+            self.sld_lock_delay,
+            self.lbl_lock_delay_val,
+            self.lbl_lock_delay_hint,
+            self.chk_save_skip,
+            self.chk_enemy_save_skip,
+        ):
             w.setEnabled(lock_active)
-        self._refresh_tab_badges()
 
     def _set_feedback(self, text: str, duration: float = 1.8):
         self._feedback_text = text
@@ -4866,21 +4636,24 @@ class DemoRemotePanel(QWidget):
                 int(self.overlay.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT)),
             ),
         )
-        d_idx = self.cmb_lock_delay.findData(delay_sec)
-        if d_idx >= 0 and self.cmb_lock_delay.currentIndex() != d_idx:
-            self.cmb_lock_delay.blockSignals(True)
-            self.cmb_lock_delay.setCurrentIndex(d_idx)
-            self.cmb_lock_delay.blockSignals(False)
+        if self.sld_lock_delay.value() != delay_sec:
+            self.sld_lock_delay.blockSignals(True)
+            self.sld_lock_delay.setValue(delay_sec)
+            self.sld_lock_delay.blockSignals(False)
+        self._refresh_death_delay_label()
 
         round_lead = _normalize_round_lead(
             self.overlay.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
         )
-        rl_idx = self.cmb_round_lead.findData(round_lead)
-        if rl_idx >= 0 and self.cmb_round_lead.currentIndex() != rl_idx:
-            self.cmb_round_lead.blockSignals(True)
-            self.cmb_round_lead.setCurrentIndex(rl_idx)
-            self.cmb_round_lead.blockSignals(False)
-        self._update_round_lead_tooltip()
+        self._round_lead_auto = round_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
+        if not self._round_lead_auto:
+            self._last_manual_round_lead = int(round_lead)
+            if self.sld_round_lead.value() != self._last_manual_round_lead:
+                self.sld_round_lead.blockSignals(True)
+                self.sld_round_lead.setValue(self._last_manual_round_lead)
+                self.sld_round_lead.blockSignals(False)
+        self._refresh_round_lead_ui()
+
         save_skip = bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT))
         if self.chk_save_skip.isChecked() != save_skip:
             self.chk_save_skip.blockSignals(True)
@@ -4896,7 +4669,6 @@ class DemoRemotePanel(QWidget):
 
         self._update_buttons()
         self.refresh_info()
-        self.refresh_voice_ui()
 
     def _on_remote_round(self, delta: int):
         self._feedback_text = ""
@@ -4914,6 +4686,391 @@ class DemoRemotePanel(QWidget):
             self._set_feedback("No next kill" if delta > 0 else "No previous kill")
 
 
+class VoicePanel(QWidget):
+    def __init__(self, overlay: "TruePovOverlay", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.overlay = overlay
+        self._mixer_rows: dict[int, tuple[QLabel, QLabel, str, QPushButton, QPushButton]] = {}
+        self._last_voice_ui_sig: tuple | None = None
+
+        self.setObjectName("voiceRoot")
+        self.setStyleSheet(
+            """
+            QScrollArea#voiceMixerScroll, QWidget#voiceMixerBody {
+                background: transparent;
+                border: none;
+            }
+            QScrollBar:vertical {
+                background: #15171a;
+                width: 6px;
+                margin: 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: #303640;
+                border-radius: 3px;
+                min-height: 18px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            """
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(7)
+
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(6)
+        hdr = QLabel("VOICE")
+        hdr.setProperty("class", "paneHdr")
+        hdr_row.addWidget(hdr)
+        self.voice_status_lbl = QLabel("")
+        self.voice_status_lbl.setStyleSheet("color: #8c96a6; font-size: 10.5px;")
+        hdr_row.addWidget(self.voice_status_lbl, 1)
+        self.btn_voice_reset = QPushButton("Reset")
+        self.btn_voice_reset.setToolTip("Clear all Mute / Solo overrides")
+        self.btn_voice_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_voice_reset.setStyleSheet(
+            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; padding: 1px 8px; font-size: 10.5px; }"
+            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
+            "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
+        )
+        self.btn_voice_reset.clicked.connect(self.overlay.clear_voice_mixer)
+        hdr_row.addWidget(self.btn_voice_reset)
+        root.addLayout(hdr_row)
+
+        card_comms, ccm_l = _make_settings_card("Comms")
+        voice_row = QHBoxLayout()
+        voice_row.setSpacing(4)
+        self._voice_mode_btns: dict[str, QPushButton] = {}
+        for v_mode, v_label, v_tip in (
+            ("off", "Off", "Disable demo voice chat"),
+            ("team", "Team", "Listen to current POV player and teammates only"),
+            ("all", "All", "Listen to all players on both teams"),
+        ):
+            btn = QPushButton(v_label)
+            btn.setProperty("class", "segBtn")
+            btn.setToolTip(v_tip)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, m=v_mode: self.overlay.set_voice_mode(m))
+            self._voice_mode_btns[v_mode] = btn
+            voice_row.addWidget(btn, 1)
+        ccm_l.addLayout(voice_row)
+
+        self.chk_voice_hud = _DarkCheckBox("Speaker HUD")
+        self.chk_voice_hud.setToolTip("Show bottom-left speaker indicator (drag or scroll in Settings to move/resize).")
+        self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
+        self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
+        ccm_l.addWidget(self.chk_voice_hud)
+
+        reaction_row = QHBoxLayout()
+        reaction_row.setSpacing(4)
+        self.chk_voice_reaction = _DarkCheckBox("Kill Reaction")
+        self.chk_voice_reaction.setToolTip(
+            "Briefly unmute enemies you kill in Team mode to hear their reaction."
+        )
+        self.chk_voice_reaction.setChecked(bool(self.overlay.cfg.get("voice_enemy_reaction", False)))
+        self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
+        reaction_row.addWidget(self.chk_voice_reaction, 1)
+
+        step_css = (
+            "QPushButton { background: #16191e; border: 1px solid #2e343f; border-radius: 4px; "
+            "color: #dcdfe4; font-size: 12px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f4f7fb; }"
+            "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
+        )
+        self.btn_reaction_minus = QPushButton("−")
+        self.btn_reaction_minus.setFixedSize(22, 22)
+        self.btn_reaction_minus.setCursor(Qt.PointingHandCursor)
+        self.btn_reaction_minus.setStyleSheet(step_css)
+        self.btn_reaction_minus.clicked.connect(lambda: self._step_reaction_sec(-1))
+
+        self.spn_voice_reaction_sec = QSpinBox()
+        self.spn_voice_reaction_sec.setRange(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX)
+        self.spn_voice_reaction_sec.setSuffix("s")
+        self.spn_voice_reaction_sec.setButtonSymbols(QSpinBox.NoButtons)
+        self.spn_voice_reaction_sec.setAlignment(Qt.AlignCenter)
+        self.spn_voice_reaction_sec.setFixedSize(40, 22)
+        self.spn_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy.")
+        self.spn_voice_reaction_sec.setValue(
+            int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))
+        )
+        self.spn_voice_reaction_sec.valueChanged.connect(self._on_voice_reaction_sec_changed)
+
+        self.btn_reaction_plus = QPushButton("+")
+        self.btn_reaction_plus.setFixedSize(22, 22)
+        self.btn_reaction_plus.setCursor(Qt.PointingHandCursor)
+        self.btn_reaction_plus.setStyleSheet(step_css)
+        self.btn_reaction_plus.clicked.connect(lambda: self._step_reaction_sec(1))
+
+        reaction_row.addWidget(self.btn_reaction_minus)
+        reaction_row.addWidget(self.spn_voice_reaction_sec)
+        reaction_row.addWidget(self.btn_reaction_plus)
+        ccm_l.addLayout(reaction_row)
+        root.addWidget(card_comms)
+
+        card_mixer, cmx_l = _make_settings_card("Player Mixer")
+        cmx_l.setSpacing(4)
+        col_hdr_row = QHBoxLayout()
+        col_hdr_row.setContentsMargins(2, 0, 8, 0)
+        col_hdr_row.setSpacing(5)
+        lbl_pl_col = QLabel("Player")
+        lbl_pl_col.setStyleSheet("color: #6b7380; font-size: 10px; font-weight: 600;")
+        col_hdr_row.addWidget(lbl_pl_col, 1)
+        for ch_txt, ch_tip in (("M", "Mute"), ("S", "Solo")):
+            ch_lbl = QLabel(ch_txt)
+            ch_lbl.setFixedWidth(22)
+            ch_lbl.setAlignment(Qt.AlignCenter)
+            ch_lbl.setToolTip(ch_tip)
+            ch_lbl.setStyleSheet("color: #6b7380; font-size: 10px; font-weight: 700;")
+            col_hdr_row.addWidget(ch_lbl)
+        cmx_l.addLayout(col_hdr_row)
+
+        self.voice_scroll = QScrollArea()
+        self.voice_scroll.setObjectName("voiceMixerScroll")
+        self.voice_scroll.setWidgetResizable(True)
+        self.voice_scroll.setFrameShape(QFrame.NoFrame)
+        self.voice_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.voice_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.voice_scroll.setFixedHeight(276)
+        self._mixer_body = QWidget()
+        self._mixer_body.setObjectName("voiceMixerBody")
+        self._mixer_layout = QVBoxLayout(self._mixer_body)
+        self._mixer_layout.setContentsMargins(0, 1, 2, 1)
+        self._mixer_layout.setSpacing(2)
+        self.voice_scroll.setWidget(self._mixer_body)
+        cmx_l.addWidget(self.voice_scroll)
+        root.addWidget(card_mixer, 1)
+
+        self.setFixedWidth(276)
+        self.rebuild_voice_mixer(self.overlay.players)
+        self.refresh_voice_ui()
+
+    def rebuild_voice_mixer(self, players: list[dict]):
+        while self._mixer_layout.count():
+            item = self._mixer_layout.takeAt(0)
+            w_item = item.widget()
+            if w_item is not None:
+                w_item.hide()
+                w_item.setParent(None)
+                w_item.deleteLater()
+        self._mixer_rows.clear()
+        self._last_voice_ui_sig = None
+
+        if not players:
+            msg = (
+                "Load a demo to use Voice Mixer"
+                if getattr(self.overlay, "_is_preview", False)
+                else "No players found"
+            )
+            empty_lbl = QLabel(msg)
+            empty_lbl.setAlignment(Qt.AlignCenter)
+            empty_lbl.setStyleSheet("color: #6b7380; font-size: 11px; padding: 36px 4px;")
+            self._mixer_layout.addWidget(empty_lbl)
+            self._mixer_layout.addStretch(1)
+            return
+
+        ct_list = sorted((p for p in players if int(p.get("init_team", 0)) == 3), key=lambda p: str(p.get("name", "")).lower())
+        t_list = sorted((p for p in players if int(p.get("init_team", 0)) == 2), key=lambda p: str(p.get("name", "")).lower())
+        other_list = sorted((p for p in players if int(p.get("init_team", 0)) not in (2, 3)), key=lambda p: str(p.get("name", "")).lower())
+        groups = [
+            ("COUNTER-TERRORISTS", "#7ab3ea", ct_list),
+            ("TERRORISTS", "#e3b859", t_list),
+            ("OTHER", "#8c96a6", other_list),
+        ]
+        groups = [(title, col, grp) for title, col, grp in groups if grp]
+
+        for g_idx, (grp_title, grp_col, grp) in enumerate(groups):
+            if g_idx > 0:
+                spacer = QWidget()
+                spacer.setFixedHeight(4)
+                spacer.setStyleSheet("background: transparent;")
+                self._mixer_layout.addWidget(spacer)
+            grp_lbl = QLabel(grp_title)
+            grp_lbl.setStyleSheet(
+                f"color: {grp_col}; font-size: 9.5px; font-weight: 700; padding: 1px 2px;"
+            )
+            self._mixer_layout.addWidget(grp_lbl)
+            for p in grp:
+                p_idx = int(p.get("idx", 0))
+                raw_name = str(p.get("name", "Player"))
+                row_w = QWidget()
+                row_l = QHBoxLayout(row_w)
+                row_l.setContentsMargins(2, 0, 2, 0)
+                row_l.setSpacing(5)
+
+                dot_lbl = QLabel()
+                dot_lbl.setFixedSize(8, 8)
+                dot_lbl.setStyleSheet("background: #9aa4b2; border-radius: 4px;")
+                row_l.addWidget(dot_lbl)
+
+                name_lbl = QLabel()
+                name_lbl.setMinimumWidth(0)
+                name_font = name_lbl.font()
+                name_font.setPixelSize(11)
+                name_font.setWeight(QFont.DemiBold)
+                name_lbl.setFont(name_font)
+                elided_name = QFontMetrics(name_font).elidedText(raw_name, Qt.ElideRight, 154)
+                name_lbl.setText(elided_name)
+                if elided_name != raw_name:
+                    name_lbl.setToolTip(raw_name)
+                row_l.addWidget(name_lbl, 1)
+
+                btn_m = QPushButton("M")
+                btn_m.setFixedSize(22, 18)
+                btn_m.setCursor(Qt.PointingHandCursor)
+                btn_m.setToolTip("Mute player")
+                btn_m.clicked.connect(lambda _=False, pid=p_idx: self.overlay.toggle_voice_mute(pid))
+                row_l.addWidget(btn_m)
+
+                btn_s = QPushButton("S")
+                btn_s.setFixedSize(22, 18)
+                btn_s.setCursor(Qt.PointingHandCursor)
+                btn_s.setToolTip("Solo player (hear soloed players only)")
+                btn_s.clicked.connect(lambda _=False, pid=p_idx: self.overlay.toggle_voice_solo(pid))
+                row_l.addWidget(btn_s)
+
+                self._mixer_layout.addWidget(row_w)
+                self._mixer_rows[p_idx] = (dot_lbl, name_lbl, elided_name, btn_m, btn_s)
+        self._mixer_layout.addStretch(1)
+
+    def _step_reaction_sec(self, delta: int):
+        new_val = max(
+            VOICE_REACTION_SEC_MIN,
+            min(VOICE_REACTION_SEC_MAX, int(self.spn_voice_reaction_sec.value()) + delta),
+        )
+        self.spn_voice_reaction_sec.setValue(new_val)
+
+    def _on_voice_reaction_sec_changed(self, val: int):
+        self.overlay.set_voice_enemy_reaction_sec(int(val))
+
+    def refresh_voice_ui(self):
+        vmode = str(self.overlay.cfg.get("voice_mode", "team"))
+        hud_on = bool(self.overlay.cfg.get("voice_hud_enabled", True))
+        reaction_on = bool(self.overlay.cfg.get("voice_enemy_reaction", False))
+        reaction_sec = max(
+            VOICE_REACTION_SEC_MIN,
+            min(
+                VOICE_REACTION_SEC_MAX,
+                int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
+            ),
+        )
+        muted = frozenset(self.overlay._voice_muted)
+        solo = frozenset(self.overlay._voice_solo)
+        allowed, use_all = self.overlay._effective_voice_pidxs()
+        reaction_map = self.overlay._active_enemy_reaction_map()
+        meta = self.overlay._get_player_frame_meta()
+        meta_sig = tuple(sorted((pid, meta[pid][0], meta[pid][2]) for pid in meta))
+        sig = (
+            vmode,
+            hud_on,
+            reaction_on,
+            reaction_sec,
+            muted,
+            solo,
+            frozenset(allowed),
+            frozenset(reaction_map.keys()),
+            use_all,
+            meta_sig,
+        )
+        if sig == self._last_voice_ui_sig:
+            return
+        self._last_voice_ui_sig = sig
+
+        for m_key, btn in self._voice_mode_btns.items():
+            btn.setProperty("active", "true" if (m_key == vmode and not (solo and m_key != "off")) else "false")
+            if m_key == vmode and (solo and m_key != "off"):
+                btn.setStyleSheet(
+                    "QPushButton { background: #223244; border: 1px solid #35506d; color: #b8c8da; font-weight: 600; padding: 3px 6px; font-size: 11px; }"
+                    "QPushButton:hover { background: #2a3e54; }"
+                )
+            else:
+                btn.setStyleSheet("")
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+        self.chk_voice_hud.blockSignals(True)
+        self.chk_voice_hud.setChecked(hud_on)
+        self.chk_voice_hud.blockSignals(False)
+
+        reaction_avail = (vmode == "team") and (not solo)
+        self.chk_voice_reaction.blockSignals(True)
+        self.chk_voice_reaction.setChecked(reaction_on)
+        self.chk_voice_reaction.blockSignals(False)
+        self.chk_voice_reaction.setEnabled(reaction_avail)
+
+        if self.spn_voice_reaction_sec.value() != reaction_sec:
+            self.spn_voice_reaction_sec.blockSignals(True)
+            self.spn_voice_reaction_sec.setValue(reaction_sec)
+            self.spn_voice_reaction_sec.blockSignals(False)
+        stepper_on = reaction_avail and reaction_on
+        self.spn_voice_reaction_sec.setEnabled(stepper_on)
+        self.btn_reaction_minus.setEnabled(stepper_on and reaction_sec > VOICE_REACTION_SEC_MIN)
+        self.btn_reaction_plus.setEnabled(stepper_on and reaction_sec < VOICE_REACTION_SEC_MAX)
+
+        self.btn_voice_reset.setEnabled(bool(muted or solo))
+        status_parts: list[str] = []
+        if solo:
+            status_parts.append(f"Solo: {len(solo)}")
+        if muted:
+            status_parts.append(f"Muted: {len(muted)}")
+        if reaction_map:
+            status_parts.append(f"Reaction: {len(reaction_map)}")
+        self.voice_status_lbl.setText(" · ".join(status_parts))
+
+        m_off_css = (
+            "QPushButton { background: #1f2329; border: 1px solid #303640; border-radius: 3px; "
+            "color: #7c8594; font-size: 10px; font-weight: 600; padding: 0px; }"
+            "QPushButton:hover { background: #282d35; border-color: #487bb0; color: #dcdfe4; }"
+        )
+        m_on_css = (
+            "QPushButton { background: #9e343b; border: 1px solid #d45b63; border-radius: 3px; "
+            "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background: #b43c44; }"
+        )
+        s_off_css = m_off_css
+        s_on_css = (
+            "QPushButton { background: #a87b22; border: 1px solid #e0b048; border-radius: 3px; "
+            "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background: #bf8d28; }"
+        )
+
+        init_teams = {int(p["idx"]): int(p.get("init_team", 0)) for p in self.overlay.players}
+        for p_idx, (dot_lbl, name_lbl, _, btn_m, btn_s) in self._mixer_rows.items():
+            if p_idx in meta:
+                p_team, _, p_color = meta[p_idx]
+            else:
+                p_team = init_teams.get(p_idx, 0)
+                p_color = "gray"
+
+            dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
+            audible = vmode != "off" and (use_all or p_idx in allowed)
+            dot_a = 240 if audible else 85
+            dot_lbl.setStyleSheet(
+                f"background: rgba({dot_col.red()},{dot_col.green()},{dot_col.blue()},{dot_a}); border-radius: 4px;"
+            )
+
+            if p_idx in reaction_map:
+                name_lbl.setStyleSheet(
+                    "color: #ff747c; font-size: 11px; font-weight: 600;"
+                )
+            elif audible:
+                t_col = HUD_TEAM_COLORS.get(p_team, QColor(220, 224, 232))
+                name_lbl.setStyleSheet(
+                    f"color: rgb({t_col.red()},{t_col.green()},{t_col.blue()}); font-size: 11px; font-weight: 600;"
+                )
+            elif p_idx in muted:
+                name_lbl.setStyleSheet(
+                    "color: #5d6572; font-size: 11px; font-weight: 600; text-decoration: line-through;"
+                )
+            else:
+                name_lbl.setStyleSheet("color: #5d6572; font-size: 11px; font-weight: 600;")
+
+            btn_m.setStyleSheet(m_on_css if p_idx in muted else m_off_css)
+            btn_s.setStyleSheet(s_on_css if p_idx in solo else s_off_css)
+
+
 class TruePovOverlay(QWidget):
     def __init__(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None, sync_state: SyncState, netcon: NetconWorker):
         super().__init__()
@@ -4921,9 +5078,7 @@ class TruePovOverlay(QWidget):
         self.netcon = netcon
 
         self.cfg = {
-            "rel_x": 0.022,
-            "rel_y": 0.030,
-            "rel_size": 350.0 / 1080.0,
+            **DEFAULT_HUD_LAYOUT_CFG,
             "radar_scale": 0.40,
             "icon_scale": 1.00,
             "radar_enabled": True,
@@ -4936,36 +5091,17 @@ class TruePovOverlay(QWidget):
             "key_settings": "F8",
             "keys_enabled": True,
             "keys_style": KEYSTROKE_STYLE_DEFAULT,
-            "keys_rel_x": 0.77,
-            "keys_rel_y": 0.76,
-            "keys_scale": 1.00,
             "strafe_enabled": True,
-            "strafe_rel_x": 0.43,
-            "strafe_rel_y": 0.81,
-            "strafe_scale": 1.00,
             "strafe_style": "gauge",
-            "strafe_width": STRAFE_WIDTH_DEFAULT,
             "hud_alpha": 0.60,
             "strafe_window_sec": STRAFE_TIME_DEFAULT,
             "radar_utility": False,
             "radar_elev_arrows": False,
             "flash_enabled": True,
-            "flash_rel_x": 0.45,
-            "flash_rel_y": 0.74,
-            "flash_scale": 1.00,
             "next_round_enabled": True,
-            "next_round_rel_x": 0.83,
-            "next_round_rel_y": 0.84,
-            "next_round_scale": 1.00,
             "nade_chat_enabled": True,
-            "nade_chat_rel_x": 0.014,
-            "nade_chat_rel_y": 0.825,
-            "nade_chat_scale": 1.00,
             "voice_mode": "team",
             "voice_hud_enabled": True,
-            "voice_rel_x": 0.014,
-            "voice_rel_y": 0.70,
-            "voice_scale": 1.00,
             "voice_enemy_reaction": False,
             "voice_enemy_reaction_sec": VOICE_REACTION_SEC_DEFAULT,
             "hud_color": 1,
@@ -5182,6 +5318,25 @@ class TruePovOverlay(QWidget):
         self._radar_size = psize
         if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
             self.setGeometry(px, py, pw, ph)
+
+    def reset_hud_layout(self):
+        self.cfg.update(DEFAULT_HUD_LAYOUT_CFG)
+        cs_rect = find_cs2_client_rect()
+        self._apply_saved_placement(cs_rect)
+        for child in (
+            self.keystroke_overlay,
+            self.strafe_overlay,
+            self.flash_overlay,
+            self.voice_overlay,
+            self.next_round_overlay,
+            self.nade_chat_overlay,
+        ):
+            child.update_placement(cs_rect)
+            if child.isVisible():
+                child.update()
+        self._save_cfg()
+        self.settings_win.refresh_labels()
+        self.update()
 
     @staticmethod
     def _sanitize_spec_name(name: str) -> str:
