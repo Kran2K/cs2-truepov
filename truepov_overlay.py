@@ -4456,7 +4456,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_save_skip = _DarkCheckBox("Skip Own Save Round")
         self.chk_save_skip.setToolTip(
-            "Skip long save-round waits (to next round or upcoming kill/fight/death). Click the countdown banner to cancel."
+            "Skip blatant own save rounds straight to the next round once combat is over. Press any key or click the banner to cancel."
         )
         self.chk_save_skip.setChecked(bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)))
         self.chk_save_skip.toggled.connect(self._on_player_lock_changed)
@@ -4464,7 +4464,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save Round")
         self.chk_enemy_save_skip.setToolTip(
-            "Also skip long quiet waits when the enemy team is saving while your team wins. Click the banner to cancel."
+            "Also skip long quiet waits when the enemy team is saving while your team wins. Press any key or click the banner to cancel."
         )
         self.chk_enemy_save_skip.setChecked(
             bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
@@ -5502,12 +5502,12 @@ class TruePovOverlay(QWidget):
 
         cands: list[int] = []
         if not is_enemy_save:
-            if plant_t is not None and pov_team == 3:
+            if combat_death_tick is not None:
+                return []
+            if pov_team == 3 and reason == "exploded" and plant_t is not None:
                 cands.append(plant_t)
-            if outnumbered_tick is not None:
-                cands.append(outnumbered_tick)
-            if not cands and reason == "time_expired" and pov_team == 2:
-                cands.append(fe + int(30.0 * tr))
+            else:
+                return []
         else:
             if plant_t is not None and pov_team == 2 and (ct_end > 0 or en_outnumbered_tick is not None):
                 cands.append(plant_t)
@@ -5602,6 +5602,11 @@ class TruePovOverlay(QWidget):
                         segs.append((trig, exec_t, -1, "next_round", source))
                 break
             ev_t = nxt_c[0]
+            if not is_enemy_save:
+                cur = ev_t
+                if nxt_c[1] == "death":
+                    break
+                continue
             lead_lo = max(cur + 1, ev_t - pre_lead)
             combat_start = ev_t
             for a in activity:
