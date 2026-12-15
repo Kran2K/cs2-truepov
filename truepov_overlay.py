@@ -131,6 +131,9 @@ STRAFE_WIDTH_DEFAULT = 248
 STRAFE_TIME_MIN = 0.5
 STRAFE_TIME_MAX = 10.0
 STRAFE_TIME_DEFAULT = 2.0
+SYNC_OFFSET_TICKS_MIN = -8
+SYNC_OFFSET_TICKS_MAX = 8
+SYNC_OFFSET_TICKS_DEFAULT = 0
 DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
     "rel_x": 0.022,
     "rel_y": 0.030,
@@ -420,6 +423,7 @@ DEFAULT_OVERLAY_CFG: dict[str, object] = {
     "square": False,
     "stretch_43": False,
     "bg_alpha": 0.50,
+    "sync_offset_ticks": SYNC_OFFSET_TICKS_DEFAULT,
     "key_enemies": "F7",
     "key_settings": "F8",
     "keys_enabled": True,
@@ -475,6 +479,7 @@ _OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
 }
 
 _OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "sync_offset_ticks": (SYNC_OFFSET_TICKS_MIN, SYNC_OFFSET_TICKS_MAX),
     "strafe_width": (STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX),
     "voice_enemy_reaction_sec": (VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX),
     "player_lock_delay": (PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX),
@@ -677,6 +682,15 @@ _runtime_stability_configured = False
 def _primary_screen_geom() -> QRect:
     scr = QApplication.primaryScreen()
     return scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+
+
+def _detect_widget_refresh_hz(widget: QWidget) -> float:
+    scr = widget.screen() or QApplication.primaryScreen()
+    if scr is not None:
+        hz = float(scr.refreshRate())
+        if 30.0 <= hz <= 500.0:
+            return hz
+    return 120.0
 
 
 def configure_runtime_stability():
@@ -1333,6 +1347,29 @@ def lerp(a: float, b: float, t: float) -> float:
 def lerp_angle(a: float, b: float, t: float) -> float:
     diff = ((b - a + 540.0) % 360.0) - 180.0
     return a + diff * t
+
+
+def _angle_delta(a: float, b: float) -> float:
+    return ((b - a + 540.0) % 360.0) - 180.0
+
+
+def catmull_rom(p0: float, p1: float, p2: float, p3: float, t: float) -> float:
+    t2 = t * t
+    t3 = t2 * t
+    return 0.5 * (
+        (2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+    )
+
+
+def catmull_rom_angle(a0: float, a1: float, a2: float, a3: float, t: float) -> float:
+    u1 = a1
+    u0 = u1 + _angle_delta(u1, a0)
+    u2 = u1 + _angle_delta(u1, a2)
+    u3 = u2 + _angle_delta(u2, a3)
+    return catmull_rom(u0, u1, u2, u3, t)
 
 
 _RADAR_MIP_SIZES = (1024, 724, 512, 362, 256, 181)
@@ -4022,6 +4059,19 @@ class RadarSettingsWindow(QWidget):
         theme_row.addWidget(self.lbl_hud_color)
         theme_row.addWidget(self.cmb_hud_color, 1)
         crd_l.addLayout(theme_row)
+
+        self.lbl_sync_name, self.sld_sync, self.lbl_sync_val = add_slider(
+            crd_l,
+            "Tick Sync",
+            SYNC_OFFSET_TICKS_MIN,
+            SYNC_OFFSET_TICKS_MAX,
+            int(self.overlay.cfg.get("sync_offset_ticks", SYNC_OFFSET_TICKS_DEFAULT)),
+            lambda v: f"+{v}t" if v > 0 else f"{v}t",
+            self._on_sync_offset,
+        )
+        sync_tip = "Shift all overlay drawing forward (+) or backward (-) in ticks."
+        self.lbl_sync_name.setToolTip(sync_tip)
+        self.sld_sync.setToolTip(sync_tip)
         pr_l.addWidget(card_r_disp)
 
         card_r_opts, cro_l = make_card("Map Options")
@@ -4501,6 +4551,15 @@ class RadarSettingsWindow(QWidget):
         self.sld_strafe_time.blockSignals(False)
         self.lbl_strafe_time_val.setText(f"{st_ds / 10:.1f}s")
 
+        so_val = max(
+            SYNC_OFFSET_TICKS_MIN,
+            min(SYNC_OFFSET_TICKS_MAX, int(round(float(self.overlay.cfg.get("sync_offset_ticks", SYNC_OFFSET_TICKS_DEFAULT))))),
+        )
+        self.sld_sync.blockSignals(True)
+        self.sld_sync.setValue(so_val)
+        self.sld_sync.blockSignals(False)
+        self.lbl_sync_val.setText(f"+{so_val}t" if so_val > 0 else f"{so_val}t")
+
     def _on_toggle(self, key: str, val: bool):
         if key == "radar_enabled":
             self.overlay.set_radar_enabled(val)
@@ -4576,6 +4635,13 @@ class RadarSettingsWindow(QWidget):
     def _set_hud_cfg(self, key: str, val):
         self.overlay.cfg[key] = val
         self.overlay._refresh_hud_overlays()
+
+    def _on_sync_offset(self, ticks: int):
+        clamped = max(SYNC_OFFSET_TICKS_MIN, min(SYNC_OFFSET_TICKS_MAX, int(ticks)))
+        self.overlay.cfg["sync_offset_ticks"] = clamped
+        self.overlay._last_frame_floor = -1
+        self.overlay._refresh_hud_overlays()
+        self.overlay.update()
 
     def _on_reset_layout(self):
         self.overlay.reset_hud_layout()
@@ -5550,8 +5616,11 @@ class TruePovOverlay(QWidget):
         self._last_frame_floor = -1
         self._last_pos_seq = -1
         self._menu_clear_streak = 0
-        self._render_live_poses: dict[int, tuple[float, float, float, float]] = {}
-        self._live_bomb: tuple[str, float, float, float, str] | None = None
+        self._demo_render_tick: float = 0.0
+        self._demo_render_ts: float = 0.0
+        self._ticks_per_frame: float = 1.0
+        self._display_hz: float = 120.0
+        self._last_hz_check_ts: float = 0.0
         self._glyph_path_cache: dict[tuple[str, int], QPainterPath] = {}
         self._lock_enabled: bool = False
         self._lock_target_sid: str = ""
@@ -5646,7 +5715,19 @@ class TruePovOverlay(QWidget):
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self._on_tick)
-        self.timer.start(8)
+        self._sync_refresh_rate(force=True)
+        self.timer.start(max(3, min(16, int(1000.0 / self._display_hz))))
+
+    def _sync_refresh_rate(self, now: float | None = None, force: bool = False):
+        t_now = time.monotonic() if now is None else now
+        if not force and (t_now - self._last_hz_check_ts) < 2.0:
+            return
+        self._last_hz_check_ts = t_now
+        hz = _detect_widget_refresh_hz(self)
+        interval_ms = max(3, min(16, int(1000.0 / hz)))
+        self._display_hz = hz
+        if hasattr(self, "timer") and self.timer.interval() != interval_ms:
+            self.timer.setInterval(interval_ms)
 
     def _x_stretch(self) -> float:
         return 1.33 if self.cfg.get("stretch_43", False) else 1.0
@@ -7237,8 +7318,16 @@ class TruePovOverlay(QWidget):
         )
         self.exact_frame = float(init_fi)
         self._frame_ticks = [f[0] for f in self.frames]
+        deltas = [b - a for a, b in zip(self._frame_ticks[:256], self._frame_ticks[1:257]) if b > a]
+        if deltas:
+            deltas.sort()
+            self._ticks_per_frame = max(1.0, float(deltas[len(deltas) // 2]))
+        else:
+            self._ticks_per_frame = 1.0
         init_tick = float(self.frames[init_fi][0]) if self.frames else 0.0
         self._exact_tick = init_tick
+        self._demo_render_tick = init_tick
+        self._demo_render_ts = 0.0
         self._anchor_tick = init_tick
         self._anchor_ts = 0.0
         self._pos_match_ts = 0.0
@@ -7261,9 +7350,6 @@ class TruePovOverlay(QWidget):
         self._last_frame_floor = -1
         self._last_pos_seq = -1
         self._last_timer_seq = -1
-        self._render_live_poses.clear()
-        self._live_bomb = None
-        self._live_has_weapons = False
         self._lower_floor_blend = 0.0
         self._lower_floor_initialized = False
         self._lower_floor_last_ts = 0.0
@@ -7518,6 +7604,9 @@ class TruePovOverlay(QWidget):
         req_match = max(1, min(3, len(targets_map)))
         cur = int(self.exact_frame)
         n_frames = len(self.frames)
+        tpf = max(1.0, self._ticks_per_frame)
+        win = lambda ticks: max(1, int(round(ticks / tpf)))
+        tb_weight = 0.01 * (tpf / 2.0)
 
         def frame_raw_err(fi: int) -> float | None:
             if fi < 0 or fi >= n_frames:
@@ -7564,7 +7653,7 @@ class TruePovOverlay(QWidget):
             for fi in range(start_i, end_i, step):
                 avg_err = frame_raw_err(fi)
                 if avg_err is not None:
-                    score = avg_err + (abs(fi - ref) * 0.01 if tiebreak else 0.0)
+                    score = avg_err + (abs(fi - ref) * tb_weight if tiebreak else 0.0)
                     if score < best_score:
                         best_score = score
                         best_raw_err = avg_err
@@ -7589,8 +7678,8 @@ class TruePovOverlay(QWidget):
                         xy_err = frame_xy_err(exp_f)
                         if xy_err is not None and xy_err < 20.0:
                             ft_i, ft_err = best_in_range(
-                                max(0, exp_f - 24),
-                                min(n_frames, exp_f + 25),
+                                max(0, exp_f - win(48)),
+                                min(n_frames, exp_f + win(48) + 1),
                                 1,
                                 tiebreak=True,
                                 ref_f=exp_f,
@@ -7643,8 +7732,8 @@ class TruePovOverlay(QWidget):
         if self._lock_pending_target_tick is not None:
             tgt_f = int(round(self._tick_to_frame(float(self._lock_pending_target_tick))))
             t_i, t_err = best_in_range(
-                max(0, tgt_f - 32),
-                min(n_frames, tgt_f + 192),
+                max(0, tgt_f - win(64)),
+                min(n_frames, tgt_f + win(384)),
                 1,
                 tiebreak=True,
                 ref_f=tgt_f,
@@ -7653,19 +7742,19 @@ class TruePovOverlay(QWidget):
                 t_i, t_err = refine_freezetime_match(t_i, t_err)
                 if gsi_phase_fresh and gsi_phase == "freezetime":
                     return refine_subframe(t_i, t_err)
-                _, c_err0 = best_in_range(max(0, cur - 12), min(n_frames, cur + 24), 1, tiebreak=True)
+                _, c_err0 = best_in_range(max(0, cur - win(24)), min(n_frames, cur + win(48)), 1, tiebreak=True)
                 if t_err < 12.0 and t_err + 1.0 < c_err0:
                     return refine_subframe(t_i, t_err)
 
-        best_i, best_err = best_in_range(max(0, cur - 12), min(n_frames, cur + 24), 1, tiebreak=True)
+        best_i, best_err = best_in_range(max(0, cur - win(24)), min(n_frames, cur + win(48)), 1, tiebreak=True)
         if best_err < 12.0:
             best_i, best_err = refine_freezetime_match(best_i, best_err)
             return refine_subframe(best_i, best_err)
 
-        best_i, best_err = best_in_range(max(0, cur - 160), min(n_frames, cur + 160), 1, tiebreak=True)
+        best_i, best_err = best_in_range(max(0, cur - win(320)), min(n_frames, cur + win(320)), 1, tiebreak=True)
         if best_err > 55.0:
-            c_i, _ = best_in_range(0, n_frames, 4, tiebreak=False)
-            best_i, best_err = best_in_range(max(0, c_i - 8), min(n_frames, c_i + 9), 1, tiebreak=False)
+            c_i, _ = best_in_range(0, n_frames, win(8), tiebreak=False)
+            best_i, best_err = best_in_range(max(0, c_i - win(16)), min(n_frames, c_i + win(16) + 1), 1, tiebreak=False)
         if best_err < 250.0:
             best_i, best_err = refine_freezetime_match(best_i, best_err)
             return refine_subframe(best_i, best_err)
@@ -7697,6 +7786,13 @@ class TruePovOverlay(QWidget):
         u = max(0.0, min(1.0, (tick - t0) / (t1 - t0)))
         return i0 + u
 
+    def _render_tick(self) -> float:
+        offset = float(self.cfg.get("sync_offset_ticks", SYNC_OFFSET_TICKS_DEFAULT))
+        tick = self._demo_render_tick + offset
+        if self._frame_ticks:
+            tick = max(float(self._frame_ticks[0]), min(float(self._frame_ticks[-1]), tick))
+        return tick
+
     def _get_key_mask_at(self, p_idx: int, tick: int) -> int:
         if p_idx < 0 or p_idx >= len(self.keystrokes):
             return 0
@@ -7706,11 +7802,12 @@ class TruePovOverlay(QWidget):
         pos = bisect.bisect_right(ticks_list, tick) - 1
         return masks_list[pos] if pos >= 0 else 0
 
-    def _get_pov_weapon_state(self) -> tuple[float, int, bool]:
+    def _get_pov_weapon_state(self, render_tick: float | None = None) -> tuple[float, int, bool]:
         if not self.frames:
             return (0.0, 250, False)
         n = len(self.frames)
-        clamped = max(0.0, min(float(n - 1), self.exact_frame))
+        rt = self._render_tick() if render_tick is None else render_tick
+        clamped = max(0.0, min(float(n - 1), self._tick_to_frame(rt)))
         i0 = int(clamped)
         i1 = min(n - 1, i0 + 1)
         u = clamped - i0
@@ -8051,7 +8148,7 @@ class TruePovOverlay(QWidget):
     def _compute_noise_circle(self, display_tick: int) -> tuple[float, float] | None:
         pov_alive = False
         if self.frames:
-            fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+            fi = max(0, min(len(self.frames) - 1, int(self._tick_to_frame(float(display_tick)))))
             pov_st = next((p for p in self.frames[fi][2] if p[0] == self.pov_idx), None)
             pov_alive = bool(pov_st and pov_st[6] == 1)
 
@@ -8074,9 +8171,10 @@ class TruePovOverlay(QWidget):
         return None
 
     def _refresh_hud_overlays(self):
-        display_tick = int(round(self._exact_tick))
+        render_tick = self._render_tick()
+        display_tick = int(round(render_tick))
         mask = self._get_key_mask_at(self.pov_idx, display_tick)
-        spd, max_spd, is_air = self._get_pov_weapon_state()
+        spd, max_spd, is_air = self._get_pov_weapon_state(render_tick)
         self._noise_circle = self._compute_noise_circle(display_tick)
 
         if self.cfg.get("keys_enabled", True):
@@ -8124,16 +8222,19 @@ class TruePovOverlay(QWidget):
             self.next_round_overlay.active_skip = None
 
         if self.cfg.get("nade_chat_enabled", True):
-            self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick)
+            self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick, render_tick)
             if self.nade_chat_overlay.isVisible():
                 self.nade_chat_overlay.update()
         else:
             self.nade_chat_overlay.active_messages = []
 
-    def _get_player_frame_meta(self) -> dict[int, tuple[int, bool, str]]:
+    def _get_player_frame_meta(self, tick: float | None = None) -> dict[int, tuple[int, bool, str]]:
         if not self.frames:
             return {}
-        fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
+        if tick is not None:
+            fi = max(0, min(len(self.frames) - 1, int(self._tick_to_frame(tick))))
+        else:
+            fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
         return {int(p[0]): (int(p[5]), bool(p[6]), str(p[7])) for p in self.frames[fi][2]}
 
     def _pov_team_pidxs(self, meta: dict[int, tuple[int, bool, str]] | None = None) -> tuple[int, set[int]]:
@@ -8166,14 +8267,17 @@ class TruePovOverlay(QWidget):
             return self.places[pid]
         return ""
 
-    def _get_active_nade_chat(self, cur_tick: int) -> list[tuple[int, QColor, str, str, float, str]]:
+    def _get_active_nade_chat(
+        self, cur_tick: int, cur_tick_f: float | None = None
+    ) -> list[tuple[int, QColor, str, str, float, str]]:
         if not self.nade_throws or not self.frames:
             return []
-        meta = self._get_player_frame_meta()
+        meta = self._get_player_frame_meta(float(cur_tick))
         pov_team, _ = self._pov_team_pidxs(meta)
         if pov_team not in (2, 3):
             return []
         rate = max(1.0, self.tickrate)
+        tick_f = float(cur_tick) if cur_tick_f is None else cur_tick_f
         max_age_ticks = int(math.ceil(NADE_CHAT_FADE_OUT_END_SEC * rate))
         lo = bisect.bisect_left(self._nade_throw_ticks, cur_tick - max_age_ticks)
         hi = bisect.bisect_right(self._nade_throw_ticks, cur_tick)
@@ -8182,7 +8286,7 @@ class TruePovOverlay(QWidget):
             ev_tick, p_idx, nade_code, ev_team = int(ev[0]), int(ev[1]), str(ev[2]), int(ev[3])
             if ev_team != pov_team:
                 continue
-            age_sec = (self._exact_tick - float(ev_tick)) / rate
+            age_sec = (tick_f - float(ev_tick)) / rate
             if age_sec < 0.0 or age_sec > NADE_CHAT_FADE_OUT_END_SEC:
                 continue
             if age_sec < NADE_CHAT_FADE_IN_SEC:
@@ -8455,6 +8559,8 @@ class TruePovOverlay(QWidget):
             self._lock_enemy_save_skip = bool(self.cfg["player_lock_enemy_save_skip"])
         if "halftime_skip" in clean:
             self._halftime_skip = bool(self.cfg["halftime_skip"])
+        if "sync_offset_ticks" in clean:
+            self._last_frame_floor = -1
 
         if "key_enemies" in clean or "key_settings" in clean:
             self._register_hotkeys()
@@ -8607,7 +8713,7 @@ class TruePovOverlay(QWidget):
         if (not use_all and not allowed) or not self.voice_intervals or not self.frames:
             return []
 
-        state_by_idx = self._get_player_frame_meta()
+        state_by_idx = self._get_player_frame_meta(float(cur_tick))
         pov_team, team_pidxs = self._pov_team_pidxs(state_by_idx)
         reaction_map = self._active_enemy_reaction_map(cur_tick=cur_tick, team_pidxs=team_pidxs)
 
@@ -8854,15 +8960,13 @@ class TruePovOverlay(QWidget):
 
     def _on_tick(self):
         now = time.monotonic()
+        self._sync_refresh_rate(now)
 
         with self.sync_state.lock:
             gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
             activity = self.sync_state.activity
             obs_sid = self.sync_state.observed_steamid
-            gsi_prev = self.sync_state.gsi_prev_poses
             gsi_live = self.sync_state.gsi_live_poses
-            prev_ts = self.sync_state.gsi_prev_ts
-            curr_ts = self.sync_state.gsi_last_change_ts
             pos_seq = self.sync_state.gsi_pos_seq
             timer_seq = self.sync_state.gsi_timer_seq
             timer_delta_sec = self.sync_state.gsi_timer_delta_sec
@@ -8870,8 +8974,6 @@ class TruePovOverlay(QWidget):
             gsi_phase = self.sync_state.gsi_phase
             gsi_phase_ends_in = self.sync_state.gsi_phase_ends_in
             gsi_phase_ts = self.sync_state.gsi_phase_ts
-            self._live_bomb = self.sync_state.gsi_bomb if gsi_ok else None
-            self._live_has_weapons = self.sync_state.gsi_has_weapons if gsi_ok else False
             obs_slots = dict(self.sync_state.gsi_observer_slots)
             p_names = dict(self.sync_state.gsi_player_names)
             netcon_ok = self.sync_state.netcon_connected
@@ -9028,28 +9130,26 @@ class TruePovOverlay(QWidget):
                 gsi_phase_fresh,
             )
 
-            interval = max(0.005, min(0.10, curr_ts - prev_ts)) if prev_ts > 0.0 else 0.01
-            t = max(0.0, min(1.0, (now - curr_ts) / interval))
-            render_poses: dict[int, tuple[float, float, float, float]] = {}
-            for sid, curr in gsi_live.items():
-                idx = self.sid_to_idx.get(sid)
-                if idx is None:
-                    continue
-                prev = gsi_prev.get(sid)
-                if prev is None or (curr[0] - prev[0]) ** 2 + (curr[1] - prev[1]) ** 2 > 250 * 250:
-                    render_poses[idx] = curr
-                else:
-                    render_poses[idx] = (
-                        lerp(prev[0], curr[0], t),
-                        lerp(prev[1], curr[1], t),
-                        lerp(prev[2], curr[2], t),
-                        lerp_angle(prev[3], curr[3], t),
-                    )
-            self._render_live_poses = render_poses
+        prev_rt = self._demo_render_ts
+        dt_render = min(0.1, max(0.0, now - prev_rt)) if prev_rt > 0.0 else 0.0
+        self._demo_render_ts = now
+        if self._is_playing and dt_render > 0.0:
+            self._demo_render_tick += dt_render * self.tickrate * self._playback_rate
+            err = self._exact_tick - self._demo_render_tick
+            if abs(err) > 6.0:
+                self._demo_render_tick = self._exact_tick
+            else:
+                self._demo_render_tick += err * min(1.0, dt_render * 10.0)
         else:
-            self._render_live_poses.clear()
+            self._demo_render_tick = self._exact_tick
+        if self._frame_ticks:
+            self._demo_render_tick = max(
+                float(self._frame_ticks[0]),
+                min(float(self._frame_ticks[-1]), self._demo_render_tick),
+            )
 
-        cur_floor = int(self.exact_frame)
+        rt = self._render_tick()
+        cur_floor = max(0, min(len(self.frames) - 1, int(self._tick_to_frame(rt)))) if self.frames else 0
         if cur_floor != self._last_frame_floor:
             self._last_frame_floor = cur_floor
             self._update_last_seen_and_deaths(cur_floor)
@@ -9187,20 +9287,42 @@ class TruePovOverlay(QWidget):
         self.update()
 
     def _get_interp_frame(self):
-        i0 = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
-        f0 = self.frames[i0]
-        if not self._render_live_poses:
-            return float(f0[0]), f0[2]
+        if not self.frames:
+            return 0.0, []
+        rt = self._render_tick()
+        n = len(self.frames)
+        rf = max(0.0, min(float(n - 1), self._tick_to_frame(rt)))
+        idx1 = int(rf)
+        idx2 = min(n - 1, idx1 + 1)
+        u = rf - idx1
+        f1 = self.frames[idx1]
+        if idx2 == idx1 or u <= 1e-4:
+            return rt, f1[2]
+        idx0 = idx1 - 1 if (idx1 > 0 and (f1[0] - self.frames[idx1 - 1][0]) <= 4) else idx1
+        idx3 = idx2 + 1 if (idx2 + 1 < n and (self.frames[idx2 + 1][0] - self.frames[idx2][0]) <= 4) else idx2
+        p2_map = {p[0]: p for p in self.frames[idx2][2]}
+        p0_map = {p[0]: p for p in self.frames[idx0][2]} if idx0 != idx1 else None
+        p3_map = {p[0]: p for p in self.frames[idx3][2]} if idx3 != idx2 else None
         out = []
-        for p in f0[2]:
-            if p[6] == 1 and p[0] in self._render_live_poses:
-                gx, gy, gz, gyaw = self._render_live_poses[p[0]]
-                row = list(p)
-                row[1], row[2], row[3], row[4] = gx, gy, gz, gyaw
-                out.append(row)
-            else:
-                out.append(p)
-        return float(f0[0]), out
+        for p1 in f1[2]:
+            if p1[6] == 1:
+                p2 = p2_map.get(p1[0])
+                if p2 is not None and p2[6] == 1 and (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 <= 250.0 * 250.0:
+                    p0 = p0_map.get(p1[0]) if p0_map is not None else None
+                    if p0 is None or p0[6] != 1 or (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2 > 250.0 * 250.0:
+                        p0 = p1
+                    p3 = p3_map.get(p1[0]) if p3_map is not None else None
+                    if p3 is None or p3[6] != 1 or (p3[1] - p2[1]) ** 2 + (p3[2] - p2[2]) ** 2 > 250.0 * 250.0:
+                        p3 = p2
+                    row = list(p1)
+                    row[1] = catmull_rom(p0[1], p1[1], p2[1], p3[1], u)
+                    row[2] = catmull_rom(p0[2], p1[2], p2[2], p3[2], u)
+                    row[3] = catmull_rom(p0[3], p1[3], p2[3], p3[3], u)
+                    row[4] = catmull_rom_angle(p0[4], p1[4], p2[4], p3[4], u)
+                    out.append(row)
+                    continue
+            out.append(p1)
+        return rt, out
 
     def _world_to_map_px(self, x: float, y: float) -> tuple[float, float]:
         pos_x = self.overview["pos_x"]
@@ -9439,7 +9561,7 @@ class TruePovOverlay(QWidget):
         if has_lower:
             target_lower = 1.0 if pov_z < float(lower_max_z) else 0.0
             now_fade = time.perf_counter()
-            cur_tick_f = self._exact_tick if self._exact_tick > 0 else float(tick)
+            cur_tick_f = tick
             snap = (
                 not self._lower_floor_initialized
                 or self._lower_floor_last_pov != pov_id
@@ -9565,36 +9687,19 @@ class TruePovOverlay(QWidget):
             sy_c = dx_m * sin_r + dy_m * cos_r
             return math.hypot(sx_c, sy_c) > radius, sx_c, sy_c
 
-        cur_fi = max(0, min(len(self.c4_per_frame) - 1, int(self.exact_frame))) if self.c4_per_frame else -1
+        cur_fi = (
+            max(0, min(len(self.c4_per_frame) - 1, int(round(self._tick_to_frame(tick)))))
+            if self.c4_per_frame
+            else -1
+        )
         demo_c4 = self.c4_per_frame[cur_fi] if cur_fi >= 0 else None
         c4_spot_idxs = demo_c4[5] if demo_c4 is not None else ()
 
-        if self._live_bomb is not None:
-            b_state, b_x, b_y, b_z, b_sid = self._live_bomb
-            c4_state = b_state
-            c4_carrier_id = self.sid_to_idx.get(b_sid, -1) if b_state == "carried" else -1
-            if (c4_state == "dropped" and not self._live_has_weapons) or (c4_state == "carried" and c4_carrier_id == -1):
-                demo_carrier = next(
-                    (
-                        p
-                        for p in p_states
-                        if p[8] == 1
-                        and p[6] == 1
-                        and (p[1] - b_x) ** 2 + (p[2] - b_y) ** 2 <= 48.0 * 48.0
-                        and abs(p[3] - b_z) <= 80.0
-                    ),
-                    None,
-                )
-                if demo_carrier is not None:
-                    c4_state = "carried"
-                    c4_carrier_id = demo_carrier[0]
-            c4_info = (c4_state, b_x, b_y, b_z, c4_carrier_id)
-        else:
-            c4_info = demo_c4[:5] if demo_c4 is not None else None
-            c4_state = c4_info[0] if c4_info is not None else "none"
-            c4_carrier_id = c4_info[4] if c4_info is not None else -1
+        c4_info = demo_c4[:5] if demo_c4 is not None else None
+        c4_state = c4_info[0] if c4_info is not None else "none"
+        c4_carrier_id = c4_info[4] if c4_info is not None else -1
 
-        fade_tick = self._exact_tick if self._exact_tick > 0 else tick
+        fade_tick = tick
         fade_round_start = self._current_round_start_tick(int(fade_tick))
         ground_c4_visible_now = False
         enemy_carrier_spotted_now = False
@@ -9710,7 +9815,7 @@ class TruePovOverlay(QWidget):
                 enemy_list.append((p_id, mx, my, pz, color))
 
         if self.cfg.get("radar_utility", False):
-            cur_tick = int(round(self._exact_tick))
+            cur_tick = int(round(tick))
             map_scale = max(0.1, float(self.overview.get("scale", 5.5)))
             for st_f, et_f, fx, fy, fz in self.fires:
                 if st_f <= cur_tick <= et_f:

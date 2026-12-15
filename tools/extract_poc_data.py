@@ -514,7 +514,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v23:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v24:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -645,7 +645,7 @@ def _write_cache_atomic(out_json: Path, payload: dict):
 def parse_demo(
     dem_input: Path,
     out_json: Path | None = None,
-    tick_step: int = 2,
+    tick_step: int = 1,
     progress_cb: Callable[[int], None] | None = None,
     async_cache: bool = True,
 ) -> tuple[dict, Path]:
@@ -1752,7 +1752,7 @@ def parse_demo(
 def parse_demo_to_json(
     dem_input: Path,
     out_json: Path | None = None,
-    tick_step: int = 2,
+    tick_step: int = 1,
     progress_cb: Callable[[int], None] | None = None,
 ) -> Path:
     _, cached_path = parse_demo(
