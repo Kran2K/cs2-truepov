@@ -4325,13 +4325,15 @@ class RadarSettingsWindow(QWidget):
             ccal_l.addLayout(c_row)
         pk_l.addWidget(card_cal)
 
+        self._reset_armed: bool = False
+        self._reset_arm_timer = QTimer(self)
+        self._reset_arm_timer.setSingleShot(True)
+        self._reset_arm_timer.timeout.connect(self._disarm_reset_layout)
+
         self.btn_reset_layout = QPushButton("Reset HUD Layout")
         self.btn_reset_layout.setCursor(Qt.PointingHandCursor)
         self.btn_reset_layout.setToolTip("Restore all overlay positions, scales, and widths to default.")
-        self.btn_reset_layout.setStyleSheet(
-            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; font-weight: 500; padding: 5px 10px; }"
-            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
-        )
+        self._disarm_reset_layout()
         self.btn_reset_layout.clicked.connect(self._on_reset_layout)
         pk_l.addWidget(self.btn_reset_layout)
         pk_l.addStretch(1)
@@ -4366,6 +4368,8 @@ class RadarSettingsWindow(QWidget):
 
     def _set_left_tab(self, idx: int):
         idx = max(0, min(len(self._left_tab_btns) - 1, idx))
+        if idx != 2 and getattr(self, "_reset_armed", False):
+            self._disarm_reset_layout()
         self.left_stack.setCurrentIndex(idx)
         for i, btn in enumerate(self._left_tab_btns):
             btn.setProperty("active", "true" if i == idx else "false")
@@ -4643,7 +4647,26 @@ class RadarSettingsWindow(QWidget):
         self.overlay._refresh_hud_overlays()
         self.overlay.update()
 
+    def _disarm_reset_layout(self):
+        self._reset_arm_timer.stop()
+        self._reset_armed = False
+        self.btn_reset_layout.setText("Reset HUD Layout")
+        self.btn_reset_layout.setStyleSheet(
+            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; font-weight: 500; padding: 5px 10px; }"
+            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
+        )
+
     def _on_reset_layout(self):
+        if not self._reset_armed:
+            self._reset_armed = True
+            self.btn_reset_layout.setText("Click again to reset")
+            self.btn_reset_layout.setStyleSheet(
+                "QPushButton { background: #4a2226; border: 1px solid #8a3a42; color: #ffd6da; font-weight: 600; padding: 5px 10px; }"
+                "QPushButton:hover { background: #5c292e; border-color: #a6464f; color: #ffffff; }"
+            )
+            self._reset_arm_timer.start(3000)
+            return
+        self._disarm_reset_layout()
         self.overlay.reset_hud_layout()
 
     def _on_size_slider(self, px: int):
@@ -4728,6 +4751,11 @@ class RadarSettingsWindow(QWidget):
 
     def mouseReleaseEvent(self, event):
         self._drag_origin = None
+
+    def hideEvent(self, event):
+        if getattr(self, "_reset_armed", False):
+            self._disarm_reset_layout()
+        super().hideEvent(event)
 
 
 class DemoRemotePanel(QWidget):
