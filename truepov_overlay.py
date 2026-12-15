@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -407,6 +408,221 @@ def format_hotkey(mods: int, vk: int) -> str | None:
     parts.append(key_name)
     return "+".join(parts)
 
+
+DEFAULT_OVERLAY_CFG: dict[str, object] = {
+    **DEFAULT_HUD_LAYOUT_CFG,
+    "radar_scale": 0.40,
+    "icon_scale": 1.00,
+    "radar_enabled": True,
+    "rotate": True,
+    "always_centered": True,
+    "square": False,
+    "stretch_43": False,
+    "bg_alpha": 0.50,
+    "key_enemies": "F7",
+    "key_settings": "F8",
+    "keys_enabled": True,
+    "keys_style": KEYSTROKE_STYLE_DEFAULT,
+    "strafe_enabled": True,
+    "strafe_style": "gauge",
+    "hud_alpha": 0.60,
+    "strafe_window_sec": STRAFE_TIME_DEFAULT,
+    "radar_utility": False,
+    "radar_elev_arrows": False,
+    "flash_enabled": True,
+    "next_round_enabled": True,
+    "nade_chat_enabled": True,
+    "voice_mode": "team",
+    "voice_hud_enabled": True,
+    "voice_enemy_reaction": False,
+    "voice_enemy_reaction_sec": VOICE_REACTION_SEC_DEFAULT,
+    "hud_color": 1,
+    "player_lock_delay": PLAYER_LOCK_DEATH_DELAY_DEFAULT,
+    "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+    "player_lock_save_skip": PLAYER_LOCK_SAVE_SKIP_DEFAULT,
+    "player_lock_enemy_save_skip": PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
+    "halftime_skip": HALFTIME_SKIP_DEFAULT,
+}
+
+_OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
+    "rel_x": (-0.5, 1.5, None),
+    "rel_y": (-0.5, 1.5, None),
+    "rel_size": (0.10, 0.90, None),
+    "keys_rel_x": (-0.5, 1.5, None),
+    "keys_rel_y": (-0.5, 1.5, None),
+    "keys_scale": (0.50, 1.80, 2),
+    "strafe_rel_x": (-0.5, 1.5, None),
+    "strafe_rel_y": (-0.5, 1.5, None),
+    "strafe_scale": (0.50, 1.80, 2),
+    "flash_rel_x": (-0.5, 1.5, None),
+    "flash_rel_y": (-0.5, 1.5, None),
+    "flash_scale": (0.50, 1.80, 2),
+    "next_round_rel_x": (-0.5, 1.5, None),
+    "next_round_rel_y": (-0.5, 1.5, None),
+    "next_round_scale": (0.50, 1.80, 2),
+    "nade_chat_rel_x": (-0.5, 1.5, None),
+    "nade_chat_rel_y": (-0.5, 1.5, None),
+    "nade_chat_scale": (0.50, 1.80, 2),
+    "voice_rel_x": (-0.5, 1.5, None),
+    "voice_rel_y": (-0.5, 1.5, None),
+    "voice_scale": (0.50, 1.80, 2),
+    "radar_scale": (0.25, 1.00, 2),
+    "icon_scale": (0.40, 1.40, 2),
+    "bg_alpha": (0.10, 0.95, 2),
+    "hud_alpha": (0.15, 0.95, 2),
+    "strafe_window_sec": (STRAFE_TIME_MIN, STRAFE_TIME_MAX, 1),
+}
+
+_OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "strafe_width": (STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX),
+    "voice_enemy_reaction_sec": (VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX),
+    "player_lock_delay": (PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX),
+}
+
+_OVERLAY_BOOL_KEYS: tuple[str, ...] = (
+    "radar_enabled",
+    "rotate",
+    "always_centered",
+    "square",
+    "stretch_43",
+    "radar_utility",
+    "radar_elev_arrows",
+    "keys_enabled",
+    "strafe_enabled",
+    "flash_enabled",
+    "next_round_enabled",
+    "nade_chat_enabled",
+    "voice_hud_enabled",
+    "voice_enemy_reaction",
+    "player_lock_save_skip",
+    "player_lock_enemy_save_skip",
+    "halftime_skip",
+)
+
+_OVERLAY_STR_ENUMS: dict[str, tuple[str, ...]] = {
+    "voice_mode": VOICE_MODES,
+    "keys_style": KEYSTROKE_STYLE_KEYS,
+    "strafe_style": STRAFE_STYLES,
+}
+
+_OVERLAY_HOTKEY_KEYS: tuple[str, ...] = ("key_enemies", "key_settings")
+
+
+def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
+    cfg: dict[str, object] = dict(DEFAULT_OVERLAY_CFG)
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if k in cfg:
+                cfg[k] = v
+    for k, (lo, hi, dec) in _OVERLAY_FLOAT_BOUNDS.items():
+        try:
+            f = max(lo, min(hi, float(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))))
+        except (ValueError, TypeError):
+            f = float(DEFAULT_OVERLAY_CFG[k])
+        cfg[k] = round(f, dec) if dec is not None else f
+    for k, (lo, hi) in _OVERLAY_INT_BOUNDS.items():
+        try:
+            cfg[k] = max(lo, min(hi, int(round(float(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))))))
+        except (ValueError, TypeError):
+            cfg[k] = int(DEFAULT_OVERLAY_CFG[k])
+    for k in _OVERLAY_BOOL_KEYS:
+        cfg[k] = bool(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))
+    for k, valid in _OVERLAY_STR_ENUMS.items():
+        if cfg.get(k) not in valid:
+            cfg[k] = DEFAULT_OVERLAY_CFG[k]
+    try:
+        cid = int(cfg.get("hud_color", 1))
+    except (ValueError, TypeError):
+        cid = 1
+    cfg["hud_color"] = cid if cid in HUD_COLOR_BY_ID else 1
+    cfg["player_lock_round_lead"] = _normalize_round_lead(
+        cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
+    )
+    for k in _OVERLAY_HOTKEY_KEYS:
+        val = str(cfg.get(k, DEFAULT_OVERLAY_CFG[k]) or "").strip()
+        parsed = parse_hotkey(val)
+        cfg[k] = (format_hotkey(*parsed) or val) if parsed is not None else str(DEFAULT_OVERLAY_CFG[k])
+    return cfg
+
+
+def load_overlay_cfg_file() -> dict[str, object]:
+    raw = None
+    if CONFIG_PATH.exists():
+        try:
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            raw = None
+    return normalize_overlay_cfg(raw)
+
+
+def save_overlay_cfg_file(cfg: dict) -> None:
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list[str]]:
+    clean: dict[str, object] = {}
+    errors: list[str] = []
+    if not isinstance(updates, dict):
+        return (clean, ["Overlay updates must be a JSON object."])
+    for k, val in updates.items():
+        if k not in DEFAULT_OVERLAY_CFG:
+            errors.append(f"Unknown overlay setting: {k}")
+            continue
+        if k in _OVERLAY_BOOL_KEYS:
+            if not isinstance(val, bool):
+                errors.append(f"'{k}' must be a boolean.")
+                continue
+            clean[k] = val
+        elif k in _OVERLAY_FLOAT_BOUNDS:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                errors.append(f"'{k}' must be a number.")
+                continue
+            lo, hi, dec = _OVERLAY_FLOAT_BOUNDS[k]
+            f = max(lo, min(hi, float(val)))
+            clean[k] = round(f, dec) if dec is not None else f
+        elif k in _OVERLAY_INT_BOUNDS:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                errors.append(f"'{k}' must be an integer.")
+                continue
+            lo, hi = _OVERLAY_INT_BOUNDS[k]
+            clean[k] = max(lo, min(hi, int(round(float(val)))))
+        elif k in _OVERLAY_STR_ENUMS:
+            valid = _OVERLAY_STR_ENUMS[k]
+            if not isinstance(val, str) or val not in valid:
+                errors.append(f"'{k}' must be one of {list(valid)}.")
+                continue
+            clean[k] = val
+        elif k == "hud_color":
+            if isinstance(val, bool) or not isinstance(val, int):
+                errors.append("'hud_color' must be an integer preset ID.")
+                continue
+            if val not in HUD_COLOR_BY_ID:
+                errors.append(f"'hud_color' must be one of {sorted(HUD_COLOR_BY_ID.keys())}.")
+                continue
+            clean[k] = val
+        elif k == "player_lock_round_lead":
+            if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
+                clean[k] = PLAYER_LOCK_ROUND_LEAD_AUTO
+            elif not isinstance(val, bool) and isinstance(val, (int, float)):
+                clean[k] = max(
+                    PLAYER_LOCK_ROUND_LEAD_MIN,
+                    min(PLAYER_LOCK_ROUND_LEAD_MAX, int(round(float(val)))),
+                )
+            else:
+                errors.append(
+                    f"'player_lock_round_lead' must be 'auto' or an integer between {PLAYER_LOCK_ROUND_LEAD_MIN} and {PLAYER_LOCK_ROUND_LEAD_MAX}."
+                )
+        elif k in _OVERLAY_HOTKEY_KEYS:
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"'{k}' must be a non-empty hotkey string.")
+                continue
+            parsed = parse_hotkey(val.strip())
+            if parsed is None:
+                errors.append(f"'{k}' is not a valid hotkey: {val}")
+                continue
+            clean[k] = format_hotkey(*parsed) or val.strip()
+    return (clean, errors)
+
 user32 = ctypes.WinDLL("user32")
 kernel32 = ctypes.WinDLL("kernel32")
 _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -624,6 +840,7 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
 class GSIHandler(http.server.BaseHTTPRequestHandler):
     sync_state: SyncState = None
     control_callback = None
+    api_handler = None
 
     def setup(self):
         try:
@@ -631,6 +848,57 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
         super().setup()
+
+    def _send_json(self, status: int, data: dict):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+    def _handle_api(self, method: str):
+        if self.api_handler is None:
+            self._send_json(404, {"ok": False, "error": "API not enabled"})
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        query = {k: v[-1] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        payload: dict = {}
+        if method in ("POST", "PATCH", "PUT"):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw_body = self.rfile.read(length) if length > 0 else b""
+            except (OSError, ValueError):
+                return
+            if raw_body.strip():
+                try:
+                    decoded = json.loads(raw_body.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                    return
+                if not isinstance(decoded, dict):
+                    self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
+                    return
+                payload = decoded
+        try:
+            status, body = self.api_handler(method, parsed.path, query, payload)
+        except Exception as e:
+            self._send_json(500, {"ok": False, "error": str(e)})
+            return
+        self._send_json(status, body)
+
+    def do_GET(self):
+        self._handle_api("GET")
+
+    def do_PATCH(self):
+        self._handle_api("PATCH")
+
+    def do_PUT(self):
+        self._handle_api("PUT")
 
     @staticmethod
     def _extract_pose(p_obj: dict, prev_yaw: float) -> tuple[float, float, float, float] | None:
@@ -672,6 +940,10 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         return False
 
     def do_POST(self):
+        parsed_path = urllib.parse.urlsplit(self.path).path
+        if parsed_path != "/" and self.api_handler is not None:
+            self._handle_api("POST")
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length) if length > 0 else b""
@@ -684,7 +956,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             return
 
-        if self.path == "/control" and self.control_callback is not None:
+        if parsed_path == "/control" and self.control_callback is not None:
             self.control_callback(payload)
             return
 
@@ -834,16 +1106,18 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-def start_gsi_server(sync_state: SyncState, control_callback=None, port: int = GSI_PORT):
+def start_gsi_server(sync_state: SyncState, control_callback=None, api_handler=None, port: int = GSI_PORT):
     class BoundHandler(GSIHandler):
         pass
 
-    class ExclusiveHTTPServer(http.server.HTTPServer):
+    class ExclusiveHTTPServer(http.server.ThreadingHTTPServer):
+        daemon_threads = True
         allow_reuse_address = False
         request_queue_size = 64
 
     BoundHandler.sync_state = sync_state
     BoundHandler.control_callback = staticmethod(control_callback) if control_callback else None
+    BoundHandler.api_handler = staticmethod(api_handler) if api_handler else None
     server = ExclusiveHTTPServer(("127.0.0.1", port), BoundHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
@@ -4114,6 +4388,24 @@ class RadarSettingsWindow(QWidget):
         self.sld_size.blockSignals(False)
         self.lbl_size_val.setText(f"{h}px")
 
+        z_val = max(25, min(100, int(round(float(self.overlay.cfg.get("radar_scale", 0.40)) * 100))))
+        self.sld_zoom.blockSignals(True)
+        self.sld_zoom.setValue(z_val)
+        self.sld_zoom.blockSignals(False)
+        self.lbl_zoom_val.setText(f"{z_val / 100:.2f}")
+
+        ic_val = max(40, min(140, int(round(float(self.overlay.cfg.get("icon_scale", 1.00)) * 100))))
+        self.sld_icons.blockSignals(True)
+        self.sld_icons.setValue(ic_val)
+        self.sld_icons.blockSignals(False)
+        self.lbl_icons_val.setText(f"{ic_val / 100:.2f}")
+
+        op_val = max(10, min(95, int(round(float(self.overlay.cfg.get("bg_alpha", 0.50)) * 100))))
+        self.sld_opacity.blockSignals(True)
+        self.sld_opacity.setValue(op_val)
+        self.sld_opacity.blockSignals(False)
+        self.lbl_opacity_val.setText(f"{op_val}%")
+
         ks_pct = int(round(float(self.overlay.cfg.get("keys_scale", 1.0)) * 100))
         self.sld_keys_scale.blockSignals(True)
         self.sld_keys_scale.setValue(ks_pct)
@@ -4725,6 +5017,19 @@ class DemoRemotePanel(QWidget):
                 )
 
     def refresh_state(self):
+        lock_sid = str(getattr(self.overlay, "_lock_target_sid", "") or "")
+        if lock_sid:
+            p_idx = self.cmb_lock_player.findData(lock_sid)
+            if p_idx >= 0 and self.cmb_lock_player.currentIndex() != p_idx:
+                self.cmb_lock_player.blockSignals(True)
+                self.cmb_lock_player.setCurrentIndex(p_idx)
+                self.cmb_lock_player.blockSignals(False)
+        lock_on = bool(getattr(self.overlay, "_lock_enabled", False) and lock_sid)
+        if self.chk_player_lock.isChecked() != lock_on:
+            self.chk_player_lock.blockSignals(True)
+            self.chk_player_lock.setChecked(lock_on)
+            self.chk_player_lock.blockSignals(False)
+
         delay_sec = max(
             PLAYER_LOCK_DEATH_DELAY_MIN,
             min(
@@ -5178,97 +5483,7 @@ class TruePovOverlay(QWidget):
         self.sync_state = sync_state
         self.netcon = netcon
 
-        self.cfg = {
-            **DEFAULT_HUD_LAYOUT_CFG,
-            "radar_scale": 0.40,
-            "icon_scale": 1.00,
-            "radar_enabled": True,
-            "rotate": True,
-            "always_centered": True,
-            "square": False,
-            "stretch_43": False,
-            "bg_alpha": 0.50,
-            "key_enemies": "F7",
-            "key_settings": "F8",
-            "keys_enabled": True,
-            "keys_style": KEYSTROKE_STYLE_DEFAULT,
-            "strafe_enabled": True,
-            "strafe_style": "gauge",
-            "hud_alpha": 0.60,
-            "strafe_window_sec": STRAFE_TIME_DEFAULT,
-            "radar_utility": False,
-            "radar_elev_arrows": False,
-            "flash_enabled": True,
-            "next_round_enabled": True,
-            "nade_chat_enabled": True,
-            "voice_mode": "team",
-            "voice_hud_enabled": True,
-            "voice_enemy_reaction": False,
-            "voice_enemy_reaction_sec": VOICE_REACTION_SEC_DEFAULT,
-            "hud_color": 1,
-            "player_lock_delay": PLAYER_LOCK_DEATH_DELAY_DEFAULT,
-            "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
-            "player_lock_save_skip": PLAYER_LOCK_SAVE_SKIP_DEFAULT,
-            "player_lock_enemy_save_skip": PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
-            "halftime_skip": HALFTIME_SKIP_DEFAULT,
-        }
-        if CONFIG_PATH.exists():
-            try:
-                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-                self.cfg.update({k: v for k, v in loaded.items() if k in self.cfg})
-            except Exception:
-                pass
-        try:
-            self.cfg["player_lock_delay"] = max(
-                PLAYER_LOCK_DEATH_DELAY_MIN,
-                min(PLAYER_LOCK_DEATH_DELAY_MAX, int(self.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))),
-            )
-        except (ValueError, TypeError):
-            self.cfg["player_lock_delay"] = PLAYER_LOCK_DEATH_DELAY_DEFAULT
-        self.cfg["player_lock_round_lead"] = _normalize_round_lead(
-            self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
-        )
-        self.cfg["player_lock_save_skip"] = bool(
-            self.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)
-        )
-        self.cfg["player_lock_enemy_save_skip"] = bool(
-            self.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)
-        )
-        self.cfg["halftime_skip"] = bool(self.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT))
-        if self.cfg.get("voice_mode") not in VOICE_MODES:
-            self.cfg["voice_mode"] = "team"
-        if self.cfg.get("keys_style") not in KEYSTROKE_STYLE_KEYS:
-            self.cfg["keys_style"] = KEYSTROKE_STYLE_DEFAULT
-        if self.cfg.get("strafe_style") not in STRAFE_STYLES:
-            self.cfg["strafe_style"] = "gauge"
-        try:
-            self.cfg["strafe_width"] = max(
-                STRAFE_WIDTH_MIN,
-                min(STRAFE_WIDTH_MAX, int(round(float(self.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))))),
-            )
-        except (ValueError, TypeError):
-            self.cfg["strafe_width"] = STRAFE_WIDTH_DEFAULT
-        try:
-            self.cfg["strafe_window_sec"] = max(
-                STRAFE_TIME_MIN,
-                min(STRAFE_TIME_MAX, round(float(self.cfg.get("strafe_window_sec", STRAFE_TIME_DEFAULT)), 1)),
-            )
-        except (ValueError, TypeError):
-            self.cfg["strafe_window_sec"] = STRAFE_TIME_DEFAULT
-        self.cfg["voice_enemy_reaction"] = bool(self.cfg.get("voice_enemy_reaction", False))
-        self.cfg["radar_elev_arrows"] = bool(self.cfg.get("radar_elev_arrows", False))
-        self.cfg["next_round_enabled"] = bool(self.cfg.get("next_round_enabled", True))
-        self.cfg["nade_chat_enabled"] = bool(self.cfg.get("nade_chat_enabled", True))
-        try:
-            self.cfg["voice_enemy_reaction_sec"] = max(
-                VOICE_REACTION_SEC_MIN,
-                min(
-                    VOICE_REACTION_SEC_MAX,
-                    int(self.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
-                ),
-            )
-        except (ValueError, TypeError):
-            self.cfg["voice_enemy_reaction_sec"] = VOICE_REACTION_SEC_DEFAULT
+        self.cfg = load_overlay_cfg_file()
         self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
 
         self.pov_mode = True
@@ -8093,6 +8308,248 @@ class TruePovOverlay(QWidget):
         self._voice_muted.clear()
         self._voice_solo.clear()
         self._apply_voice_change()
+
+    def resolve_player(self, query: str) -> dict | None:
+        q = str(query or "").strip()
+        if not q or not self.players:
+            return None
+        for p in self.players:
+            if str(p.get("steamid", "")) == q:
+                return p
+        ql = q.lower()
+        for p in self.players:
+            if str(p.get("name", "")).strip().lower() == ql:
+                return p
+        partial = [p for p in self.players if ql in str(p.get("name", "")).lower()]
+        if len(partial) == 1:
+            return partial[0]
+        return None
+
+    def jump_to_round(self, round_num_1based: int) -> tuple[int, int] | None:
+        if not self.rounds:
+            return None
+        n_rounds = len(self.rounds)
+        target_ri = max(0, min(n_rounds - 1, int(round_num_1based) - 1))
+        target_tick = self._round_entry_tick(target_ri)
+        now = time.monotonic()
+        self._lock_last_kill_idx = None
+        self._lock_auto_jumped_target = None
+        self._lock_auto_jump_retries = 0
+        self._jump_locked_to(target_tick, now)
+        return (target_ri + 1, n_rounds)
+
+    def set_voice_player_state(
+        self,
+        player_query: str,
+        mute: bool | None = None,
+        solo: bool | None = None,
+    ) -> dict | None:
+        pl = self.resolve_player(player_query)
+        if pl is None:
+            return None
+        p_idx = int(pl["idx"])
+        sync_calib = False
+        if mute is True:
+            self._voice_muted.add(p_idx)
+            self._voice_solo.discard(p_idx)
+        elif mute is False:
+            self._voice_muted.discard(p_idx)
+        if solo is True:
+            self._voice_solo.add(p_idx)
+            self._voice_muted.discard(p_idx)
+            if str(self.cfg.get("voice_mode", "team")) == "off":
+                self.cfg["voice_mode"] = "team"
+                self._save_cfg()
+                sync_calib = True
+        elif solo is False:
+            self._voice_solo.discard(p_idx)
+        self._apply_voice_change(sync_calib=sync_calib)
+        return pl
+
+    def apply_settings(self, updates: dict) -> tuple[dict[str, object], list[str]]:
+        clean, errors = validate_overlay_cfg_updates(updates)
+        if errors:
+            return ({}, errors)
+        if not clean:
+            return ({}, [])
+
+        for k, val in clean.items():
+            if k == "radar_enabled":
+                self.set_radar_enabled(bool(val))
+            elif k == "voice_mode":
+                self.set_voice_mode(str(val))
+            elif k == "voice_hud_enabled":
+                self.set_voice_hud_enabled(bool(val))
+            elif k == "voice_enemy_reaction":
+                self.set_voice_enemy_reaction(bool(val))
+            elif k == "voice_enemy_reaction_sec":
+                self.set_voice_enemy_reaction_sec(int(val))
+            else:
+                self.cfg[k] = val
+
+        if "player_lock_delay" in clean:
+            self._lock_death_delay = float(self.cfg["player_lock_delay"])
+        if "player_lock_round_lead" in clean:
+            norm_lead = self.cfg["player_lock_round_lead"]
+            self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
+            self._lock_round_lead = (
+                float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
+                if self._lock_round_lead_auto
+                else float(norm_lead)
+            )
+            self._round_entry_cache_key = None
+        if "player_lock_save_skip" in clean:
+            self._lock_save_skip = bool(self.cfg["player_lock_save_skip"])
+        if "player_lock_enemy_save_skip" in clean:
+            self._lock_enemy_save_skip = bool(self.cfg["player_lock_enemy_save_skip"])
+        if "halftime_skip" in clean:
+            self._halftime_skip = bool(self.cfg["halftime_skip"])
+
+        if "key_enemies" in clean or "key_settings" in clean:
+            self._register_hotkeys()
+
+        if "keys_enabled" in clean:
+            self.keystroke_overlay.sync_calib_mode(self.calib_mode)
+        if "strafe_enabled" in clean:
+            self.strafe_overlay.sync_calib_mode(self.calib_mode)
+        if "flash_enabled" in clean:
+            self.flash_overlay.sync_calib_mode(self.calib_mode)
+        if "next_round_enabled" in clean:
+            self.next_round_overlay.sync_calib_mode(self.calib_mode)
+        if "nade_chat_enabled" in clean:
+            self.nade_chat_overlay.sync_calib_mode(self.calib_mode)
+
+        if "keys_style" in clean or "keys_scale" in clean:
+            self.keystroke_overlay.apply_scale()
+        if "strafe_style" in clean or "strafe_scale" in clean or "strafe_width" in clean:
+            self.strafe_overlay.apply_scale()
+        if "flash_scale" in clean:
+            self.flash_overlay.apply_scale()
+        if "next_round_scale" in clean:
+            self.next_round_overlay.apply_scale()
+        if "nade_chat_scale" in clean:
+            self.nade_chat_overlay.apply_scale()
+        if "voice_scale" in clean:
+            self.voice_overlay.apply_scale()
+
+        placement_keys = {
+            "rel_x",
+            "rel_y",
+            "rel_size",
+            "stretch_43",
+            "keys_rel_x",
+            "keys_rel_y",
+            "strafe_rel_x",
+            "strafe_rel_y",
+            "flash_rel_x",
+            "flash_rel_y",
+            "next_round_rel_x",
+            "next_round_rel_y",
+            "nade_chat_rel_x",
+            "nade_chat_rel_y",
+            "voice_rel_x",
+            "voice_rel_y",
+        }
+        if placement_keys.intersection(clean.keys()):
+            cs_rect = find_cs2_client_rect()
+            self._apply_saved_placement(cs_rect)
+            for child in (
+                self.keystroke_overlay,
+                self.strafe_overlay,
+                self.flash_overlay,
+                self.voice_overlay,
+                self.next_round_overlay,
+                self.nade_chat_overlay,
+            ):
+                child.update_placement(cs_rect)
+                if child.isVisible():
+                    child.update()
+
+        self._save_cfg()
+        self._refresh_hud_overlays()
+        if hasattr(self, "settings_win"):
+            self.settings_win.refresh_labels()
+            self.settings_win.refresh_state()
+            self.settings_win.refresh_voice_ui()
+        self.update()
+        return (clean, [])
+
+    def get_status_snapshot(self) -> dict:
+        round_info = self.current_round_info()
+        kill_info = self.current_locked_kill_info()
+        pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
+        cur_tick = int(round(self._exact_tick))
+        match_ended = bool(
+            self._lock_final_paused
+            or (self.rounds and cur_tick >= int(self.rounds[-1]["end_tick"]) - 32)
+        )
+        skip_info = self.next_round_overlay.active_skip
+        active_skip = (
+            {
+                "mode": skip_info[5],
+                "label": skip_info[6],
+                "target_round": int(skip_info[0]) + 1,
+                "target_tick": int(skip_info[1]),
+                "remaining_sec": round(float(skip_info[3]), 2),
+            }
+            if skip_info is not None
+            else None
+        )
+        sid_by_idx = {int(p["idx"]): str(p.get("steamid", "")) for p in self.players}
+        return {
+            "demo": {
+                "is_preview": bool(self._is_preview),
+                "map_name": str(self.overview.get("map_name", "")),
+                "tickrate": self.tickrate,
+                "total_rounds": len(self.rounds),
+                "has_voice": bool(self.has_voice),
+                "has_keystrokes": bool(self.has_keystrokes),
+                "players": [
+                    {
+                        "idx": int(p.get("idx", 0)),
+                        "name": str(p.get("name", "")),
+                        "steamid": str(p.get("steamid", "")),
+                        "init_team": int(p.get("init_team", 0)),
+                    }
+                    for p in self.players
+                ],
+            },
+            "playback": {
+                "tick": cur_tick,
+                "round": round_info[0] if round_info else None,
+                "total_rounds": round_info[1] if round_info else len(self.rounds),
+                "is_playing": bool(self._is_playing),
+                "playback_rate": round(float(self._playback_rate), 3),
+                "pov_idx": int(self.pov_idx),
+                "pov_steamid": str(pov_pl.get("steamid", "")) if pov_pl else "",
+                "pov_name": str(pov_pl.get("name", "")) if pov_pl else "",
+                "enemies_visible": not bool(self.pov_mode),
+                "calib_mode": bool(self.calib_mode),
+                "active_skip": active_skip,
+                "final_round_paused": bool(self._lock_final_paused),
+                "match_ended": match_ended,
+            },
+            "player_lock": {
+                "enabled": bool(self._lock_enabled),
+                "target_steamid": self._lock_target_sid,
+                "target_name": self._lock_target_name,
+                "death_delay": int(self.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT)),
+                "round_lead": self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT),
+                "save_skip": bool(self._lock_save_skip),
+                "enemy_save_skip": bool(self._lock_enemy_save_skip),
+                "halftime_skip": bool(self._halftime_skip),
+                "kill_current": kill_info[0] if kill_info else None,
+                "kill_total": kill_info[1] if kill_info else 0,
+            },
+            "voice": {
+                "mode": str(self.cfg.get("voice_mode", "team")),
+                "hud_enabled": bool(self.cfg.get("voice_hud_enabled", True)),
+                "enemy_reaction": bool(self.cfg.get("voice_enemy_reaction", False)),
+                "enemy_reaction_sec": int(self.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
+                "muted_steamids": [sid_by_idx[i] for i in sorted(self._voice_muted) if i in sid_by_idx],
+                "solo_steamids": [sid_by_idx[i] for i in sorted(self._voice_solo) if i in sid_by_idx],
+            },
+        }
 
     def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float, bool, float, str]]:
         allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)

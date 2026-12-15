@@ -48,6 +48,7 @@ from tools.extract_poc_data import (
     resolve_demo_file,
 )
 from truepov_overlay import (
+    DEFAULT_HUD_LAYOUT_CFG,
     GSI_PORT,
     NETCON_PORT,
     NetconWorker,
@@ -55,8 +56,11 @@ from truepov_overlay import (
     TruePovOverlay,
     configure_runtime_stability,
     load_overlay_assets,
+    load_overlay_cfg_file,
     load_preview_overlay_assets,
+    save_overlay_cfg_file,
     start_gsi_server,
+    validate_overlay_cfg_updates,
 )
 
 APP_DIR = get_app_dir()
@@ -469,6 +473,7 @@ class LauncherWindow(QWidget):
     parse_error = Signal(int, str)
     remote_control = Signal(dict)
     update_available = Signal(str)
+    _api_request = Signal(object)
 
     def __init__(self, initial_demo: Path | None = None):
         super().__init__()
@@ -523,7 +528,12 @@ class LauncherWindow(QWidget):
 
         self.sync_state = SyncState()
         self.remote_control.connect(self._on_remote_control)
-        self.gsi_server = start_gsi_server(self.sync_state, control_callback=lambda p: self.remote_control.emit(p))
+        self._api_request.connect(self._on_api_request, Qt.QueuedConnection)
+        self.gsi_server = start_gsi_server(
+            self.sync_state,
+            control_callback=lambda p: self.remote_control.emit(p),
+            api_handler=self._handle_http_api,
+        )
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
         self.overlay: TruePovOverlay | None = None
@@ -531,6 +541,10 @@ class LauncherWindow(QWidget):
         self._overlay_loaded_gen: int | None = None
         self._ready_assets: tuple[dict, QPixmap, QPixmap | None] | None = None
         self._ready_raw_dem: Path | None = None
+        self._ready_input_path: Path | None = None
+        self._last_parse_error: str | None = None
+        self._pending_remote_watch: dict | None = None
+        self._ever_watched_current_demo: bool = False
         self._watch_state = "idle"
         self._last_status_pair: tuple[str, str] | None = None
 
@@ -671,6 +685,9 @@ class LauncherWindow(QWidget):
         gen = self._load_gen
         self._ready_assets = None
         self._ready_raw_dem = None
+        self._ready_input_path = dem_input
+        self._last_parse_error = None
+        self._ever_watched_current_demo = False
         self.watch_btn.setEnabled(False)
         self.drop_banner.set_parsing(dem_input.name, 0)
         self._set_status("Parsing... 0%")
@@ -703,6 +720,8 @@ class LauncherWindow(QWidget):
             return
         self._ready_assets = None
         self._ready_raw_dem = None
+        self._last_parse_error = err
+        self._pending_remote_watch = None
         self.watch_btn.setEnabled(False)
         self.drop_banner.set_state(f"Error: {err}", "", None)
         self._set_status("Parse failed", "#d87070")
@@ -716,6 +735,7 @@ class LauncherWindow(QWidget):
             self._on_parse_error(gen, str(e))
             return
 
+        self._last_parse_error = None
         self._ready_assets = (data, pixmap, lower_pixmap)
         self._ready_raw_dem = Path(raw_dem_str)
 
@@ -739,6 +759,21 @@ class LauncherWindow(QWidget):
             self._overlay_loaded_gen = gen
         self._set_status("Ready — click Watch or Settings")
 
+        pending = self._pending_remote_watch
+        self._pending_remote_watch = None
+        if pending is not None:
+            if pending.get("minimize"):
+                self.showMinimized()
+            lock_q = pending.get("lock_player")
+            if lock_q:
+                if not self._ensure_overlay_for_ready_demo():
+                    return
+                ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": str(lock_q)})
+                if not ok_lock:
+                    self._set_status(err_lock, "#e5a95c")
+                    return
+            self._start_watch()
+
     def _ensure_overlay_for_ready_demo(self, force_reload: bool = False) -> bool:
         if self._ready_assets is None:
             return False
@@ -761,31 +796,34 @@ class LauncherWindow(QWidget):
         return self.overlay is not None
 
     def _on_watch_clicked(self):
+        self._start_watch()
+
+    def _start_watch(self) -> tuple[bool, str]:
         if self._ready_assets is None or self._ready_raw_dem is None:
-            return
+            return (False, "No demo loaded")
 
         cs2_dir = find_cs2_dir()
         if cs2_dir is None:
-            self._set_status("CS2 installation not found", "#e5a95c")
-            return
+            msg = "CS2 installation not found"
+            self._set_status(msg, "#e5a95c")
+            return (False, msg)
 
         cs2_running = _is_cs2_running()
         netcon_ready = self.netcon.is_connected() or (cs2_running and self.netcon.ensure_connected(timeout=0.8))
         if not netcon_ready and cs2_running:
-            self._set_status(
-                "CS2 is already running without TruePOV. Close CS2 first, then click Watch.",
-                "#e5a95c",
-            )
-            return
+            msg = "CS2 is already running without TruePOV. Close CS2 first, then click Watch."
+            self._set_status(msg, "#e5a95c")
+            return (False, msg)
 
         ensure_gsi_installed(cs2_dir)
         rel_demo = stage_demo_for_cs2(self._ready_raw_dem, cs2_dir)
 
         if not self._ensure_overlay_for_ready_demo(force_reload=True) or self.overlay is None:
-            return
+            return (False, "Failed to initialize overlay")
         if self.overlay.calib_mode:
             self.overlay._toggle_calib_mode()
         self.calib_btn.setEnabled(True)
+        self._ever_watched_current_demo = False
 
         if netcon_ready:
             radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
@@ -799,13 +837,11 @@ class LauncherWindow(QWidget):
                     self.netcon.mark_radar_hidden()
                 self._watch_state = "launching"
                 self._set_status("Switching demo...")
-                return
+                return (True, "switching")
             if _is_cs2_running():
-                self._set_status(
-                    "CS2 is already running without TruePOV. Close CS2 first, then click Watch.",
-                    "#e5a95c",
-                )
-                return
+                msg = "CS2 is already running without TruePOV. Close CS2 first, then click Watch."
+                self._set_status(msg, "#e5a95c")
+                return (False, msg)
 
         args = ["-applaunch", "730", "-netconport", str(NETCON_PORT)]
         if self.chk_insecure.isChecked():
@@ -823,6 +859,7 @@ class LauncherWindow(QWidget):
             subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
         self._watch_state = "launching"
         self._set_status("Launching CS2...")
+        return (True, "launching")
 
     def _poll_cs2_status(self):
         if self._watch_state == "idle" or self.drop_banner._parsing:
@@ -838,6 +875,7 @@ class LauncherWindow(QWidget):
             if self._watch_state != "watching":
                 radar_on = True if self.overlay is None else bool(self.overlay.cfg.get("radar_enabled", True))
                 self.netcon.sync_radar_cvar(radar_on, in_menu=False)
+            self._ever_watched_current_demo = True
             self._watch_state = "watching"
             self._set_status("Watching demo...")
         elif netcon_ok or gsi_ok:
@@ -857,19 +895,527 @@ class LauncherWindow(QWidget):
         if self.overlay is not None:
             self.overlay._toggle_calib_mode()
 
-    def _on_remote_control(self, payload: dict):
-        action = payload.get("action")
-        if action == "load" and payload.get("demo"):
-            p = Path(payload["demo"])
-            if p.exists():
-                self.load_demo(p)
+    def _handle_http_api(self, method: str, path: str, query: dict, payload: dict) -> tuple[int, dict]:
+        if self._closing:
+            return (503, {"ok": False, "error": "Launcher is closing"})
+        req = {
+            "method": method,
+            "path": path,
+            "query": query,
+            "payload": payload,
+            "event": threading.Event(),
+            "result": None,
+        }
+        self._api_request.emit(req)
+        if not req["event"].wait(timeout=10.0):
+            return (504, {"ok": False, "error": "Timed out waiting for UI thread"})
+        return req["result"] or (500, {"ok": False, "error": "Empty response"})
+
+    def _on_api_request(self, req: dict):
+        try:
+            req["result"] = self._dispatch_api_request(
+                req["method"], req["path"], req["query"], req["payload"]
+            )
+        except Exception as e:
+            req["result"] = (500, {"ok": False, "error": str(e)})
+        finally:
+            req["event"].set()
+
+    def _current_settings_payload(self) -> dict:
+        ov_cfg = dict(self.overlay.cfg) if self.overlay is not None else load_overlay_cfg_file()
+        return {
+            "ok": True,
+            "launcher": dict(self.cfg),
+            "overlay": ov_cfg,
+        }
+
+    def _apply_settings_payload(self, payload: dict) -> tuple[int, dict]:
+        if not isinstance(payload, dict):
+            return (400, {"ok": False, "error": "Settings payload must be a JSON object"})
+
+        launcher_updates: dict = {}
+        overlay_updates: dict = {}
+
+        if "launcher" in payload:
+            if not isinstance(payload["launcher"], dict):
+                return (400, {"ok": False, "error": "'launcher' must be a JSON object"})
+            launcher_updates.update(payload["launcher"])
+        if "overlay" in payload:
+            if not isinstance(payload["overlay"], dict):
+                return (400, {"ok": False, "error": "'overlay' must be a JSON object"})
+            overlay_updates.update(payload["overlay"])
+
+        for k, v in payload.items():
+            if k in ("launcher", "overlay"):
+                continue
+            if k in ("insecure", "extra_args"):
+                launcher_updates[k] = v
+            else:
+                overlay_updates[k] = v
+
+        errors: list[str] = []
+        clean_launcher: dict = {}
+        for k, v in launcher_updates.items():
+            if k == "insecure":
+                if not isinstance(v, bool):
+                    errors.append("'insecure' must be a boolean.")
+                else:
+                    clean_launcher["insecure"] = v
+            elif k == "extra_args":
+                if not isinstance(v, str):
+                    errors.append("'extra_args' must be a string.")
+                else:
+                    clean_launcher["extra_args"] = v.strip()
+            else:
+                errors.append(f"Unknown launcher setting: {k}")
+
+        clean_overlay, ov_errors = validate_overlay_cfg_updates(overlay_updates)
+        errors.extend(ov_errors)
+        if errors:
+            return (400, {"ok": False, "errors": errors})
+
+        if "insecure" in clean_launcher:
+            val_b = bool(clean_launcher["insecure"])
+            self.chk_insecure.blockSignals(True)
+            self.chk_insecure.setChecked(val_b)
+            self.chk_insecure.blockSignals(False)
+            self._save_launcher_cfg("insecure", val_b)
+        if "extra_args" in clean_launcher:
+            val_s = str(clean_launcher["extra_args"])
+            self.args_edit.blockSignals(True)
+            self.args_edit.setText(val_s)
+            self.args_edit.blockSignals(False)
+            self._save_launcher_cfg("extra_args", val_s)
+
+        if clean_overlay:
+            if self.overlay is not None:
+                _, apply_errs = self.overlay.apply_settings(clean_overlay)
+                if apply_errs:
+                    return (400, {"ok": False, "errors": apply_errs})
+            else:
+                ov_cfg = load_overlay_cfg_file()
+                ov_cfg.update(clean_overlay)
+                save_overlay_cfg_file(ov_cfg)
+                if "radar_enabled" in clean_overlay:
+                    self.netcon.set_auto_hide_radar(bool(clean_overlay["radar_enabled"]))
+
+        return (200, self._current_settings_payload())
+
+    def _apply_remote_lock(self, opts: dict) -> tuple[bool, str]:
+        if not self._ensure_overlay_for_ready_demo() or self.overlay is None:
+            return (False, "No demo loaded")
+
+        enabled = opts.get("enabled", True)
+        if not isinstance(enabled, bool):
+            return (False, "'enabled' must be a boolean")
+
+        ov_updates: dict = {}
+        for k in (
+            "player_lock_delay",
+            "player_lock_round_lead",
+            "player_lock_save_skip",
+            "player_lock_enemy_save_skip",
+            "halftime_skip",
+        ):
+            if k in opts:
+                ov_updates[k] = opts[k]
+        if "death_delay" in opts:
+            ov_updates["player_lock_delay"] = opts["death_delay"]
+        if "round_lead" in opts:
+            ov_updates["player_lock_round_lead"] = opts["round_lead"]
+        if "save_skip" in opts:
+            ov_updates["player_lock_save_skip"] = opts["save_skip"]
+        if "enemy_save_skip" in opts:
+            ov_updates["player_lock_enemy_save_skip"] = opts["enemy_save_skip"]
+
+        if ov_updates:
+            _, errs = self.overlay.apply_settings(ov_updates)
+            if errs:
+                return (False, "; ".join(errs))
+
+        target_sid = ""
+        if enabled:
+            query = str(opts.get("player") or opts.get("steamid") or "").strip()
+            if not query:
+                return (False, "Provide 'player' or 'steamid' when enabling player lock")
+            pl = self.overlay.resolve_player(query)
+            if pl is None:
+                return (False, f"Player not found: {query}")
+            target_sid = str(pl.get("steamid", ""))
+
+        self.overlay.set_player_lock(
+            enabled and bool(target_sid),
+            target_sid,
+            float(self.overlay.cfg["player_lock_delay"]),
+            self.overlay.cfg["player_lock_round_lead"],
+            save_skip=bool(self.overlay.cfg["player_lock_save_skip"]),
+            enemy_save_skip=bool(self.overlay.cfg["player_lock_enemy_save_skip"]),
+            halftime_skip=bool(self.overlay.cfg["halftime_skip"]),
+        )
+        self.overlay.settings_win.refresh_state()
+        return (True, "")
+
+    def _build_status_payload(self) -> dict:
+        now = time.monotonic()
+        with self.sync_state.lock:
+            gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
+            netcon_ok = self.sync_state.netcon_connected
+            activity = self.sync_state.activity
+            gsi_phase = self.sync_state.gsi_phase
+            gsi_phase_ends_in = self.sync_state.gsi_phase_ends_in
+            observed_sid = self.sync_state.observed_steamid
+
+        returned_to_menu = bool(
+            self._ever_watched_current_demo
+            and self._watch_state == "connected"
+            and gsi_ok
+            and activity == "menu"
+        )
+
+        status: dict = {
+            "ok": True,
+            "version": self._app_version or "dev",
+            "launcher": {
+                "watch_state": self._watch_state,
+                "status_text": self.status_lbl.text(),
+                "parsing": bool(self.drop_banner._parsing),
+                "parse_progress": int(self.drop_banner._progress) if self.drop_banner._parsing else (100 if self._ready_assets else 0),
+                "parse_error": self._last_parse_error,
+                "demo_ready": self._ready_assets is not None,
+                "demo_path": str(self._ready_input_path) if self._ready_input_path else None,
+                "raw_demo_path": str(self._ready_raw_dem) if self._ready_raw_dem else None,
+                "window_visible": bool(self.isVisible()),
+                "window_minimized": bool(self.isMinimized()),
+                "pending_watch": self._pending_remote_watch is not None,
+                "returned_to_menu_after_watch": returned_to_menu,
+            },
+            "cs2": {
+                "running": _is_cs2_running(),
+                "gsi_connected": bool(gsi_ok),
+                "netcon_connected": bool(netcon_ok),
+                "activity": activity,
+                "gsi_phase": gsi_phase,
+                "gsi_phase_ends_in": round(float(gsi_phase_ends_in), 2) if gsi_phase_ends_in >= 0.0 else None,
+                "observed_steamid": observed_sid,
+            },
+        }
+
+        if self.overlay is not None:
+            snap = self.overlay.get_status_snapshot()
+            if returned_to_menu:
+                snap["playback"]["match_ended"] = True
+            status.update(snap)
+        elif self._ready_assets is not None:
+            data = self._ready_assets[0]
+            status["demo"] = {
+                "is_preview": False,
+                "map_name": str(data.get("overview", {}).get("map_name", "")),
+                "tickrate": float(data.get("tickrate", 64)),
+                "total_rounds": len(data.get("rounds", [])),
+                "has_voice": bool(data.get("has_voice", False)),
+                "has_keystrokes": bool(data.get("has_keystrokes", False)),
+                "players": [
+                    {
+                        "idx": int(p.get("idx", 0)),
+                        "name": str(p.get("name", "")),
+                        "steamid": str(p.get("steamid", "")),
+                        "init_team": int(p.get("init_team", 0)),
+                    }
+                    for p in data.get("players", [])
+                ],
+            }
+            status["playback"] = None
+            status["player_lock"] = None
+            status["voice"] = None
+        else:
+            status["demo"] = None
+            status["playback"] = None
+            status["player_lock"] = None
+            status["voice"] = None
+        return status
+
+    def _dispatch_api_request(self, method: str, path: str, query: dict, payload: dict) -> tuple[int, dict]:
+        if path == "/status" and method == "GET":
+            return (200, self._build_status_payload())
+
+        if path == "/settings":
+            if method == "GET":
+                return (200, self._current_settings_payload())
+            if method in ("POST", "PATCH", "PUT"):
+                return self._apply_settings_payload(payload)
+            return (405, {"ok": False, "error": f"Method {method} not allowed on /settings"})
+
+        if path == "/settings/reset_layout" and method == "POST":
+            if self.overlay is not None:
+                self.overlay.reset_hud_layout()
+            else:
+                ov_cfg = load_overlay_cfg_file()
+                ov_cfg.update(DEFAULT_HUD_LAYOUT_CFG)
+                save_overlay_cfg_file(ov_cfg)
+            return (200, self._current_settings_payload())
+
+        if path == "/control" and method == "POST":
+            return self._handle_control_action(payload)
+
+        return (404, {"ok": False, "error": f"Unknown endpoint: {method} {path}"})
+
+    def _handle_control_action(self, payload: dict) -> tuple[int, dict]:
+        action = str(payload.get("action") or "").strip()
+        if not action:
+            return (400, {"ok": False, "error": "Missing 'action'"})
+
+        if action == "load":
+            demo_raw = payload.get("demo")
+            if not demo_raw:
+                return (400, {"ok": False, "error": "Missing 'demo' path"})
+            p = Path(str(demo_raw))
+            if not p.exists() or not p.is_file():
+                return (404, {"ok": False, "error": f"Demo file not found: {demo_raw}"})
+            if not p.name.lower().endswith((".dem", ".zst", ".zip")):
+                return (400, {"ok": False, "error": "Unsupported file type (expected .dem, .dem.zst, or .zip)"})
+            watch = bool(payload.get("watch", False))
+            minimize = bool(payload.get("minimize", False))
+            lock_q = payload.get("lock_player")
+            self._pending_remote_watch = (
+                {"lock_player": str(lock_q).strip() if lock_q else None, "minimize": minimize}
+                if watch
+                else None
+            )
+            self.load_demo(p)
+            if minimize:
+                self.showMinimized()
+            elif not watch and payload.get("focus", True):
                 self.showNormal()
                 self.raise_()
                 self.activateWindow()
-        elif action == "focus":
+            return (200, {"ok": True, "action": "load", "demo": str(p), "queued_watch": watch})
+
+        if action == "watch":
+            minimize = bool(payload.get("minimize", False))
+            lock_q = payload.get("lock_player")
+            if self.drop_banner._parsing:
+                self._pending_remote_watch = {
+                    "lock_player": str(lock_q).strip() if lock_q else None,
+                    "minimize": minimize,
+                }
+                return (200, {"ok": True, "action": "watch", "queued": True})
+            if self._ready_assets is None or self._ready_raw_dem is None:
+                return (409, {"ok": False, "error": "No demo loaded"})
+            if minimize:
+                self.showMinimized()
+            if lock_q:
+                ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": str(lock_q)})
+                if not ok_lock:
+                    return (404, {"ok": False, "error": err_lock})
+            ok, detail = self._start_watch()
+            if not ok:
+                return (409, {"ok": False, "error": detail})
+            return (200, {"ok": True, "action": "watch", "mode": detail})
+
+        if action == "lock_player":
+            ok, err = self._apply_remote_lock(payload)
+            if not ok:
+                status_code = 404 if err.startswith("Player not found") else 400
+                if err == "No demo loaded":
+                    status_code = 409
+                return (status_code, {"ok": False, "error": err})
+            return (200, {"ok": True, "player_lock": self.overlay.get_status_snapshot()["player_lock"]})
+
+        if action == "jump_round":
+            if not self._ensure_overlay_for_ready_demo() or self.overlay is None:
+                return (409, {"ok": False, "error": "No demo loaded"})
+            if "round" in payload:
+                try:
+                    r_num = int(payload["round"])
+                except (TypeError, ValueError):
+                    return (400, {"ok": False, "error": "'round' must be an integer"})
+                res = self.overlay.jump_to_round(r_num)
+            else:
+                try:
+                    delta = int(payload.get("delta", 1))
+                except (TypeError, ValueError):
+                    return (400, {"ok": False, "error": "'delta' must be an integer"})
+                res = self.overlay.jump_locked_round(delta)
+            if res is None:
+                return (409, {"ok": False, "error": "Demo has no rounds"})
+            self.overlay.settings_win.refresh_info()
+            return (200, {"ok": True, "round": res[0], "total_rounds": res[1]})
+
+        if action == "jump_kill":
+            if not self._ensure_overlay_for_ready_demo() or self.overlay is None:
+                return (409, {"ok": False, "error": "No demo loaded"})
+            try:
+                delta = int(payload.get("delta", 1))
+            except (TypeError, ValueError):
+                return (400, {"ok": False, "error": "'delta' must be an integer"})
+            res = self.overlay.jump_locked_kill(delta)
+            if res is None:
+                return (409, {"ok": False, "error": "No matching kill available (check player lock)"})
+            self.overlay.settings_win.refresh_info()
+            return (200, {"ok": True, "kill": res[0], "total_kills": res[1]})
+
+        if action == "jump_tick":
+            if not self._ensure_overlay_for_ready_demo() or self.overlay is None:
+                return (409, {"ok": False, "error": "No demo loaded"})
+            try:
+                tick = int(payload["tick"])
+            except (KeyError, TypeError, ValueError):
+                return (400, {"ok": False, "error": "'tick' must be an integer"})
+            if tick < 1:
+                return (400, {"ok": False, "error": "'tick' must be >= 1"})
+            self.overlay._jump_locked_to(tick)
+            return (200, {"ok": True, "tick": tick})
+
+        if action == "pause":
+            if not self.netcon.send_cmd("demo_pause"):
+                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
+            return (200, {"ok": True, "action": "pause"})
+
+        if action == "resume":
+            if not self.netcon.send_cmd("demo_resume"):
+                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
+            return (200, {"ok": True, "action": "resume"})
+
+        if action == "timescale":
+            try:
+                val = float(payload["value"])
+            except (KeyError, TypeError, ValueError):
+                return (400, {"ok": False, "error": "'value' must be a number"})
+            clamped = max(0.1, min(10.0, val))
+            if not self.netcon.send_cmd(f"demo_timescale {clamped:g}"):
+                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
+            return (200, {"ok": True, "value": clamped})
+
+        if action in ("set_enemies", "toggle_enemies"):
+            if not self._ensure_overlay_for_settings() or self.overlay is None:
+                return (409, {"ok": False, "error": "Overlay not initialized"})
+            if action == "set_enemies":
+                if "visible" not in payload or not isinstance(payload["visible"], bool):
+                    return (400, {"ok": False, "error": "'visible' must be a boolean"})
+                self.overlay.pov_mode = not bool(payload["visible"])
+            else:
+                self.overlay.pov_mode = not self.overlay.pov_mode
+            self.overlay.settings_win.refresh_labels()
+            self.overlay.update()
+            return (200, {"ok": True, "enemies_visible": not self.overlay.pov_mode})
+
+        if action == "voice":
+            if not self._ensure_overlay_for_settings() or self.overlay is None:
+                return (409, {"ok": False, "error": "Overlay not initialized"})
+            cfg_updates: dict = {}
+            for src_k, dst_k in (
+                ("mode", "voice_mode"),
+                ("hud_enabled", "voice_hud_enabled"),
+                ("enemy_reaction", "voice_enemy_reaction"),
+                ("enemy_reaction_sec", "voice_enemy_reaction_sec"),
+            ):
+                if src_k in payload:
+                    cfg_updates[dst_k] = payload[src_k]
+            if cfg_updates:
+                _, errs = self.overlay.apply_settings(cfg_updates)
+                if errs:
+                    return (400, {"ok": False, "errors": errs})
+
+            def _as_list(v) -> list[str]:
+                if v is None:
+                    return []
+                if isinstance(v, list):
+                    return [str(x) for x in v]
+                return [str(v)]
+
+            player_ops: list[tuple[str, bool | None, bool | None]] = []
+            for q in _as_list(payload.get("mute")):
+                player_ops.append((q, True, None))
+            for q in _as_list(payload.get("unmute")):
+                player_ops.append((q, False, None))
+            for q in _as_list(payload.get("solo")):
+                player_ops.append((q, None, True))
+            for q in _as_list(payload.get("unsolo")):
+                player_ops.append((q, None, False))
+            for q, _, _ in player_ops:
+                if self.overlay.resolve_player(q) is None:
+                    return (404, {"ok": False, "error": f"Player not found: {q}"})
+
+            if payload.get("clear_mixer"):
+                self.overlay.clear_voice_mixer()
+            for q, m, s in player_ops:
+                self.overlay.set_voice_player_state(q, mute=m, solo=s)
+            return (200, {"ok": True, "voice": self.overlay.get_status_snapshot()["voice"]})
+
+        if action == "cancel_skip":
+            if self.overlay is None:
+                return (409, {"ok": False, "error": "Overlay not initialized"})
+            info = self.overlay.next_round_overlay.active_skip
+            mode = info[5] if info is not None else None
+            if mode in ("save_skip", "enemy_save_skip"):
+                self.overlay.cancel_save_skip_now()
+            elif mode == "halftime_skip":
+                self.overlay.cancel_halftime_skip_now()
+            elif mode == "match_end_pause":
+                self.overlay.cancel_final_pause_now()
+            elif mode == "death_skip":
+                self.overlay.cancel_death_skip_now()
+            return (200, {"ok": True, "cancelled": mode})
+
+        if action == "skip_now":
+            if self.overlay is None:
+                return (409, {"ok": False, "error": "Overlay not initialized"})
+            self.overlay.skip_death_wait_now()
+            return (200, {"ok": True})
+
+        if action == "reset_layout":
+            if self.overlay is not None:
+                self.overlay.reset_hud_layout()
+            else:
+                ov_cfg = load_overlay_cfg_file()
+                ov_cfg.update(DEFAULT_HUD_LAYOUT_CFG)
+                save_overlay_cfg_file(ov_cfg)
+            return (200, self._current_settings_payload())
+
+        if action == "netcon":
+            cmd = str(payload.get("cmd") or "").strip()
+            if not cmd:
+                return (400, {"ok": False, "error": "Missing 'cmd'"})
+            if not self.netcon.send_cmd(cmd):
+                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
+            return (200, {"ok": True, "cmd": cmd})
+
+        if action == "disconnect":
+            if self.overlay is not None and self.overlay._lock_enabled:
+                self.netcon.send_cmd("spec_lock_to_accountid 0")
+            self.netcon.restore_radar()
+            self.netcon.restore_voice()
+            if not self.netcon.send_cmd("disconnect"):
+                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
+            return (200, {"ok": True, "action": "disconnect"})
+
+        if action == "quit_cs2":
+            if self.overlay is not None and self.overlay._lock_enabled:
+                self.netcon.send_cmd("spec_lock_to_accountid 0")
+            self.netcon.restore_radar()
+            self.netcon.restore_voice()
+            if not self.netcon.send_cmd("quit"):
+                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
+            return (200, {"ok": True, "action": "quit_cs2"})
+
+        if action in ("focus", "restore"):
             self.showNormal()
             self.raise_()
             self.activateWindow()
+            return (200, {"ok": True, "action": action})
+
+        if action == "minimize":
+            self.showMinimized()
+            return (200, {"ok": True, "action": "minimize"})
+
+        if action == "quit":
+            QTimer.singleShot(50, self.close)
+            return (200, {"ok": True, "action": "quit"})
+
+        return (400, {"ok": False, "error": f"Unknown action: {action}"})
+
+    def _on_remote_control(self, payload: dict):
+        self._handle_control_action(payload)
 
     def _start_update_check(self):
         current = self._app_version
