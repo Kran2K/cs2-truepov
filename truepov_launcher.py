@@ -4,6 +4,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -67,6 +68,7 @@ from truepov_overlay import (
 APP_DIR = get_app_dir()
 MAPS_DIR = APP_DIR / "maps"
 LAUNCHER_CFG_PATH = APP_DIR / "launcher_config.json"
+API_TOKEN_PATH = APP_DIR / "api_token"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Kran2K/cs2-truepov/releases/latest"
 UPDATE_DOWNLOAD_URL = "https://truepov.app/"
 _VERSION_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$")
@@ -519,13 +521,21 @@ class LauncherWindow(QWidget):
         )
 
         self.cfg = {"insecure": True, "extra_args": ""}
+        self._allow_raw_netcon = False
         if LAUNCHER_CFG_PATH.exists():
             try:
                 loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
                 self.cfg["insecure"] = bool(loaded.get("insecure", True))
                 self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
+                self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
             except Exception:
                 pass
+
+        self._api_token = secrets.token_urlsafe(32)
+        try:
+            API_TOKEN_PATH.write_text(self._api_token, encoding="utf-8")
+        except OSError:
+            pass
 
         self.sync_state = SyncState()
         self.remote_control.connect(self._on_remote_control)
@@ -534,6 +544,7 @@ class LauncherWindow(QWidget):
             self.sync_state,
             control_callback=lambda p: self.remote_control.emit(p),
             api_handler=self._handle_http_api,
+            api_token=self._api_token,
         )
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
@@ -646,7 +657,10 @@ class LauncherWindow(QWidget):
 
     def _save_launcher_cfg(self, key: str, val):
         self.cfg[key] = val
-        LAUNCHER_CFG_PATH.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+        to_write = dict(self.cfg)
+        if self._allow_raw_netcon:
+            to_write["allow_raw_netcon"] = True
+        LAUNCHER_CFG_PATH.write_text(json.dumps(to_write, indent=2), encoding="utf-8")
 
     def _set_status(self, text: str, color: str = "#7c8490"):
         pair = (text, color)
@@ -953,7 +967,7 @@ class LauncherWindow(QWidget):
         for k, v in payload.items():
             if k in ("launcher", "overlay"):
                 continue
-            if k in ("insecure", "extra_args"):
+            if k in ("insecure", "extra_args", "allow_raw_netcon"):
                 launcher_updates[k] = v
             else:
                 overlay_updates[k] = v
@@ -971,6 +985,8 @@ class LauncherWindow(QWidget):
                     errors.append("'extra_args' must be a string.")
                 else:
                     clean_launcher["extra_args"] = v.strip()
+            elif k == "allow_raw_netcon":
+                errors.append("'allow_raw_netcon' can only be configured manually in launcher_config.json.")
             else:
                 errors.append(f"Unknown launcher setting: {k}")
 
@@ -1416,6 +1432,14 @@ class LauncherWindow(QWidget):
             return (200, self._current_settings_payload())
 
         if action == "netcon":
+            if not self._allow_raw_netcon:
+                return (
+                    403,
+                    {
+                        "ok": False,
+                        "error": 'Raw netcon is disabled. Set "allow_raw_netcon": true in launcher_config.json and restart TruePOV to enable.',
+                    },
+                )
             cmd = str(payload.get("cmd") or "").strip()
             if not cmd:
                 return (400, {"ok": False, "error": "Missing 'cmd'"})
@@ -1491,16 +1515,27 @@ class LauncherWindow(QWidget):
             threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
         if self.overlay is not None:
             self.overlay.quit_overlay()
+        try:
+            if API_TOKEN_PATH.is_file() and API_TOKEN_PATH.read_text(encoding="utf-8") == self._api_token:
+                API_TOKEN_PATH.unlink()
+        except OSError:
+            pass
         QApplication.quit()
         super().closeEvent(event)
 
 
 def _forward_to_running_instance(init_demo: Path | None) -> bool:
+    try:
+        token = API_TOKEN_PATH.read_text(encoding="utf-8").strip() if API_TOKEN_PATH.is_file() else ""
+    except OSError:
+        token = ""
+    if not token:
+        return False
     payload = {"action": "load", "demo": str(init_demo.resolve())} if init_demo else {"action": "focus"}
     req = urllib.request.Request(
         f"http://127.0.0.1:{GSI_PORT}/control",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
         method="POST",
     )
     try:

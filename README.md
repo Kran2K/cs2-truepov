@@ -54,6 +54,12 @@ While the launcher is running in your desktop session, it exposes a local HTTP/J
 
 > **Note:** Run `TruePOV` in an interactive Windows desktop session (not from a headless SSH shell) so CS2 and overlays can render.
 
+### Authentication & Security
+
+- **Loopback & headers:** The server binds to `127.0.0.1:8766` only, rejects non-loopback `Host` headers (DNS rebinding protection), rejects browser requests containing `Origin` or `Sec-Fetch-Site` headers (CSRF protection), and requires `Content-Type: application/json` for non-empty request bodies.
+- **Session token:** On startup, the launcher generates a random token and writes it to `api_token` in the TruePOV folder (deleted automatically on clean exit). Pass it on every `/status`, `/settings`, and `/control` request using `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>`. (`POST /` for CS2 GSI does not use this token.)
+- **Raw console gate:** The `netcon` action is disabled by default (`403`). To enable it, manually add `"allow_raw_netcon": true` to `launcher_config.json` and restart TruePOV (it cannot be enabled through the API).
+
 ### Endpoints
 
 | Method & Path | Description |
@@ -107,25 +113,29 @@ While the launcher is running in your desktop session, it exposes a local HTTP/J
 | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` (`bool`) | Configure voice mode and per-player mute/solo (name or SteamID, string or list) |
 | `cancel_skip` / `skip_now` | — | Cancel active skip countdown or skip death-wait immediately |
 | `reset_layout` | — | Reset HUD layout positions and scales |
-| `netcon` | `cmd` (`string`) | Send raw console command to CS2 `-netconport` |
+| `netcon` | `cmd` (`string`) | Send raw console command to CS2 `-netconport` (disabled by default; requires `"allow_raw_netcon": true` in `launcher_config.json`) |
 | `disconnect` / `quit_cs2` | — | Restore cvars and disconnect from demo or quit CS2 |
 | `focus` / `minimize` / `quit` | — | Focus, minimize, or close the TruePOV launcher |
 
 ### Example
 
 ```bash
+TOKEN=$(cat api_token)
+
 # 1. Configure settings
 curl -X POST http://127.0.0.1:8766/settings \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"hud_color": 12, "voice_mode": "team", "player_lock_delay": 3, "halftime_skip": true}'
 
 # 2. Load a demo, lock onto a player, and launch CS2
 curl -X POST http://127.0.0.1:8766/control \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"action": "load", "demo": "C:\\demos\\match.dem", "lock_player": "PlayerName", "watch": true, "minimize": true}'
 
 # 3. Poll playback and match status
-curl http://127.0.0.1:8766/status
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8766/status
 ```
 
 ## Build

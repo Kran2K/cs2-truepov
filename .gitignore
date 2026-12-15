@@ -10,6 +10,7 @@ build/
 *.csv
 launcher_config.json
 overlay_config.json
+api_token
 tools/c4_extractor/bin/
 tools/c4_extractor/obj/
 tools/c4_extractor.exe

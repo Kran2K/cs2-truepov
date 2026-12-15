@@ -5,6 +5,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import faulthandler
 import gc
+import hmac
 import http.server
 import json
 import math
@@ -841,6 +842,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
     sync_state: SyncState = None
     control_callback = None
     api_handler = None
+    api_token: str | None = None
 
     def setup(self):
         try:
@@ -861,9 +863,38 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
 
+    def _check_api_security(self) -> tuple[int, dict] | None:
+        host = (self.headers.get("Host") or "").strip().lower()
+        p = self.server.server_port
+        allowed_hosts = {
+            f"127.0.0.1:{p}",
+            f"localhost:{p}",
+            f"[::1]:{p}",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+        }
+        if host not in allowed_hosts:
+            return (403, {"ok": False, "error": "Forbidden host"})
+        if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+            return (403, {"ok": False, "error": "Browser requests are not allowed"})
+        if self.api_token:
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                provided = auth[7:].strip()
+            else:
+                provided = (self.headers.get("X-TruePOV-Token") or "").strip()
+            if not provided or not hmac.compare_digest(provided, self.api_token):
+                return (401, {"ok": False, "error": "Unauthorized"})
+        return None
+
     def _handle_api(self, method: str):
         if self.api_handler is None:
             self._send_json(404, {"ok": False, "error": "API not enabled"})
+            return
+        sec_err = self._check_api_security()
+        if sec_err is not None:
+            self._send_json(sec_err[0], sec_err[1])
             return
         parsed = urllib.parse.urlsplit(self.path)
         query = {k: v[-1] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(parsed.query).items()}
@@ -871,9 +902,19 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         if method in ("POST", "PATCH", "PUT"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                raw_body = self.rfile.read(length) if length > 0 else b""
             except (OSError, ValueError):
                 return
+            if length > 0:
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_json(415, {"ok": False, "error": "Content-Type must be application/json"})
+                    return
+                try:
+                    raw_body = self.rfile.read(length)
+                except OSError:
+                    return
+            else:
+                raw_body = b""
             if raw_body.strip():
                 try:
                     decoded = json.loads(raw_body.decode("utf-8"))
@@ -890,6 +931,9 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": str(e)})
             return
         self._send_json(status, body)
+
+    def do_OPTIONS(self):
+        self._send_json(403, {"ok": False, "error": "Preflight not allowed"})
 
     def do_GET(self):
         self._handle_api("GET")
@@ -1106,7 +1150,13 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-def start_gsi_server(sync_state: SyncState, control_callback=None, api_handler=None, port: int = GSI_PORT):
+def start_gsi_server(
+    sync_state: SyncState,
+    control_callback=None,
+    api_handler=None,
+    api_token: str | None = None,
+    port: int = GSI_PORT,
+):
     class BoundHandler(GSIHandler):
         pass
 
@@ -1118,6 +1168,7 @@ def start_gsi_server(sync_state: SyncState, control_callback=None, api_handler=N
     BoundHandler.sync_state = sync_state
     BoundHandler.control_callback = staticmethod(control_callback) if control_callback else None
     BoundHandler.api_handler = staticmethod(api_handler) if api_handler else None
+    BoundHandler.api_token = api_token
     server = ExclusiveHTTPServer(("127.0.0.1", port), BoundHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
