@@ -3878,7 +3878,7 @@ class RadarSettingsWindow(QWidget):
         self.chk_flash = _DarkCheckBox("Utility Hit")
         self.chk_flash.setToolTip("Show enemy Flash, HE Grenade, and Molotov/Incendiary hits.")
         self.chk_next_round = _DarkCheckBox("Next Round")
-        self.chk_next_round.setToolTip("Show Netflix-style countdown button before Player Lock skips to the next round.")
+        self.chk_next_round.setToolTip("Show countdown banner before auto-skipping to the next round.")
         self.chk_nade_chat = _DarkCheckBox("Utility Chat")
         self.chk_nade_chat.setToolTip("Simulate CS2 team radio chat (Smoke, Flash, HE, Molotov, Decoy, Planting, Defusing).")
         a_grid = QGridLayout()
@@ -4438,7 +4438,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_halftime_skip = _DarkCheckBox("Skip Halftime")
         self.chk_halftime_skip.setToolTip(
-            "Skip long halftime breaks (such as 60s GOTV halftimes) to the next half. Press any key or click the banner to cancel."
+            "Skip halftime breaks to the next half. Press any key or click the banner to cancel."
         )
         self.chk_halftime_skip.setChecked(bool(self.overlay.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT)))
         self.chk_halftime_skip.toggled.connect(self._on_player_lock_changed)
@@ -4496,7 +4496,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_save_skip = _DarkCheckBox("Skip Own Save Round")
         self.chk_save_skip.setToolTip(
-            "Skip blatant own save rounds straight to the next round once combat is over. Press any key or click the banner to cancel."
+            "Skip to the next round when the locked player is saving. Press any key or click the banner to cancel."
         )
         self.chk_save_skip.setChecked(bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)))
         self.chk_save_skip.toggled.connect(self._on_player_lock_changed)
@@ -4504,7 +4504,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save Round")
         self.chk_enemy_save_skip.setToolTip(
-            "Skip blatant enemy save rounds straight to the next round once combat is over. Press any key or click the banner to cancel."
+            "Skip to the next round when the enemy team is saving. Press any key or click the banner to cancel."
         )
         self.chk_enemy_save_skip.setChecked(
             bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
@@ -4860,7 +4860,7 @@ class VoicePanel(QWidget):
         ccm_l.addLayout(voice_row)
 
         self.chk_voice_hud = _DarkCheckBox("Speaker HUD")
-        self.chk_voice_hud.setToolTip("Show bottom-left speaker indicator (drag or scroll in Settings to move/resize).")
+        self.chk_voice_hud.setToolTip("Show on-screen speaker indicator for active voice chat.")
         self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
         self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
         ccm_l.addWidget(self.chk_voice_hud)
