@@ -5,7 +5,6 @@ import ctypes.wintypes as wintypes
 import json
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -50,7 +49,6 @@ from tools.extract_poc_data import (
 )
 from truepov_overlay import (
     GSI_PORT,
-    NETCON_HOST,
     NETCON_PORT,
     NetconWorker,
     SyncState,
@@ -284,21 +282,37 @@ def ensure_gsi_installed(cs2_dir: Path | None = None):
             gsi_path.write_text(GSI_CFG_CONTENT, encoding="utf-8")
 
 
-def is_netcon_alive() -> bool:
-    try:
-        with socket.create_connection((NETCON_HOST, NETCON_PORT), timeout=0.4):
-            return True
-    except OSError:
-        return False
-
-
 def stage_demo_for_cs2(raw_dem: Path, cs2_dir: Path) -> str:
     replays_dir = cs2_dir / "game" / "csgo" / "replays"
     replays_dir.mkdir(parents=True, exist_ok=True)
-    dst = replays_dir / "truepov_active.dem"
-    if raw_dem.resolve() != dst.resolve():
-        shutil.copy2(raw_dem, dst)
-    return "replays/truepov_active.dem"
+    candidates = ("truepov_active.dem", "truepov_active_2.dem", "truepov_active_3.dem")
+    src_resolved = raw_dem.resolve()
+    src_stat = raw_dem.stat()
+    for name in candidates:
+        dst = replays_dir / name
+        if not dst.exists():
+            continue
+        try:
+            if dst.resolve() == src_resolved:
+                return f"replays/{name}"
+            dst_stat = dst.stat()
+            if dst_stat.st_size == src_stat.st_size and dst_stat.st_mtime_ns == src_stat.st_mtime_ns:
+                return f"replays/{name}"
+        except OSError:
+            continue
+
+    last_perm_err: PermissionError | None = None
+    for name in candidates:
+        dst = replays_dir / name
+        try:
+            shutil.copy2(raw_dem, dst)
+            return f"replays/{name}"
+        except PermissionError as e:
+            last_perm_err = e
+            continue
+    if last_perm_err is not None:
+        raise last_perm_err
+    return f"replays/{candidates[0]}"
 
 
 class _FastTooltipStyle(QProxyStyle):
@@ -725,14 +739,14 @@ class LauncherWindow(QWidget):
             self._overlay_loaded_gen = gen
         self._set_status("Ready — click Watch or Settings")
 
-    def _ensure_overlay_for_ready_demo(self) -> bool:
+    def _ensure_overlay_for_ready_demo(self, force_reload: bool = False) -> bool:
         if self._ready_assets is None:
             return False
         data, pixmap, lower_pixmap = self._ready_assets
         if self.overlay is None:
             self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
             self._overlay_loaded_gen = self._load_gen
-        elif self._overlay_loaded_gen != self._load_gen:
+        elif force_reload or self._overlay_loaded_gen != self._load_gen:
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
             self._overlay_loaded_gen = self._load_gen
         return True
@@ -755,47 +769,60 @@ class LauncherWindow(QWidget):
             self._set_status("CS2 installation not found", "#e5a95c")
             return
 
+        cs2_running = _is_cs2_running()
+        netcon_ready = self.netcon.is_connected() or (cs2_running and self.netcon.ensure_connected(timeout=0.8))
+        if not netcon_ready and cs2_running:
+            self._set_status(
+                "CS2 is already running without TruePOV. Close CS2 first, then click Watch.",
+                "#e5a95c",
+            )
+            return
+
         ensure_gsi_installed(cs2_dir)
         rel_demo = stage_demo_for_cs2(self._ready_raw_dem, cs2_dir)
 
-        if not self._ensure_overlay_for_ready_demo() or self.overlay is None:
+        if not self._ensure_overlay_for_ready_demo(force_reload=True) or self.overlay is None:
             return
         if self.overlay.calib_mode:
             self.overlay._toggle_calib_mode()
         self.calib_btn.setEnabled(True)
 
-        if is_netcon_alive():
+        if netcon_ready:
             radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
             radar_cvar = "cl_drawhud_force_radar -1" if radar_on else "cl_drawhud_force_radar 0"
-            if self.netcon.send_cmd(
-                f"cl_demo_predict 1; playdemo {rel_demo}; {radar_cvar}; spec_show_xray 0; cl_spec_show_bindings 0"
-            ):
+            cmd = f"cl_demo_predict 1; playdemo {rel_demo}; {radar_cvar}; spec_show_xray 0; cl_spec_show_bindings 0"
+            sent = self.netcon.send_cmd(cmd)
+            if not sent and _is_cs2_running() and self.netcon.ensure_connected(timeout=0.8):
+                sent = self.netcon.send_cmd(cmd)
+            if sent:
                 if radar_on:
                     self.netcon.mark_radar_hidden()
-            self._watch_state = "launching"
-            self._set_status("Switching demo...")
-        elif _is_cs2_running():
-            self._set_status(
-                "CS2 is already running without TruePOV. Close CS2 first, then click Watch.",
-                "#e5a95c",
-            )
-        else:
-            args = ["-applaunch", "730", "-netconport", str(NETCON_PORT)]
-            if self.chk_insecure.isChecked():
-                args.append("-insecure")
-            extra = self.args_edit.text().strip()
-            if extra:
-                args.extend(extra.split())
-            args.extend(["+cl_demo_predict", "1", "+playdemo", rel_demo])
+                self._watch_state = "launching"
+                self._set_status("Switching demo...")
+                return
+            if _is_cs2_running():
+                self._set_status(
+                    "CS2 is already running without TruePOV. Close CS2 first, then click Watch.",
+                    "#e5a95c",
+                )
+                return
 
-            steam_exe = find_steam_exe()
-            if steam_exe is not None:
-                subprocess.Popen([str(steam_exe), *args])
-            else:
-                cs2_exe = cs2_dir / "game" / "bin" / "win64" / "cs2.exe"
-                subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
-            self._watch_state = "launching"
-            self._set_status("Launching CS2...")
+        args = ["-applaunch", "730", "-netconport", str(NETCON_PORT)]
+        if self.chk_insecure.isChecked():
+            args.append("-insecure")
+        extra = self.args_edit.text().strip()
+        if extra:
+            args.extend(extra.split())
+        args.extend(["+cl_demo_predict", "1", "+playdemo", rel_demo])
+
+        steam_exe = find_steam_exe()
+        if steam_exe is not None:
+            subprocess.Popen([str(steam_exe), *args])
+        else:
+            cs2_exe = cs2_dir / "game" / "bin" / "win64" / "cs2.exe"
+            subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
+        self._watch_state = "launching"
+        self._set_status("Launching CS2...")
 
     def _poll_cs2_status(self):
         if self._watch_state == "idle" or self.drop_banner._parsing:

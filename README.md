@@ -63,12 +63,6 @@ Build portable
 .venv\Scripts\python.exe tools/build_portable.py
 ```
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for details on build provenance and signing scope.
-
 ## Support
 
 If you use this tool in videos or streams, linking [truepov.app](https://truepov.app/) is appreciated.

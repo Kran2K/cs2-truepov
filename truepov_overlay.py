@@ -104,6 +104,8 @@ HALFTIME_SKIP_GRACE_SEC = 3.5
 HALFTIME_SKIP_FADE_IN_SEC = 0.8
 HALFTIME_SKIP_COUNTDOWN_SEC = 4.0
 HALFTIME_MIN_REMAINING_SEC = 5.0
+HALFTIME_SCOREBOARD_OFFSET_SEC = 2.0
+HALFTIME_MIN_SWAP_GAP_SEC = 6.0
 POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
 RADAR_FLOOR_FADE_SEC = 0.5
@@ -856,18 +858,37 @@ class NetconWorker(threading.Thread):
         self.stop_flag = False
         self._sock: socket.socket | None = None
         self._send_lock = threading.Lock()
+        self._wake_event = threading.Event()
+        self._connected_event = threading.Event()
         self._radar_hidden = False
         self.auto_hide_radar = True
         self._voice_modified = False
 
+    def is_connected(self) -> bool:
+        with self._send_lock:
+            return self._sock is not None
+
+    def ensure_connected(self, timeout: float = 0.8) -> bool:
+        if self.is_connected():
+            return True
+        self._wake_event.set()
+        self._connected_event.wait(timeout)
+        return self.is_connected()
+
     def send_cmd(self, cmd: str) -> bool:
+        failed = False
         with self._send_lock:
             if self._sock:
                 try:
                     self._sock.sendall((cmd.strip() + "\n").encode("utf-8"))
                     return True
                 except OSError:
-                    pass
+                    self._sock = None
+                    self._connected_event.clear()
+                    failed = True
+        if failed:
+            with self.sync_state.lock:
+                self.sync_state.netcon_connected = False
         return False
 
     def mark_radar_hidden(self):
@@ -930,17 +951,20 @@ class NetconWorker(threading.Thread):
         restored_r = self.restore_radar()
         restored_v = self.restore_voice()
         self.stop_flag = True
+        self._wake_event.set()
         if restored_r or restored_v:
             time.sleep(0.05)
 
     def run(self):
         while not self.stop_flag:
+            self._wake_event.clear()
             sock = None
             try:
-                sock = socket.create_connection((NETCON_HOST, NETCON_PORT), timeout=1.5)
+                sock = socket.create_connection((NETCON_HOST, NETCON_PORT), timeout=0.5)
                 sock.settimeout(0.5)
                 with self._send_lock:
                     self._sock = sock
+                    self._connected_event.set()
                 with self.sync_state.lock:
                     self.sync_state.netcon_connected = True
 
@@ -962,12 +986,14 @@ class NetconWorker(threading.Thread):
                     except socket.timeout:
                         continue
             except OSError:
+                self._wake_event.wait(1.5)
+            finally:
+                with self._send_lock:
+                    if self._sock is sock:
+                        self._sock = None
+                        self._connected_event.clear()
                 with self.sync_state.lock:
                     self.sync_state.netcon_connected = False
-                with self._send_lock:
-                    self._sock = None
-                time.sleep(1.5)
-            finally:
                 if sock:
                     try:
                         sock.close()
@@ -5270,6 +5296,7 @@ class TruePovOverlay(QWidget):
         self._lock_save_skip: bool = bool(self.cfg["player_lock_save_skip"])
         self._lock_enemy_save_skip: bool = bool(self.cfg["player_lock_enemy_save_skip"])
         self._halftime_skip: bool = bool(self.cfg["halftime_skip"])
+        self._halftime_scoreboard_targets: dict[int, tuple[int, int]] = {}
         self._halftime_segments: dict[int, tuple[int, int, int]] = {}
         self._cancelled_halftime_skips: set[int] = set()
         self._lock_save_segments: dict[int, list[tuple[int, int, int, str, str]]] = {}
@@ -6282,18 +6309,25 @@ class TruePovOverlay(QWidget):
                 next_entry = self._round_entry_tick(next_ri)
                 in_next_freeze_lead = _in_freeze_lead(next_ri, 1.5)
                 delay_ticks = int(round(self._lock_death_delay * self.tickrate))
+                death_target, death_is_ht, death_raw_end = self._round_post_skip_target(ri)
                 if not ever_alive and cur_tick >= r_start + 64:
-                    jump_target = next_entry
-                    jump_target_ri = next_ri
+                    if death_is_ht:
+                        if cur_tick < death_raw_end and (death_target - cur_tick) > 128:
+                            jump_target = death_target
+                            jump_target_ri = None
+                    else:
+                        jump_target = next_entry
+                        jump_target_ri = next_ri
                 elif (
-                    not in_next_freeze_lead
+                    (death_is_ht or not in_next_freeze_lead)
                     and death_tick is not None
                     and (ri, int(death_tick)) not in self._lock_cancelled_death_skips
                     and cur_tick >= death_tick + delay_ticks
-                    and (next_entry - cur_tick) > 128
+                    and (not death_is_ht or cur_tick < death_raw_end)
+                    and (death_target - cur_tick) > 128
                 ):
-                    jump_target = next_entry
-                    jump_target_ri = next_ri
+                    jump_target = death_target
+                    jump_target_ri = None if death_is_ht else next_ri
                 elif (
                     skip_freezetime
                     and not in_next_freeze_lead
@@ -6313,10 +6347,17 @@ class TruePovOverlay(QWidget):
                     if (ri, trig) in self._lock_cancelled_save_skips or cur_tick < exec_t:
                         continue
                     if kind == "next_round":
-                        if ri + 1 >= len(self._lock_rounds) or _in_freeze_lead(ri + 1, 1.5):
+                        if ri + 1 >= len(self._lock_rounds):
                             continue
-                        dest_t = self._round_entry_tick(ri + 1)
-                        dest_ri = ri + 1
+                        dest_t, dest_is_ht, dest_raw_end = self._round_post_skip_target(ri)
+                        if dest_is_ht:
+                            if cur_tick >= dest_raw_end:
+                                continue
+                            dest_ri = None
+                        else:
+                            if _in_freeze_lead(ri + 1, 1.5):
+                                continue
+                            dest_ri = ri + 1
                     else:
                         dest_t = raw_target
                         dest_ri = ri
@@ -6435,14 +6476,19 @@ class TruePovOverlay(QWidget):
             self._death_skip_shown_key = None
             return None
         next_ri = ri + 1
-        next_entry = self._round_entry_tick(next_ri)
-        if self._lock_auto_jumped_target == next_entry:
+        target_tick, is_ht, raw_end = self._round_post_skip_target(ri)
+        if self._lock_auto_jumped_target == target_tick:
             self._death_skip_shown_key = None
             return None
         tr = max(1.0, self.tickrate)
         total_ticks = max(1.0, self._lock_death_delay * tr)
         elapsed_ticks = self._exact_tick - float(death_tick)
-        if elapsed_ticks < 0.0 or elapsed_ticks >= total_ticks or (next_entry - cur_tick) <= 128:
+        if (
+            elapsed_ticks < 0.0
+            or elapsed_ticks >= total_ticks
+            or (target_tick - cur_tick) <= 128
+            or (is_ht and (cur_tick >= raw_end or (target_tick - int(round(death_tick + total_ticks))) <= 128))
+        ):
             self._death_skip_shown_key = None
             return None
         now = time.monotonic()
@@ -6457,7 +6503,9 @@ class TruePovOverlay(QWidget):
         vis_elapsed = min(elapsed_sec, wall_elapsed) if self._is_playing else elapsed_sec
         t_fade = max(0.0, min(1.0, vis_elapsed / max(0.05, fade_sec)))
         fade_alpha = t_fade * t_fade * (3.0 - 2.0 * t_fade)
-        return (next_ri, next_entry, progress, rem_sec, float(self._lock_death_delay), "death_skip", "Next Round", key, fade_alpha)
+        label = "Halftime" if is_ht else "Next Round"
+        target_ri = ri if is_ht else next_ri
+        return (target_ri, target_tick, progress, rem_sec, float(self._lock_death_delay), "death_skip", label, key, fade_alpha)
 
     def _get_active_final_pause(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
         fin = self._lock_final_round_info
@@ -6549,11 +6597,15 @@ class TruePovOverlay(QWidget):
             if kind == "next_round":
                 if ri + 1 >= len(self._lock_rounds):
                     continue
-                target_ri = ri + 1
-                target_tick = self._round_entry_tick(target_ri)
+                target_tick, is_ht, raw_end = self._round_post_skip_target(ri)
+                if is_ht and (cur_tick >= raw_end or (target_tick - exec_t) <= 128):
+                    continue
+                target_ri = ri if is_ht else ri + 1
+                label = "Skip to Halftime" if is_ht else SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
             else:
                 target_ri = ri
                 target_tick = raw_target
+                label = SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
             if self._lock_auto_jumped_target == target_tick or (target_tick - cur_tick) <= 128:
                 continue
             elapsed_sec = (self._exact_tick - float(trig)) / tr
@@ -6567,10 +6619,43 @@ class TruePovOverlay(QWidget):
                 cd_elapsed = elapsed_sec - fade_sec
                 progress = max(0.0, min(1.0, cd_elapsed / max(0.1, count_sec)))
                 rem_sec = max(0.0, (float(exec_t) - self._exact_tick) / tr)
-            label = SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
             mode = "enemy_save_skip" if source == "enemy" else "save_skip"
             return (target_ri, target_tick, progress, rem_sec, count_sec, mode, label, (ri, trig), fade_alpha)
         return None
+
+    def _build_halftime_scoreboard_targets(self):
+        self._halftime_scoreboard_targets = {}
+        if not self.rounds or not self._round_next_starts or not self.frames or not self._frame_ticks:
+            return
+        tr = max(1.0, self.tickrate)
+        min_gap = int(round(HALFTIME_MIN_SWAP_GAP_SEC * tr))
+        offset = int(round(HALFTIME_SCOREBOARD_OFFSET_SEC * tr))
+        min_before_next = int(round(3.0 * tr))
+        for ri in range(len(self.rounds) - 1):
+            r = self.rounds[ri]
+            next_r = self.rounds[ri + 1]
+            raw_end = max(int(r["start_tick"]), int(r["end_tick"]) - 128)
+            next_rs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
+            if next_rs is None or (int(next_rs) - raw_end) < min_gap:
+                continue
+            fe1 = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
+            fe2 = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
+            fi1 = min(bisect.bisect_left(self._frame_ticks, fe1), len(self.frames) - 1)
+            fi2 = min(bisect.bisect_left(self._frame_ticks, fe2), len(self.frames) - 1)
+            t1 = {int(p[0]): int(p[5]) for p in self.frames[fi1][2] if int(p[5]) in (2, 3)}
+            t2 = {int(p[0]): int(p[5]) for p in self.frames[fi2][2] if int(p[5]) in (2, 3)}
+            common = [pid for pid in t1 if pid in t2]
+            swapped = sum(1 for pid in common if t1[pid] != t2[pid])
+            if len(common) < 2 or swapped < len(common) * 0.7:
+                continue
+            target = max(raw_end, min(raw_end + offset, int(next_rs) - min_before_next))
+            self._halftime_scoreboard_targets[ri] = (raw_end, int(target))
+
+    def _round_post_skip_target(self, ri: int) -> tuple[int, bool, int]:
+        if ri in self._halftime_scoreboard_targets:
+            raw_end, target = self._halftime_scoreboard_targets[ri]
+            return (target, True, raw_end)
+        return (self._round_entry_tick(ri + 1), False, 0)
 
     def _build_halftime_segments(self):
         self._halftime_segments = {}
@@ -6922,6 +7007,7 @@ class TruePovOverlay(QWidget):
         self._round_start_ticks = sorted({t for t in self._round_next_starts if t is not None})
         self._round_entry_cache_key = None
         self._round_entry_cache = []
+        self._build_halftime_scoreboard_targets()
         self._build_halftime_segments()
         self._build_c4_timeline(data.get("c4_timeline"))
         if self.frames and init_fi > 0:
