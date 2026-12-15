@@ -48,6 +48,7 @@ from tools.extract_poc_data import (
     parse_demo,
     resolve_demo_file,
 )
+from tools.obs_server import start_obs_server
 from truepov_overlay import (
     DEFAULT_HUD_LAYOUT_CFG,
     GSI_PORT,
@@ -546,6 +547,7 @@ class LauncherWindow(QWidget):
             api_handler=self._handle_http_api,
             api_token=self._api_token,
         )
+        self.obs_server = start_obs_server()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
         self.overlay: TruePovOverlay | None = None
@@ -798,7 +800,14 @@ class LauncherWindow(QWidget):
             return False
         data, pixmap, lower_pixmap = self._ready_assets
         if self.overlay is None:
-            self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
+            self.overlay = TruePovOverlay(
+                data,
+                pixmap,
+                lower_pixmap,
+                self.sync_state,
+                self.netcon,
+                obs_server=self.obs_server,
+            )
             self._overlay_loaded_gen = self._load_gen
         elif force_reload or self._overlay_loaded_gen != self._load_gen:
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
@@ -810,7 +819,14 @@ class LauncherWindow(QWidget):
             return self._ensure_overlay_for_ready_demo()
         if self.overlay is None:
             data, pixmap, lower_pixmap = load_preview_overlay_assets()
-            self.overlay = TruePovOverlay(data, pixmap, lower_pixmap, self.sync_state, self.netcon)
+            self.overlay = TruePovOverlay(
+                data,
+                pixmap,
+                lower_pixmap,
+                self.sync_state,
+                self.netcon,
+                obs_server=self.obs_server,
+            )
             self._overlay_loaded_gen = -1
         return self.overlay is not None
 
@@ -1513,6 +1529,8 @@ class LauncherWindow(QWidget):
         self.netcon.stop_and_restore()
         if self.gsi_server is not None:
             threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
+        if self.obs_server is not None:
+            self.obs_server.stop()
         if self.overlay is not None:
             self.overlay.quit_overlay()
         try:

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -34,6 +34,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QRadialGradient,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -66,10 +67,12 @@ from tools.extract_poc_data import (
     KEY_W,
     get_app_dir,
 )
+from tools.obs_server import OBS_URL, ObsOverlayServer, start_obs_server
 
 BASE_DIR = get_app_dir()
 MAPS_DIR = BASE_DIR / "maps"
 GSI_PORT = 8766
+OBS_FPS = 60.0
 NETCON_HOST = "127.0.0.1"
 NETCON_PORT = 2121
 CONFIG_PATH = BASE_DIR / "overlay_config.json"
@@ -688,7 +691,7 @@ def _detect_widget_refresh_hz(widget: QWidget) -> float:
     scr = widget.screen() or QApplication.primaryScreen()
     if scr is not None:
         hz = float(scr.refreshRate())
-        if 30.0 <= hz <= 500.0:
+        if 30.0 <= hz <= 1000.0:
             return hz
     return 120.0
 
@@ -1871,7 +1874,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
         )
 
     def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.overlay.calib_mode:
             return
 
@@ -2536,7 +2539,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         return left_x
 
     def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.overlay.calib_mode:
             return
 
@@ -2790,7 +2793,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 1.5, 1.5)
 
     def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.overlay.calib_mode:
             return
 
@@ -2902,7 +2905,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
         return super().nativeEvent(eventType, message)
 
     def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.overlay.calib_mode:
             return
 
@@ -3277,7 +3280,7 @@ class VoiceOverlay(_DraggableHudOverlay):
             painter.drawLine(QPointF(tx, y + size * 0.72), QPointF(tx, y + size * 0.83))
 
     def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.overlay.calib_mode:
             return
 
@@ -3502,7 +3505,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
         super().__init__(overlay)
 
     def paintEvent(self, event):
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.overlay.calib_mode:
             return
 
@@ -4336,6 +4339,27 @@ class RadarSettingsWindow(QWidget):
         self._disarm_reset_layout()
         self.btn_reset_layout.clicked.connect(self._on_reset_layout)
         pk_l.addWidget(self.btn_reset_layout)
+
+        card_obs, cobs_l = make_card("Browser Source")
+        obs_url = self.overlay.obs_server.url if self.overlay.obs_server is not None else OBS_URL
+        obs_row = QHBoxLayout()
+        obs_row.setSpacing(6)
+        self.lbl_obs_url = QLabel(obs_url)
+        self.lbl_obs_url.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_obs_url.setStyleSheet(
+            "font-family: Consolas, monospace; font-size: 11px; color: #b8d2ef;"
+        )
+        self.btn_copy_obs_url = QPushButton("Copy URL")
+        self.btn_copy_obs_url.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_obs_url.setFixedWidth(74)
+        self.btn_copy_obs_url.clicked.connect(self._on_copy_obs_url)
+        obs_row.addWidget(self.lbl_obs_url, 1)
+        obs_row.addWidget(self.btn_copy_obs_url)
+        cobs_l.addLayout(obs_row)
+        self.lbl_obs_status = QLabel("")
+        self.lbl_obs_status.setProperty("class", "hint")
+        cobs_l.addWidget(self.lbl_obs_status)
+        pk_l.addWidget(card_obs)
         pk_l.addStretch(1)
         self.left_stack.addWidget(page_keys)
 
@@ -4669,6 +4693,17 @@ class RadarSettingsWindow(QWidget):
         self._disarm_reset_layout()
         self.overlay.reset_hud_layout()
 
+    def _on_copy_obs_url(self):
+        url = self.overlay.obs_server.url if self.overlay.obs_server is not None else OBS_URL
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(url)
+        self.btn_copy_obs_url.setText("Copied")
+        QTimer.singleShot(
+            1500,
+            lambda: self.btn_copy_obs_url.setText("Copy URL") if hasattr(self, "btn_copy_obs_url") else None,
+        )
+
     def _on_size_slider(self, px: int):
         self.overlay._resize_by_height(px)
         _, _, _, ch = self.overlay._ref_rect()
@@ -4700,12 +4735,29 @@ class RadarSettingsWindow(QWidget):
             dot_col = "#5e9ad6"
             txt_col = "#b8d2ef"
         sig = (state, txt)
-        if sig == self._last_conn_sig:
-            return
-        self._last_conn_sig = sig
-        self.status_dot.setStyleSheet(f"background: {dot_col}; border-radius: 3.5px;")
-        self.status_lbl.setText(txt)
-        self.status_lbl.setStyleSheet(f"font-size: 10.5px; font-weight: 600; color: {txt_col};")
+        if sig != self._last_conn_sig:
+            self._last_conn_sig = sig
+            self.status_dot.setStyleSheet(f"background: {dot_col}; border-radius: 3.5px;")
+            self.status_lbl.setText(txt)
+            self.status_lbl.setStyleSheet(f"font-size: 10.5px; font-weight: 600; color: {txt_col};")
+
+        obs_srv = self.overlay.obs_server
+        if obs_srv is None:
+            obs_txt = "Port unavailable"
+            obs_col = "#e5a95c"
+        else:
+            cnt = obs_srv.client_count()
+            if cnt > 0:
+                obs_txt = f"Connected ({cnt} client{'s' if cnt != 1 else ''})"
+                obs_col = "#4cc38a"
+            else:
+                obs_txt = "Idle · Add as Browser Source"
+                obs_col = "#8c96a6"
+        obs_sig = (obs_txt, obs_col)
+        if obs_sig != getattr(self, "_last_obs_sig", None):
+            self._last_obs_sig = obs_sig
+            self.lbl_obs_status.setText(obs_txt)
+            self.lbl_obs_status.setStyleSheet(f"font-size: 10.5px; color: {obs_col};")
 
     def populate_players(self, players: list[dict]):
         self.remote_panel.populate_players(players)
@@ -5623,10 +5675,24 @@ class VoicePanel(QWidget):
 
 
 class TruePovOverlay(QWidget):
-    def __init__(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None, sync_state: SyncState, netcon: NetconWorker):
+    def __init__(
+        self,
+        data: dict,
+        radar_pixmap: QPixmap,
+        lower_pixmap: QPixmap | None,
+        sync_state: SyncState,
+        netcon: NetconWorker,
+        obs_server: ObsOverlayServer | None = None,
+    ):
         super().__init__()
         self.sync_state = sync_state
         self.netcon = netcon
+        if obs_server is None:
+            self._owns_obs_server = True
+            self.obs_server: ObsOverlayServer | None = start_obs_server()
+        else:
+            self._owns_obs_server = False
+            self.obs_server = obs_server
 
         self.cfg = load_overlay_cfg_file()
         self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
@@ -5649,6 +5715,14 @@ class TruePovOverlay(QWidget):
         self._ticks_per_frame: float = 1.0
         self._display_hz: float = 120.0
         self._last_hz_check_ts: float = 0.0
+        self._cs2_foreground: bool = False
+        self._obs_next_push_ts: float = 0.0
+        self._radar_obs_capture_pending: bool = False
+        self._radar_obs_captured_rgba: tuple[int, int, bytes] | None = None
+        self._obs_img_bufs: dict[int, QImage] = {}
+        self._obs_layer_sigs: dict[int, object] = {}
+        self._obs_last_canvas: tuple[int, int] = (0, 0)
+        self._obs_last_vmask: int = 0
         self._glyph_path_cache: dict[tuple[str, int], QPainterPath] = {}
         self._lock_enabled: bool = False
         self._lock_target_sid: str = ""
@@ -7499,6 +7573,10 @@ class TruePovOverlay(QWidget):
             self.netcon.send_cmd("spec_lock_to_accountid 0")
         self._save_cfg()
         self._unregister_hotkeys()
+        if self.obs_server is not None:
+            self.obs_server.clear()
+            if self._owns_obs_server:
+                self.obs_server.stop()
         self.netcon.stop_and_restore()
         self.settings_win.close()
         self.keystroke_overlay.close()
@@ -9014,6 +9092,8 @@ class TruePovOverlay(QWidget):
         self._voice_spectating_player = bool(self._lock_enabled or not gsi_ok or (obs_sid and obs_sid in self.sid_to_idx))
 
         cs_rect = find_cs2_client_rect()
+        self._cs2_foreground = bool(cs_rect and cs_rect[4])
+        has_obs = bool(self.obs_server is not None and self.obs_server.has_clients())
 
         if not self.calib_mode:
             if self._is_preview:
@@ -9029,14 +9109,22 @@ class TruePovOverlay(QWidget):
                 ):
                     if child.isVisible():
                         child.hide()
+                if has_obs:
+                    self.obs_server.clear()
+                self._obs_last_vmask = 0
+                self._obs_next_push_ts = 0.0
+                self._radar_obs_capture_pending = False
+                self._radar_obs_captured_rgba = None
                 return
             if in_menu:
                 self._menu_clear_streak = 0
             else:
                 self._menu_clear_streak = min(10, self._menu_clear_streak + 1)
 
-            should_show = bool(cs_rect and cs_rect[4] and not in_menu and self._menu_clear_streak >= 2)
-            if not should_show:
+            in_game = bool(cs_rect and not in_menu and self._menu_clear_streak >= 2)
+            should_show_desktop = bool(in_game and cs_rect[4])
+            should_show_obs = bool(has_obs and in_game)
+            if not should_show_desktop:
                 if self.isVisible():
                     self.hide()
                 if self.keystroke_overlay.isVisible():
@@ -9051,6 +9139,13 @@ class TruePovOverlay(QWidget):
                     self.next_round_overlay.hide()
                 if self.nade_chat_overlay.isVisible():
                     self.nade_chat_overlay.hide()
+            if not should_show_desktop and not should_show_obs:
+                if has_obs:
+                    self.obs_server.clear()
+                self._obs_last_vmask = 0
+                self._obs_next_push_ts = 0.0
+                self._radar_obs_capture_pending = False
+                self._radar_obs_captured_rgba = None
                 if gsi_ok and not in_menu:
                     if self._lock_enabled and self._lock_target_idx is not None:
                         desired_pov = (
@@ -9093,7 +9188,7 @@ class TruePovOverlay(QWidget):
                 self._radar_size = psize
                 if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
                     self.setGeometry(px, py, pw, ph)
-                if not self.isVisible():
+                if should_show_desktop and not self.isVisible():
                     self.show()
                     self._apply_win32_styles(click_through=True)
             elif self.isVisible():
@@ -9101,7 +9196,7 @@ class TruePovOverlay(QWidget):
 
             if self.cfg.get("keys_enabled", True) and self.has_keystrokes:
                 self.keystroke_overlay.update_placement(cs_rect)
-                if not self.keystroke_overlay.isVisible():
+                if should_show_desktop and not self.keystroke_overlay.isVisible():
                     self.keystroke_overlay.show()
                     _apply_win32_overlay_styles(int(self.keystroke_overlay.winId()), click_through=True)
             elif self.keystroke_overlay.isVisible():
@@ -9109,12 +9204,14 @@ class TruePovOverlay(QWidget):
 
             if self.cfg.get("strafe_enabled", True):
                 self.strafe_overlay.update_placement(cs_rect)
-                if not self.strafe_overlay.isVisible():
+                if should_show_desktop and not self.strafe_overlay.isVisible():
                     self.strafe_overlay.show()
                     _apply_win32_overlay_styles(int(self.strafe_overlay.winId()), click_through=True)
             elif self.strafe_overlay.isVisible():
                 self.strafe_overlay.hide()
         else:
+            should_show_desktop = True
+            should_show_obs = has_obs
             if not self.cfg.get("radar_enabled", True) and self.isVisible():
                 self.hide()
             for child in (
@@ -9203,21 +9300,21 @@ class TruePovOverlay(QWidget):
         if not self.calib_mode and cs_rect:
             if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_hits:
                 self.flash_overlay.update_placement(cs_rect)
-                if not self.flash_overlay.isVisible():
+                if should_show_desktop and not self.flash_overlay.isVisible():
                     self.flash_overlay.show()
                     _apply_win32_overlay_styles(int(self.flash_overlay.winId()), click_through=True)
             elif self.flash_overlay.isVisible():
                 self.flash_overlay.hide()
             if self.voice_overlay.is_enabled() and self.voice_overlay.active_speakers:
                 self.voice_overlay.update_placement(cs_rect)
-                if not self.voice_overlay.isVisible():
+                if should_show_desktop and not self.voice_overlay.isVisible():
                     self.voice_overlay.show()
                     _apply_win32_overlay_styles(int(self.voice_overlay.winId()), click_through=True)
             elif self.voice_overlay.isVisible():
                 self.voice_overlay.hide()
             if self.cfg.get("next_round_enabled", True) and self.next_round_overlay.active_skip is not None:
                 self.next_round_overlay.update_placement(cs_rect)
-                if not self.next_round_overlay.isVisible():
+                if should_show_desktop and not self.next_round_overlay.isVisible():
                     self.next_round_overlay.show()
                     _apply_win32_overlay_styles(
                         int(self.next_round_overlay.winId()), click_through=False, no_activate=True
@@ -9226,12 +9323,220 @@ class TruePovOverlay(QWidget):
                 self.next_round_overlay.hide()
             if self.cfg.get("nade_chat_enabled", True) and self.nade_chat_overlay.active_messages:
                 self.nade_chat_overlay.update_placement(cs_rect)
-                if not self.nade_chat_overlay.isVisible():
+                if should_show_desktop and not self.nade_chat_overlay.isVisible():
                     self.nade_chat_overlay.show()
                     _apply_win32_overlay_styles(int(self.nade_chat_overlay.winId()), click_through=True)
             elif self.nade_chat_overlay.isVisible():
                 self.nade_chat_overlay.hide()
-        self.update()
+        if should_show_obs:
+            ref_rect = cs_rect[:4] if cs_rect else self._ref_rect()
+            self._push_obs_frame(now, ref_rect)
+        if should_show_obs and self.isVisible() and self.cfg.get("radar_enabled", True):
+            if self._obs_last_vmask == 0 or now >= (self._obs_next_push_ts - 0.006):
+                self._radar_obs_capture_pending = True
+        else:
+            self._radar_obs_capture_pending = False
+            self._radar_obs_captured_rgba = None
+        if self.isVisible():
+            self.update()
+
+    def _render_widget_rgba(self, layer_id: int, widget: QWidget) -> tuple[int, int, bytes] | None:
+        w = widget.width()
+        h = widget.height()
+        if w <= 0 or h <= 0:
+            return None
+        buf = self._obs_img_bufs.get(layer_id)
+        if buf is None or buf.width() != w or buf.height() != h:
+            buf = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+            self._obs_img_bufs[layer_id] = buf
+        buf.fill(0)
+        if layer_id == 0:
+            bp = QPainter(buf)
+            self._paint_radar(bp)
+            bp.end()
+        else:
+            widget.render(buf, QPoint(0, 0), QRegion(), QWidget.DrawWindowBackground | QWidget.DrawChildren)
+        rgba = buf.convertToFormat(QImage.Format_RGBA8888)
+        nbytes = w * h * 4
+        return (w, h, bytes(rgba.constBits())[:nbytes])
+
+    def _push_obs_frame(self, now: float, ref_rect: tuple[int, int, int, int]):
+        if self.obs_server is None:
+            return
+        period = 1.0 / OBS_FPS
+        if self._obs_last_vmask != 0 and now < self._obs_next_push_ts:
+            return
+        if self._obs_next_push_ts <= 0.0 or (now - self._obs_next_push_ts) > period * 2.0:
+            self._obs_next_push_ts = now + period
+        else:
+            self._obs_next_push_ts += period
+
+        cx, cy, cw, ch = ref_rect
+        cw = max(1, min(65535, int(cw)))
+        ch = max(1, min(65535, int(ch)))
+        rt = self._render_tick()
+        tab_hidden = bool(self._cs2_foreground and not self.calib_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+
+        layer_specs: list[tuple[int, QWidget, bool, object]] = [
+            (
+                0,
+                self,
+                bool(self.cfg.get("radar_enabled", True) and not tab_hidden),
+                (
+                    self.width(),
+                    self.height(),
+                    round(rt, 3),
+                    self.pov_idx,
+                    self.pov_mode,
+                    self.calib_mode,
+                    self.cfg.get("rotate"),
+                    self.cfg.get("always_centered"),
+                    self.cfg.get("square"),
+                    self.cfg.get("stretch_43"),
+                    self.cfg.get("radar_scale"),
+                    self.cfg.get("icon_scale"),
+                    self.cfg.get("bg_alpha"),
+                    self.cfg.get("hud_color"),
+                    self.cfg.get("radar_utility"),
+                    self.cfg.get("radar_elev_arrows"),
+                    self._noise_circle,
+                    round(self._lower_floor_blend, 3),
+                ),
+            ),
+            (
+                1,
+                self.keystroke_overlay,
+                bool(self.cfg.get("keys_enabled", True) and (self.calib_mode or self.has_keystrokes)),
+                (
+                    self.keystroke_overlay.width(),
+                    self.keystroke_overlay.height(),
+                    self.keystroke_overlay.display_mask,
+                    self.cfg.get("keys_style"),
+                    self.cfg.get("hud_alpha"),
+                    self.cfg.get("keys_scale"),
+                    self.calib_mode,
+                ),
+            ),
+            (
+                2,
+                self.strafe_overlay,
+                bool(self.cfg.get("strafe_enabled", True)),
+                (
+                    self.strafe_overlay.width(),
+                    self.strafe_overlay.height(),
+                    round(self.strafe_overlay.display_speed, 1),
+                    self.strafe_overlay.weapon_max_speed,
+                    self.strafe_overlay.is_airborne,
+                    int(round(rt)),
+                    len(self.strafe_overlay.spans),
+                    len(self.strafe_overlay.recent_shots),
+                    len(self.strafe_overlay.vel_samples),
+                    self.cfg.get("strafe_style"),
+                    self.cfg.get("hud_alpha"),
+                    self.cfg.get("strafe_width"),
+                    self.cfg.get("strafe_window_sec"),
+                    self.cfg.get("strafe_scale"),
+                    self.calib_mode,
+                ),
+            ),
+            (
+                3,
+                self.flash_overlay,
+                bool(self.cfg.get("flash_enabled", True) and (self.calib_mode or bool(self.flash_overlay.active_hits))),
+                (
+                    self.flash_overlay.width(),
+                    self.flash_overlay.height(),
+                    tuple(self.flash_overlay.active_hits),
+                    self.cfg.get("hud_alpha"),
+                    self.cfg.get("flash_scale"),
+                    self.calib_mode,
+                ),
+            ),
+            (
+                4,
+                self.voice_overlay,
+                bool(self.voice_overlay.is_enabled() and (self.calib_mode or bool(self.voice_overlay.active_speakers))),
+                (
+                    self.voice_overlay.width(),
+                    self.voice_overlay.height(),
+                    tuple(
+                        (s[0], s[1], s[2], s[3].rgba(), s[4], s[5], round(s[6], 2), s[7], round(s[8], 2), s[9])
+                        for s in self.voice_overlay.active_speakers
+                    ),
+                    self.cfg.get("hud_alpha"),
+                    self.cfg.get("voice_scale"),
+                    self.calib_mode,
+                ),
+            ),
+            (
+                5,
+                self.next_round_overlay,
+                bool(
+                    self.cfg.get("next_round_enabled", True)
+                    and (self.calib_mode or self.next_round_overlay.active_skip is not None)
+                ),
+                (
+                    self.next_round_overlay.width(),
+                    self.next_round_overlay.height(),
+                    self.next_round_overlay.active_skip,
+                    self.cfg.get("hud_alpha"),
+                    self.cfg.get("next_round_scale"),
+                    self.calib_mode,
+                ),
+            ),
+            (
+                6,
+                self.nade_chat_overlay,
+                bool(
+                    self.cfg.get("nade_chat_enabled", True)
+                    and (self.calib_mode or bool(self.nade_chat_overlay.active_messages))
+                ),
+                (
+                    self.nade_chat_overlay.width(),
+                    self.nade_chat_overlay.height(),
+                    tuple(
+                        (m[0], m[1].rgba(), m[2], m[3], round(m[4], 2), m[5])
+                        for m in self.nade_chat_overlay.active_messages
+                    ),
+                    self.cfg.get("hud_alpha"),
+                    self.cfg.get("nade_chat_scale"),
+                    self.calib_mode,
+                ),
+            ),
+        ]
+
+        vmask = 0
+        updated: dict[int, tuple[int, int, int, int, bytes | None]] = {}
+        for lid, widget, active, sig in layer_specs:
+            if not active or tab_hidden:
+                continue
+            rx = widget.x() - cx
+            ry = widget.y() - cy
+            w = widget.width()
+            h = widget.height()
+            if w <= 0 or h <= 0:
+                continue
+            vmask |= 1 << lid
+            prev = self._obs_layer_sigs.get(lid)
+            if prev is None or prev[0] != sig:
+                if lid == 0 and self._radar_obs_captured_rgba is not None and self._radar_obs_captured_rgba[:2] == (w, h):
+                    rendered = self._radar_obs_captured_rgba
+                    self._radar_obs_captured_rgba = None
+                else:
+                    rendered = self._render_widget_rgba(lid, widget)
+                if rendered is not None:
+                    rw, rh, rgba = rendered
+                    updated[lid] = (rx, ry, rw, rh, rgba)
+                    self._obs_layer_sigs[lid] = (sig, rx, ry)
+            elif prev[1] != rx or prev[2] != ry:
+                updated[lid] = (rx, ry, w, h, None)
+                self._obs_layer_sigs[lid] = (sig, rx, ry)
+        self._radar_obs_captured_rgba = None
+
+        if updated or self._obs_last_canvas != (cw, ch) or self._obs_last_vmask != vmask:
+            self._obs_last_canvas = (cw, ch)
+            self._obs_last_vmask = vmask
+            self.obs_server.publish_frame(cw, ch, vmask, updated)
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
         w, h = float(self.width()), float(self.height())
@@ -9528,13 +9833,35 @@ class TruePovOverlay(QWidget):
     def paintEvent(self, event):
         if not self.cfg.get("radar_enabled", True):
             return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-
-        tab_held = bool(user32.GetAsyncKeyState(VK_TAB) & 0x8000)
+        tab_held = bool(self._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.calib_mode:
             return
+        if self._radar_obs_capture_pending:
+            self._radar_obs_capture_pending = False
+            w = self.width()
+            h = self.height()
+            if w > 0 and h > 0:
+                buf = self._obs_img_bufs.get(0)
+                if buf is None or buf.width() != w or buf.height() != h:
+                    buf = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+                    self._obs_img_bufs[0] = buf
+                buf.fill(0)
+                bp = QPainter(buf)
+                self._paint_radar(bp)
+                bp.end()
+                sp = QPainter(self)
+                sp.drawImage(0, 0, buf)
+                sp.end()
+                rgba = buf.convertToFormat(QImage.Format_RGBA8888)
+                self._radar_obs_captured_rgba = (w, h, bytes(rgba.constBits())[: w * h * 4])
+                return
+        painter = QPainter(self)
+        self._paint_radar(painter)
+        painter.end()
+
+    def _paint_radar(self, painter: QPainter):
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
         sx = self._x_stretch()
         H = float(self.radar_size())
