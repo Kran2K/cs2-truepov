@@ -46,7 +46,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -205,6 +204,7 @@ def _normalize_round_lead(val) -> str | int:
     except (ValueError, TypeError):
         return PLAYER_LOCK_ROUND_LEAD_DEFAULT
 
+
 CS_COLORS = {
     "green": QColor(14, 158, 118),
     "blue": QColor(108, 198, 250),
@@ -244,38 +244,41 @@ HUD_PLAYER_COLORS: dict[str, QColor] = {
 
 
 def _make_hud_swatch_icon(color_id: int, color: QColor | None) -> QIcon:
+    swatch_rect = QRectF(0.5, 0.5, 9.0, 9.0)
+    border_pen = QPen(QColor(0, 0, 0, 90), 0.8)
     pm = QPixmap(10, 10)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
     if color is not None:
         p.setBrush(color)
-        p.setPen(QPen(QColor(0, 0, 0, 90), 0.8))
-        p.drawRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
-    elif color_id == 0:
-        clip = QPainterPath()
-        clip.addRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
-        p.setClipPath(clip)
-        p.fillRect(QRectF(0.5, 0.5, 4.5, 9.0), HUD_TEAM_COLORS[3])
-        p.fillRect(QRectF(5.0, 0.5, 4.5, 9.0), HUD_TEAM_COLORS[2])
-        p.setClipping(False)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 0, 0, 90), 0.8))
-        p.drawRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+        p.setPen(border_pen)
+        p.drawRoundedRect(swatch_rect, 2.0, 2.0)
     else:
+        if color_id == 0:
+            cells = (
+                (QRectF(0.5, 0.5, 4.5, 9.0), HUD_TEAM_COLORS[3]),
+                (QRectF(5.0, 0.5, 4.5, 9.0), HUD_TEAM_COLORS[2]),
+            )
+        else:
+            cells = (
+                (QRectF(0.5, 0.5, 4.5, 4.5), HUD_PLAYER_COLORS["yellow"]),
+                (QRectF(5.0, 0.5, 4.5, 4.5), HUD_PLAYER_COLORS["purple"]),
+                (QRectF(0.5, 5.0, 4.5, 4.5), HUD_PLAYER_COLORS["green"]),
+                (QRectF(5.0, 5.0, 4.5, 4.5), HUD_PLAYER_COLORS["blue"]),
+            )
         clip = QPainterPath()
-        clip.addRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+        clip.addRoundedRect(swatch_rect, 2.0, 2.0)
         p.setClipPath(clip)
-        p.fillRect(QRectF(0.5, 0.5, 4.5, 4.5), HUD_PLAYER_COLORS["yellow"])
-        p.fillRect(QRectF(5.0, 0.5, 4.5, 4.5), HUD_PLAYER_COLORS["purple"])
-        p.fillRect(QRectF(0.5, 5.0, 4.5, 4.5), HUD_PLAYER_COLORS["green"])
-        p.fillRect(QRectF(5.0, 5.0, 4.5, 4.5), HUD_PLAYER_COLORS["blue"])
+        for cell_rect, cell_color in cells:
+            p.fillRect(cell_rect, cell_color)
         p.setClipping(False)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 0, 0, 90), 0.8))
-        p.drawRoundedRect(QRectF(0.5, 0.5, 9.0, 9.0), 2.0, 2.0)
+        p.setPen(border_pen)
+        p.drawRoundedRect(swatch_rect, 2.0, 2.0)
     p.end()
     return QIcon(pm)
+
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -633,6 +636,7 @@ def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list
             clean[k] = format_hotkey(*parsed) or val.strip()
     return (clean, errors)
 
+
 user32 = ctypes.WinDLL("user32")
 kernel32 = ctypes.WinDLL("kernel32")
 _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -688,6 +692,14 @@ def _primary_screen_geom() -> QRect:
     return scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
 
 
+def _reference_rect() -> tuple[int, int, int, int]:
+    cs_rect = find_cs2_client_rect()
+    if cs_rect:
+        return cs_rect[:4]
+    sg = _primary_screen_geom()
+    return (sg.left(), sg.top(), sg.width(), sg.height())
+
+
 def _detect_widget_refresh_hz(widget: QWidget) -> float:
     scr = widget.screen() or QApplication.primaryScreen()
     if scr is not None:
@@ -735,6 +747,28 @@ def configure_runtime_stability():
     # create zero reference cycles, so normal refcounting reclaims all objects safely.
     if (3, 14, 0) <= sys.version_info[:3] < (3, 14, 5):
         gc.disable()
+
+
+def _configure_overlay_window(widget: QWidget):
+    widget.setWindowFlags(
+        Qt.FramelessWindowHint
+        | Qt.WindowStaysOnTopHint
+        | Qt.Tool
+        | Qt.WindowTransparentForInput
+    )
+    widget.setAttribute(Qt.WA_TranslucentBackground, True)
+    widget.setAttribute(Qt.WA_ShowWithoutActivating, True)
+    widget.setMouseTracking(True)
+
+
+def _extract_win32_msg(event_type, message) -> wintypes.MSG | None:
+    if event_type not in (b"windows_generic_MSG", "windows_generic_MSG"):
+        return None
+    try:
+        addr = int(message)
+    except (TypeError, ValueError):
+        return None
+    return wintypes.MSG.from_address(addr) if addr else None
 
 
 def _apply_win32_overlay_styles(hwnd: int, click_through: bool, no_activate: bool | None = None):
@@ -798,6 +832,21 @@ class SyncState:
 
 _cached_cs2_hwnd: int | None = None
 _last_hwnd_enum_ts: float = 0.0
+_MIN_CS2_CLIENT_W = 320
+_MIN_CS2_CLIENT_H = 240
+
+
+def _client_rect_on_screen(hwnd: int, min_w: int = 0, min_h: int = 0) -> tuple[int, int, int, int, bool] | None:
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        return None
+    w = rect.right - rect.left
+    h = rect.bottom - rect.top
+    if w < min_w or h < min_h:
+        return None
+    pt = wintypes.POINT(rect.left, rect.top)
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    return (pt.x, pt.y, w, h, user32.GetForegroundWindow() == hwnd)
 
 
 def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
@@ -806,12 +855,9 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
     hwnd = _cached_cs2_hwnd
     if hwnd:
         if user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
-            rect = wintypes.RECT()
-            if user32.GetClientRect(hwnd, ctypes.byref(rect)) and (rect.right - rect.left >= 320 and rect.bottom - rect.top >= 240):
-                pt = wintypes.POINT(rect.left, rect.top)
-                user32.ClientToScreen(hwnd, ctypes.byref(pt))
-                fg = user32.GetForegroundWindow()
-                return (pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top, fg == hwnd)
+            info = _client_rect_on_screen(hwnd, _MIN_CS2_CLIENT_W, _MIN_CS2_CLIENT_H)
+            if info is not None:
+                return info
         _cached_cs2_hwnd = None
 
     now = time.monotonic()
@@ -822,13 +868,13 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
     target_hwnd = None
 
     @_ENUM_WINDOWS_PROC
-    def enum_cb(cur_hwnd, lparam):
+    def enum_cb(cur_hwnd, _lparam):
         nonlocal target_hwnd
         if not user32.IsWindowVisible(cur_hwnd) or user32.IsIconic(cur_hwnd):
             return True
         rect = wintypes.RECT()
         user32.GetClientRect(cur_hwnd, ctypes.byref(rect))
-        if rect.right - rect.left < 320 or rect.bottom - rect.top < 240:
+        if rect.right - rect.left < _MIN_CS2_CLIENT_W or rect.bottom - rect.top < _MIN_CS2_CLIENT_H:
             return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(cur_hwnd, ctypes.byref(pid))
@@ -847,13 +893,7 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
         return None
 
     _cached_cs2_hwnd = target_hwnd
-    rect = wintypes.RECT()
-    if not user32.GetClientRect(target_hwnd, ctypes.byref(rect)):
-        return None
-    pt = wintypes.POINT(rect.left, rect.top)
-    user32.ClientToScreen(target_hwnd, ctypes.byref(pt))
-    fg = user32.GetForegroundWindow()
-    return (pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top, fg == target_hwnd)
+    return _client_rect_on_screen(target_hwnd)
 
 
 class GSIHandler(http.server.BaseHTTPRequestHandler):
@@ -963,18 +1003,25 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         self._handle_api("PUT")
 
     @staticmethod
+    def _parse_vec3(raw) -> tuple[float, float, float] | None:
+        parts = raw.split(",")
+        if len(parts) < 2:
+            return None
+        try:
+            x = round(float(parts[0]), 1)
+            y = round(float(parts[1]), 1)
+            z = round(float(parts[2]), 1) if len(parts) >= 3 else 0.0
+        except ValueError:
+            return None
+        return (x, y, z)
+
+    @staticmethod
     def _extract_pose(p_obj: dict, prev_yaw: float) -> tuple[float, float, float, float] | None:
         pos_str = p_obj.get("position")
         if not pos_str:
             return None
-        parts = pos_str.split(",")
-        if len(parts) < 2:
-            return None
-        try:
-            gx = round(float(parts[0]), 1)
-            gy = round(float(parts[1]), 1)
-            gz = round(float(parts[2]), 1) if len(parts) >= 3 else 0.0
-        except ValueError:
+        pos = GSIHandler._parse_vec3(pos_str)
+        if pos is None:
             return None
         yaw = prev_yaw
         fwd_str = p_obj.get("forward")
@@ -987,7 +1034,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                         yaw = round(math.degrees(math.atan2(fy, fx)), 1)
                 except ValueError:
                     pass
-        return (gx, gy, gz, yaw)
+        return (*pos, yaw)
 
     @staticmethod
     def _has_c4_weapon(p_obj: dict) -> bool:
@@ -1000,6 +1047,49 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             if str(w.get("name", "")).lower() == "weapon_c4" or str(w.get("type", "")).lower() == "c4":
                 return True
         return False
+
+    @classmethod
+    def _ingest_player(
+        cls,
+        sid_s: str,
+        p_obj: dict,
+        prev_poses: dict[str, tuple[float, float, float, float]],
+        pose_map: dict[str, tuple[float, float, float, float]],
+        obs_slots: dict[str, int],
+        p_names: dict[str, str],
+    ) -> tuple[bool, bool]:
+        """Merge one GSI player entry without overwriting existing keys. Returns (has_weapons, carries_c4)."""
+        slot_raw = p_obj.get("observer_slot")
+        if slot_raw is not None and sid_s not in obs_slots:
+            try:
+                obs_slots[sid_s] = int(slot_raw)
+            except (TypeError, ValueError):
+                pass
+        pname_raw = p_obj.get("name")
+        if pname_raw and sid_s not in p_names:
+            p_names[sid_s] = str(pname_raw)
+        has_weapons = isinstance(p_obj.get("weapons"), dict)
+        st = p_obj.get("state") or {}
+        if st.get("health", 1) <= 0:
+            return (has_weapons, False)
+        carries_c4 = cls._has_c4_weapon(p_obj)
+        if sid_s not in pose_map:
+            prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
+            pose = cls._extract_pose(p_obj, prev_yaw)
+            if pose is not None:
+                pose_map[sid_s] = pose
+        return (has_weapons, carries_c4)
+
+    @staticmethod
+    def _normalize_bomb_state(raw_state) -> str:
+        raw_st = str(raw_state).lower()
+        if raw_st in ("carried", "planting"):
+            return "carried"
+        if raw_st == "dropped":
+            return "dropped"
+        if raw_st in ("planted", "defusing"):
+            return "planted"
+        return "none"
 
     def do_POST(self):
         parsed_path = urllib.parse.urlsplit(self.path).path
@@ -1047,49 +1137,17 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(p_obj, dict):
                     continue
                 sid_s = str(p_sid)
-                slot_raw = p_obj.get("observer_slot")
-                if slot_raw is not None:
-                    try:
-                        obs_slots[sid_s] = int(slot_raw)
-                    except (TypeError, ValueError):
-                        pass
-                pname_raw = p_obj.get("name")
-                if pname_raw:
-                    p_names[sid_s] = str(pname_raw)
-                if isinstance(p_obj.get("weapons"), dict):
-                    has_weapons_data = True
-                st = p_obj.get("state") or {}
-                if st.get("health", 1) <= 0:
-                    continue
-                if not c4_weapon_sid and self._has_c4_weapon(p_obj):
+                has_w, has_c4 = self._ingest_player(sid_s, p_obj, prev_poses, pose_map, obs_slots, p_names)
+                has_weapons_data = has_weapons_data or has_w
+                if has_c4 and not c4_weapon_sid:
                     c4_weapon_sid = sid_s
-                prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
-                pose = self._extract_pose(p_obj, prev_yaw)
-                if pose is not None:
-                    pose_map[sid_s] = pose
 
             if sid:
                 sid_s = str(sid)
-                slot_raw = player.get("observer_slot")
-                if slot_raw is not None and sid_s not in obs_slots:
-                    try:
-                        obs_slots[sid_s] = int(slot_raw)
-                    except (TypeError, ValueError):
-                        pass
-                pname_raw = player.get("name")
-                if pname_raw and sid_s not in p_names:
-                    p_names[sid_s] = str(pname_raw)
-                if isinstance(player.get("weapons"), dict):
-                    has_weapons_data = True
-                st_p = player.get("state") or {}
-                if st_p.get("health", 1) > 0:
-                    if not c4_weapon_sid and self._has_c4_weapon(player):
-                        c4_weapon_sid = sid_s
-                    if sid_s not in pose_map:
-                        prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
-                        pose = self._extract_pose(player, prev_yaw)
-                        if pose is not None:
-                            pose_map[sid_s] = pose
+                has_w, has_c4 = self._ingest_player(sid_s, player, prev_poses, pose_map, obs_slots, p_names)
+                has_weapons_data = has_weapons_data or has_w
+                if has_c4 and not c4_weapon_sid:
+                    c4_weapon_sid = sid_s
 
             if obs_slots:
                 self.sync_state.gsi_observer_slots = obs_slots
@@ -1106,15 +1164,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             bomb_obj = payload.get("bomb")
             parsed_bomb = None
             if isinstance(bomb_obj, dict):
-                raw_st = str(bomb_obj.get("state", "")).lower()
-                if raw_st in ("carried", "planting"):
-                    b_state = "carried"
-                elif raw_st == "dropped":
-                    b_state = "dropped"
-                elif raw_st in ("planted", "defusing"):
-                    b_state = "planted"
-                else:
-                    b_state = "none"
+                b_state = self._normalize_bomb_state(bomb_obj.get("state", ""))
                 b_sid = str(bomb_obj.get("player", "") or "")
                 if b_state == "dropped" and c4_weapon_sid:
                     b_state = "carried"
@@ -1123,15 +1173,9 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                     b_sid = c4_weapon_sid
                 b_pos_str = bomb_obj.get("position")
                 if b_state != "none" and b_pos_str:
-                    b_parts = str(b_pos_str).split(",")
-                    if len(b_parts) >= 2:
-                        try:
-                            bx = round(float(b_parts[0]), 1)
-                            by = round(float(b_parts[1]), 1)
-                            bz = round(float(b_parts[2]), 1) if len(b_parts) >= 3 else 0.0
-                            parsed_bomb = (b_state, bx, by, bz, b_sid)
-                        except ValueError:
-                            pass
+                    b_pos = self._parse_vec3(str(b_pos_str))
+                    if b_pos is not None:
+                        parsed_bomb = (b_state, *b_pos, b_sid)
             elif c4_weapon_sid and c4_weapon_sid in pose_map:
                 cx, cy, cz, _ = pose_map[c4_weapon_sid]
                 parsed_bomb = ("carried", cx, cy, cz, c4_weapon_sid)
@@ -1315,11 +1359,11 @@ class NetconWorker(threading.Thread):
                     with self._send_lock:
                         hide_r = self.auto_hide_radar
                     radar_cvar = "cl_drawhud_force_radar -1" if hide_r else "cl_drawhud_force_radar 0"
-                    if self.send_cmd(
-                        f"{radar_cvar}; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
+                    if (
+                        self.send_cmd(f"{radar_cvar}; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0")
+                        and hide_r
                     ):
-                        if hide_r:
-                            self.mark_radar_hidden()
+                        self.mark_radar_hidden()
 
                 while not self.stop_flag:
                     try:
@@ -1349,8 +1393,7 @@ def lerp(a: float, b: float, t: float) -> float:
 
 
 def lerp_angle(a: float, b: float, t: float) -> float:
-    diff = ((b - a + 540.0) % 360.0) - 180.0
-    return a + diff * t
+    return a + _angle_delta(a, b) * t
 
 
 def _angle_delta(a: float, b: float) -> float:
@@ -1482,36 +1525,30 @@ class _DraggableHudOverlay(QWidget):
         self._resize_start_pos = None
         self._resize_start_w = self.BASE_W
 
-        self.setWindowFlags(
-            Qt.FramelessWindowHint
-            | Qt.WindowStaysOnTopHint
-            | Qt.Tool
-            | Qt.WindowTransparentForInput
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setMouseTracking(True)
+        _configure_overlay_window(self)
         self.apply_scale()
 
     def is_enabled(self) -> bool:
         return bool(self.overlay.cfg.get(self.ENABLED_KEY, True))
+
+    def _logical_width(self) -> float:
+        return float(self.BASE_W)
+
+    def _logical_height(self) -> float:
+        return float(self.BASE_H)
 
     def _scale(self) -> float:
         return max(0.50, min(1.80, float(self.overlay.cfg.get(self.SCALE_KEY, 1.0))))
 
     def apply_scale(self):
         s = self._scale()
-        w = max(80, int(round(self.BASE_W * s)))
-        h = max(40, int(round(self.BASE_H * s)))
+        w = max(80, int(round(self._logical_width() * s)))
+        h = max(40, int(round(self._logical_height() * s)))
         if self.width() != w or self.height() != h:
             self.resize(w, h)
 
     def _ref_rect(self) -> tuple[int, int, int, int]:
-        cs_rect = find_cs2_client_rect()
-        if cs_rect:
-            return cs_rect[:4]
-        sg = _primary_screen_geom()
-        return (sg.left(), sg.top(), sg.width(), sg.height())
+        return _reference_rect()
 
     def update_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
         cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
@@ -1576,14 +1613,15 @@ class _DraggableHudOverlay(QWidget):
         elif self._drag_mode == "resize" and self._resize_start_pos is not None:
             gp = event.globalPosition().toPoint()
             delta = max(gp.x() - self._resize_start_pos.x(), gp.y() - self._resize_start_pos.y())
-            base_w = self._logical_width() if hasattr(self, "_logical_width") else float(self.BASE_W)
-            new_scale = max(0.50, min(1.80, round((self._resize_start_w + delta) / max(1.0, base_w), 2)))
-            self.overlay.cfg[self.SCALE_KEY] = new_scale
-            self.apply_scale()
-            self.overlay.settings_win.refresh_labels()
-            self.update()
+            self._set_scale((self._resize_start_w + delta) / max(1.0, self._logical_width()))
         else:
             self._update_calib_cursor(event.position())
+
+    def _set_scale(self, raw_scale: float):
+        self.overlay.cfg[self.SCALE_KEY] = max(0.50, min(1.80, round(raw_scale, 2)))
+        self.apply_scale()
+        self.overlay.settings_win.refresh_labels()
+        self.update()
 
     def mouseReleaseEvent(self, event):
         self._drag_mode = None
@@ -1596,11 +1634,7 @@ class _DraggableHudOverlay(QWidget):
         if not self.overlay.calib_mode:
             return
         delta = 0.08 if event.angleDelta().y() > 0 else -0.08
-        new_scale = max(0.50, min(1.80, round(self._scale() + delta, 2)))
-        self.overlay.cfg[self.SCALE_KEY] = new_scale
-        self.apply_scale()
-        self.overlay.settings_win.refresh_labels()
-        self.update()
+        self._set_scale(self._scale() + delta)
 
     def _draw_hud_text(
         self,
@@ -1642,17 +1676,18 @@ class _DraggableHudOverlay(QWidget):
     ):
         if not self.overlay.calib_mode:
             return
-        w = self._logical_width() if hasattr(self, "_logical_width") else float(self.BASE_W)
-        h = self._logical_height() if hasattr(self, "_logical_height") else float(self.BASE_H)
+        w = self._logical_width()
+        h = self._logical_height()
+        frame_rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         painter.save()
         painter.setCompositionMode(QPainter.CompositionMode_DestinationOver)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(15, 18, 24, 24))
-        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 4.0, 4.0)
+        painter.drawRoundedRect(frame_rect, 4.0, 4.0)
         painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
         painter.setPen(QPen(QColor(72, 123, 176, 200), 1.2 / s))
         painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 4.0, 4.0)
+        painter.drawRoundedRect(frame_rect, 4.0, 4.0)
 
         if self.HUD_TITLE:
             t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(w), 12.0)
@@ -1756,13 +1791,6 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 
     def _logical_height(self) -> float:
         return float(self.STYLE_DIMS[self._style()][1])
-
-    def apply_scale(self):
-        s = self._scale()
-        w = max(80, int(round(self._logical_width() * s)))
-        h = max(40, int(round(self._logical_height() * s)))
-        if self.width() != w or self.height() != h:
-            self.resize(w, h)
 
     def _draw_keycap(
         self,
@@ -1994,13 +2022,6 @@ class StrafeOverlay(_DraggableHudOverlay):
     def _logical_height(self) -> float:
         return float(self.GRAPH_BASE_H if self._is_graph_style() else self.BASE_H)
 
-    def apply_scale(self):
-        s = self._scale()
-        w = max(80, int(round(self._logical_width() * s)))
-        h = max(40, int(round(self._logical_height() * s)))
-        if self.width() != w or self.height() != h:
-            self.resize(w, h)
-
     def _is_in_right_width_zone(self, pos: QPointF) -> bool:
         margin = max(12.0, 10.0 * self._scale())
         return pos.x() >= self.width() - margin and not self._is_in_resize_zone(pos)
@@ -2036,27 +2057,21 @@ class StrafeOverlay(_DraggableHudOverlay):
             else:
                 super().mousePressEvent(event)
 
+    def _set_strafe_width(self, raw_width: float):
+        self.overlay.cfg["strafe_width"] = max(STRAFE_WIDTH_MIN, min(STRAFE_WIDTH_MAX, int(round(raw_width))))
+        self.apply_scale()
+
     def mouseMoveEvent(self, event):
         if not self.overlay.calib_mode:
             return
         if self._drag_mode == "resize_w_right" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
-            new_w = max(
-                STRAFE_WIDTH_MIN,
-                min(STRAFE_WIDTH_MAX, int(round(self._resize_start_w_log + dx / max(0.01, self._scale())))),
-            )
-            self.overlay.cfg["strafe_width"] = new_w
-            self.apply_scale()
+            self._set_strafe_width(self._resize_start_w_log + dx / max(0.01, self._scale()))
             self.overlay.settings_win.refresh_labels()
             self.update()
         elif self._drag_mode == "resize_w_left" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
-            new_w = max(
-                STRAFE_WIDTH_MIN,
-                min(STRAFE_WIDTH_MAX, int(round(self._resize_start_w_log - dx / max(0.01, self._scale())))),
-            )
-            self.overlay.cfg["strafe_width"] = new_w
-            self.apply_scale()
+            self._set_strafe_width(self._resize_start_w_log - dx / max(0.01, self._scale()))
             new_x = self._resize_start_right - self.width()
             self.move(new_x, self.y())
             cx, _, cw, _ = self._ref_rect()
@@ -2878,11 +2893,12 @@ class NextRoundOverlay(_DraggableHudOverlay):
         if self.overlay.calib_mode:
             super().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
-            if self.active_skip is not None and self.active_skip[5] in ("save_skip", "enemy_save_skip"):
+            mode = self.active_skip[5] if self.active_skip is not None else None
+            if mode in ("save_skip", "enemy_save_skip"):
                 self.overlay.cancel_save_skip_now()
-            elif self.active_skip is not None and self.active_skip[5] == "halftime_skip":
+            elif mode == "halftime_skip":
                 self.overlay.cancel_halftime_skip_now()
-            elif self.active_skip is not None and self.active_skip[5] == "match_end_pause":
+            elif mode == "match_end_pause":
                 self.overlay.cancel_final_pause_now()
             else:
                 self.overlay.skip_death_wait_now()
@@ -2894,15 +2910,10 @@ class NextRoundOverlay(_DraggableHudOverlay):
             self.setCursor(Qt.PointingHandCursor)
 
     def nativeEvent(self, eventType, message):
-        if not self.overlay.calib_mode and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
-            try:
-                addr = int(message)
-            except (TypeError, ValueError):
-                addr = 0
-            if addr:
-                msg = wintypes.MSG.from_address(addr)
-                if msg.message == WM_MOUSEACTIVATE:
-                    return (True, MA_NOACTIVATE)
+        if not self.overlay.calib_mode:
+            msg = _extract_win32_msg(eventType, message)
+            if msg is not None and msg.message == WM_MOUSEACTIVATE:
+                return (True, MA_NOACTIVATE)
         return super().nativeEvent(eventType, message)
 
     def paintEvent(self, event):
@@ -2975,31 +2986,25 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(240, 244, 248, 245))
+        eyebrow: str | None = None
         if mode in ("save_skip", "enemy_save_skip", "halftime_skip"):
-            painter.drawPolygon(
-                QPolygonF(
-                    [
-                        QPointF(10.0, 21.6),
-                        QPointF(16.5, 26.0),
-                        QPointF(10.0, 30.4),
-                    ]
-                )
-            )
-            painter.drawPolygon(
-                QPolygonF(
-                    [
-                        QPointF(16.5, 21.6),
-                        QPointF(23.0, 26.0),
-                        QPointF(16.5, 30.4),
-                    ]
-                )
-            )
-            if mode == "halftime_skip":
-                eyebrow = "Halftime"
-            elif mode == "enemy_save_skip":
-                eyebrow = "Enemy Save Round"
-            else:
-                eyebrow = "Save Round"
+            painter.drawPolygon(QPolygonF([QPointF(10.0, 21.6), QPointF(16.5, 26.0), QPointF(10.0, 30.4)]))
+            painter.drawPolygon(QPolygonF([QPointF(16.5, 21.6), QPointF(23.0, 26.0), QPointF(16.5, 30.4)]))
+            eyebrow = {
+                "halftime_skip": "Halftime",
+                "enemy_save_skip": "Enemy Save Round",
+            }.get(mode, "Save Round")
+            disp_label = "Cancel Skip" if hovered else label
+        elif mode == "match_end_pause":
+            painter.drawRoundedRect(QRectF(12.0, 21.0, 3.2, 10.0), 1.0, 1.0)
+            painter.drawRoundedRect(QRectF(17.6, 21.0, 3.2, 10.0), 1.0, 1.0)
+            eyebrow = "Match Ended"
+            disp_label = "Cancel Pause" if hovered else label
+        else:
+            painter.drawPolygon(QPolygonF([QPointF(12.0, 21.2), QPointF(20.5, 26.0), QPointF(12.0, 30.8)]))
+            disp_label = "Skip Now" if hovered else label
+
+        if eyebrow is not None:
             self._draw_hud_text(
                 painter,
                 QRectF(28.0, 4.0, self.BASE_W - 78.0, 12.0),
@@ -3010,95 +3015,34 @@ class NextRoundOverlay(_DraggableHudOverlay):
                 QColor(172, 202, 234, 230),
                 s,
             )
-            disp_label = "Cancel Skip" if hovered else label
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                disp_label,
-                11.5,
-                QFont.DemiBold,
-                QColor(240, 244, 248, 248),
-                s,
-            )
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 35.0, self.BASE_W - 36.0, 13.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                "Press any key to cancel",
-                8.5,
-                QFont.Normal,
-                QColor(176, 192, 212, 210),
-                s,
-            )
-            timer_rect = QRectF(self.BASE_W - 50.0, 6.0, 40.0, 28.0)
-        elif mode == "match_end_pause":
-            painter.drawRoundedRect(QRectF(12.0, 21.0, 3.2, 10.0), 1.0, 1.0)
-            painter.drawRoundedRect(QRectF(17.6, 21.0, 3.2, 10.0), 1.0, 1.0)
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 4.0, self.BASE_W - 78.0, 12.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                "Match Ended",
-                8.5,
-                QFont.DemiBold,
-                QColor(172, 202, 234, 230),
-                s,
-            )
-            disp_label = "Cancel Pause" if hovered else label
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                disp_label,
-                11.5,
-                QFont.DemiBold,
-                QColor(240, 244, 248, 248),
-                s,
-            )
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 35.0, self.BASE_W - 36.0, 13.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                "Press any key to cancel",
-                8.5,
-                QFont.Normal,
-                QColor(176, 192, 212, 210),
-                s,
-            )
+            label_rect = QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0)
+            sub_rect = QRectF(28.0, 35.0, self.BASE_W - 36.0, 13.0)
             timer_rect = QRectF(self.BASE_W - 50.0, 6.0, 40.0, 28.0)
         else:
-            painter.drawPolygon(
-                QPolygonF(
-                    [
-                        QPointF(12.0, 21.2),
-                        QPointF(20.5, 26.0),
-                        QPointF(12.0, 30.8),
-                    ]
-                )
-            )
-            disp_label = "Skip Now" if hovered else label
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 9.0, self.BASE_W - 78.0, 20.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                disp_label,
-                11.5,
-                QFont.DemiBold,
-                QColor(240, 244, 248, 248),
-                s,
-            )
-            self._draw_hud_text(
-                painter,
-                QRectF(28.0, 32.0, self.BASE_W - 36.0, 14.0),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                "Press any key to cancel",
-                8.5,
-                QFont.Normal,
-                QColor(176, 192, 212, 210),
-                s,
-            )
+            label_rect = QRectF(28.0, 9.0, self.BASE_W - 78.0, 20.0)
+            sub_rect = QRectF(28.0, 32.0, self.BASE_W - 36.0, 14.0)
             timer_rect = QRectF(self.BASE_W - 50.0, 9.0, 40.0, 20.0)
+
+        self._draw_hud_text(
+            painter,
+            label_rect,
+            Qt.AlignLeft | Qt.AlignVCenter,
+            disp_label,
+            11.5,
+            QFont.DemiBold,
+            QColor(240, 244, 248, 248),
+            s,
+        )
+        self._draw_hud_text(
+            painter,
+            sub_rect,
+            Qt.AlignLeft | Qt.AlignVCenter,
+            "Press any key to cancel",
+            8.5,
+            QFont.Normal,
+            QColor(176, 192, 212, 210),
+            s,
+        )
         self._draw_hud_text(
             painter,
             timer_rect,
@@ -3135,13 +3079,6 @@ class VoiceOverlay(_DraggableHudOverlay):
             return float(self.BASE_H)
         rows = min(VOICE_MAX_ROWS, len(self.active_speakers))
         return max(float(self.BASE_H), rows * 24.0 + 12.0)
-
-    def apply_scale(self):
-        s = self._scale()
-        w = max(80, int(round(self.BASE_W * s)))
-        h = max(40, int(round(self._logical_height() * s)))
-        if self.width() != w or self.height() != h:
-            self.resize(w, h)
 
     def update_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
         cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
@@ -3547,10 +3484,18 @@ class NadeChatOverlay(_DraggableHudOverlay):
         colon_txt = ": "
         colon_w = fm.horizontalAdvance(colon_txt)
 
+        def _draw_txt(tx: float, ty: float, txt: str, col: QColor, shadow_col: QColor):
+            ix = float(int(round(tx)))
+            r = QRectF(ix, ty, fm.horizontalAdvance(txt) + 4.0 * s, row_h)
+            painter.setPen(shadow_col)
+            painter.drawText(r.translated(sh_off, sh_off), Qt.AlignLeft | Qt.AlignVCenter, txt)
+            painter.setPen(col)
+            painter.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, txt)
+
         n_msgs = min(NADE_CHAT_MAX_ROWS, len(msgs))
         shown = msgs[-n_msgs:]
-        for idx, (team_num, dot_col, name, nade_code, alpha, place) in enumerate(reversed(shown)):
-            alpha = max(0.0, min(1.0, float(alpha)))
+        for idx, (team_num, dot_col, name, nade_code, raw_alpha, place) in enumerate(reversed(shown)):
+            alpha = max(0.0, min(1.0, float(raw_alpha)))
             if alpha <= 0.01:
                 continue
             ry = base_y - (idx + 1) * row_h
@@ -3572,15 +3517,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
             elided_name = fm.elidedText(name, Qt.ElideRight, avail_name_w)
             name_w = fm.horizontalAdvance(elided_name)
 
-            def _draw_txt(tx: float, txt: str, col: QColor):
-                ix = float(int(round(tx)))
-                r = QRectF(ix, ry, fm.horizontalAdvance(txt) + 4.0 * s, row_h)
-                painter.setPen(sh_col)
-                painter.drawText(r.translated(sh_off, sh_off), Qt.AlignLeft | Qt.AlignVCenter, txt)
-                painter.setPen(col)
-                painter.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, txt)
-
-            _draw_txt(x, team_tag, team_col)
+            _draw_txt(x, ry, team_tag, team_col, sh_col)
             x += tag_w + dot_pad
 
             dot_cx = x + dot_r
@@ -3593,14 +3530,14 @@ class NadeChatOverlay(_DraggableHudOverlay):
             painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
             x += dot_d + dot_pad
 
-            _draw_txt(x, elided_name, team_col)
+            _draw_txt(x, ry, elided_name, team_col, sh_col)
             x += name_w
             if place_txt:
-                _draw_txt(x, place_txt, place_col)
+                _draw_txt(x, ry, place_txt, place_col, sh_col)
                 x += place_w
-            _draw_txt(x, colon_txt, colon_col)
+            _draw_txt(x, ry, colon_txt, colon_col, sh_col)
             x += colon_w
-            _draw_txt(x, nade_txt, nade_col)
+            _draw_txt(x, ry, nade_txt, nade_col, sh_col)
 
         painter.restore()
 
@@ -5789,15 +5726,7 @@ class TruePovOverlay(QWidget):
 
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
 
-        self.setWindowFlags(
-            Qt.FramelessWindowHint
-            | Qt.WindowStaysOnTopHint
-            | Qt.Tool
-            | Qt.WindowTransparentForInput
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setMouseTracking(True)
+        _configure_overlay_window(self)
 
         self._apply_saved_placement()
         self.keystroke_overlay = KeystrokeOverlay(self)
@@ -5861,12 +5790,25 @@ class TruePovOverlay(QWidget):
         w = int(round(h * self._x_stretch()))
         self.resize(w, h + self._radar_extra_h(h))
 
+    def _hud_overlays(self) -> tuple[_DraggableHudOverlay, ...]:
+        return (
+            self.keystroke_overlay,
+            self.strafe_overlay,
+            self.flash_overlay,
+            self.voice_overlay,
+            self.next_round_overlay,
+            self.nade_chat_overlay,
+        )
+
+    def _hide_all_overlays(self):
+        if self.isVisible():
+            self.hide()
+        for child in self._hud_overlays():
+            if child.isVisible():
+                child.hide()
+
     def _ref_rect(self) -> tuple[int, int, int, int]:
-        cs_rect = find_cs2_client_rect()
-        if cs_rect:
-            return cs_rect[:4]
-        sg = _primary_screen_geom()
-        return (sg.left(), sg.top(), sg.width(), sg.height())
+        return _reference_rect()
 
     def _apply_saved_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
         cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
@@ -5879,21 +5821,17 @@ class TruePovOverlay(QWidget):
         if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
             self.setGeometry(px, py, pw, ph)
 
-    def reset_hud_layout(self):
-        self.cfg.update(DEFAULT_HUD_LAYOUT_CFG)
+    def _reposition_all_overlays(self):
         cs_rect = find_cs2_client_rect()
         self._apply_saved_placement(cs_rect)
-        for child in (
-            self.keystroke_overlay,
-            self.strafe_overlay,
-            self.flash_overlay,
-            self.voice_overlay,
-            self.next_round_overlay,
-            self.nade_chat_overlay,
-        ):
+        for child in self._hud_overlays():
             child.update_placement(cs_rect)
             if child.isVisible():
                 child.update()
+
+    def reset_hud_layout(self):
+        self.cfg.update(DEFAULT_HUD_LAYOUT_CFG)
+        self._reposition_all_overlays()
         self._save_cfg()
         self.settings_win.refresh_labels()
         self.update()
@@ -5978,12 +5916,14 @@ class TruePovOverlay(QWidget):
             if tk <= re_act and al == 1:
                 my_al = sum(1 for p in p_states if int(p[5]) == pov_team and int(p[6]) == 1)
                 en_al = sum(1 for p in p_states if int(p[5]) != pov_team and int(p[6]) == 1)
-                if outnumbered_tick is None:
-                    if (my_al == 1 and en_al >= 2) or (my_al <= 2 and en_al >= my_al + 2):
-                        outnumbered_tick = tk
-                if en_outnumbered_tick is None and en_al >= 1:
-                    if (en_al == 1 and my_al >= 2) or (en_al <= 2 and my_al >= en_al + 2):
-                        en_outnumbered_tick = tk
+                if outnumbered_tick is None and (
+                    (my_al == 1 and en_al >= 2) or (my_al <= 2 and en_al >= my_al + 2)
+                ):
+                    outnumbered_tick = tk
+                if en_outnumbered_tick is None and en_al >= 1 and (
+                    (en_al == 1 and my_al >= 2) or (en_al <= 2 and my_al >= en_al + 2)
+                ):
+                    en_outnumbered_tick = tk
                 if tk - last_spot >= 32:
                     en_by_pov = any(
                         int(p[5]) != pov_team and int(p[6]) == 1 and t_idx in p[9]
@@ -6668,6 +6608,91 @@ class TruePovOverlay(QWidget):
                 self.netcon.send_cmd("spec_mode 2")
                 self._lock_last_mode_ts = now
 
+    def _find_lock_round_index(self, cur_tick: int) -> int:
+        ri = 0
+        for idx_r, item in enumerate(self._lock_rounds):
+            round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
+            if round_floor <= cur_tick:
+                ri = idx_r
+            else:
+                break
+        return ri
+
+    def _clear_skip_banner(self):
+        self.next_round_overlay.active_skip = None
+        if not self.calib_mode and self.next_round_overlay.isVisible():
+            self.next_round_overlay.hide()
+
+    def _advance_pending_auto_jump_state(self, cur_tick: int, now: float) -> bool:
+        if self._lock_pending_target_tick is not None:
+            pending = self._lock_pending_target_tick
+            if (pending - 96) <= cur_tick <= (pending + 450):
+                self._lock_pending_target_tick = None
+                self._lock_last_enforce_ts = 0.0
+            elif now < self._lock_jump_cooldown_until + 2.5:
+                return False
+            else:
+                self._lock_pending_target_tick = None
+
+        if self._lock_auto_jumped_target is not None and (
+            cur_tick >= self._lock_auto_jumped_target + 128 or cur_tick < self._lock_auto_jumped_target - 5000
+        ):
+            self._lock_auto_jumped_target = None
+            self._lock_auto_jump_retries = 0
+        return True
+
+    def _trigger_auto_jump(
+        self,
+        target_tick: int,
+        now: float,
+        obs_slots: dict[str, int],
+        p_names: dict[str, str],
+        in_freeze_lead: bool = False,
+    ) -> bool:
+        if target_tick == self._lock_auto_jumped_target:
+            if (
+                self._lock_auto_jump_retries >= 1
+                or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_death_delay + 2.0)
+                or in_freeze_lead
+            ):
+                return False
+            self._lock_auto_jump_retries += 1
+        else:
+            self._lock_auto_jumped_target = target_tick
+            self._lock_auto_jump_retries = 0
+        self._lock_auto_jumped_ts = now
+        self._lock_last_kill_idx = None
+        self._jump_locked_to(target_tick, now, obs_slots, p_names)
+        return True
+
+    def _compute_smoothstep_fade(
+        self, elapsed_ticks: float, total_ticks: float, shown_ts: float, now: float
+    ) -> tuple[float, float, float]:
+        tr = max(1.0, self.tickrate)
+        progress = max(0.0, min(1.0, elapsed_ticks / total_ticks))
+        rem_sec = max(0.0, (total_ticks - elapsed_ticks) / tr)
+        elapsed_sec = elapsed_ticks / tr
+        fade_sec = min(float(DEATH_SKIP_FADE_IN_SEC), max(0.25, float(self._lock_death_delay) * 0.45))
+        wall_elapsed = max(0.0, now - shown_ts)
+        vis_elapsed = min(elapsed_sec, wall_elapsed) if self._is_playing else elapsed_sec
+        t_fade = max(0.0, min(1.0, vis_elapsed / max(0.05, fade_sec)))
+        fade_alpha = t_fade * t_fade * (3.0 - 2.0 * t_fade)
+        return (progress, rem_sec, fade_alpha)
+
+    def _compute_fade_countdown(
+        self, trig: int, exec_t: int, fade_sec: float, count_sec: float
+    ) -> tuple[float, float, float]:
+        tr = max(1.0, self.tickrate)
+        elapsed_sec = (self._exact_tick - float(trig)) / tr
+        if elapsed_sec < fade_sec:
+            t_fade = max(0.0, min(1.0, elapsed_sec / max(0.05, fade_sec)))
+            fade_alpha = 1.0 - (1.0 - t_fade) * (1.0 - t_fade)
+            return (0.0, count_sec, fade_alpha)
+        cd_elapsed = elapsed_sec - fade_sec
+        progress = max(0.0, min(1.0, cd_elapsed / max(0.1, count_sec)))
+        rem_sec = max(0.0, (float(exec_t) - self._exact_tick) / tr)
+        return (progress, rem_sec, 1.0)
+
     def _update_player_lock(
         self,
         now: float,
@@ -6711,20 +6736,8 @@ class TruePovOverlay(QWidget):
             return
 
         cur_tick = int(round(self._exact_tick))
-        if self._lock_pending_target_tick is not None:
-            pending = self._lock_pending_target_tick
-            if (pending - 96) <= cur_tick <= (pending + 450):
-                self._lock_pending_target_tick = None
-                self._lock_last_enforce_ts = 0.0
-            elif now < self._lock_jump_cooldown_until + 2.5:
-                return
-            else:
-                self._lock_pending_target_tick = None
-
-        if self._lock_auto_jumped_target is not None:
-            if cur_tick >= self._lock_auto_jumped_target + 128 or cur_tick < self._lock_auto_jumped_target - 5000:
-                self._lock_auto_jumped_target = None
-                self._lock_auto_jump_retries = 0
+        if not self._advance_pending_auto_jump_state(cur_tick, now):
+            return
 
         if now < self._lock_jump_cooldown_until:
             return
@@ -6746,13 +6759,7 @@ class TruePovOverlay(QWidget):
                 jump_target = first_entry
                 jump_target_ri = 0
         else:
-            ri = 0
-            for idx_r, item in enumerate(self._lock_rounds):
-                round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
-                if round_floor <= cur_tick:
-                    ri = idx_r
-                else:
-                    break
+            ri = self._find_lock_round_index(cur_tick)
             r_start, r_end, death_tick, ever_alive, next_round_start = self._lock_rounds[ri]
             if ri + 1 < len(self._lock_rounds):
                 next_ri = ri + 1
@@ -6823,8 +6830,7 @@ class TruePovOverlay(QWidget):
                     self._lock_final_paused = False
                     self._lock_final_pause_cancelled = False
                 elif not target_alive_now and cur_tick >= fin["death_tick"]:
-                    elapsed_sec = (self._exact_tick - float(fin["death_tick"])) / max(1.0, self.tickrate)
-                    if fin["won"]:
+                    def _enforce_final(only_if_enemy: bool):
                         self._enforce_teammate_spec(
                             now,
                             fi,
@@ -6833,65 +6839,27 @@ class TruePovOverlay(QWidget):
                             obs_sid,
                             obs_slots,
                             p_names,
-                            only_if_enemy=(elapsed_sec < 2.5),
+                            only_if_enemy=only_if_enemy,
                         )
-                    else:
-                        if not self._lock_final_pause_cancelled and not self._lock_final_paused:
-                            delay_ticks = int(round(self._lock_death_delay * self.tickrate))
-                            if cur_tick >= fin["death_tick"] + delay_ticks:
-                                self._enforce_teammate_spec(
-                                    now,
-                                    fi,
-                                    fin["pov_team"],
-                                    fin["priority_sids"],
-                                    obs_sid,
-                                    obs_slots,
-                                    p_names,
-                                    only_if_enemy=True,
-                                )
-                                self.netcon.send_cmd("demo_pause")
-                                self._lock_final_paused = True
-                                self.next_round_overlay.active_skip = None
-                                if self.next_round_overlay.isVisible():
-                                    self.next_round_overlay.hide()
-                            else:
-                                self._enforce_teammate_spec(
-                                    now,
-                                    fi,
-                                    fin["pov_team"],
-                                    fin["priority_sids"],
-                                    obs_sid,
-                                    obs_slots,
-                                    p_names,
-                                    only_if_enemy=True,
-                                )
-                        elif self._lock_final_pause_cancelled:
-                            self._enforce_teammate_spec(
-                                now,
-                                fi,
-                                fin["pov_team"],
-                                fin["priority_sids"],
-                                obs_sid,
-                                obs_slots,
-                                p_names,
-                                only_if_enemy=False,
-                            )
+
+                    elapsed_sec = (self._exact_tick - float(fin["death_tick"])) / max(1.0, self.tickrate)
+                    if fin["won"]:
+                        _enforce_final(only_if_enemy=(elapsed_sec < 2.5))
+                    elif not self._lock_final_pause_cancelled and not self._lock_final_paused:
+                        delay_ticks = int(round(self._lock_death_delay * self.tickrate))
+                        _enforce_final(only_if_enemy=True)
+                        if cur_tick >= fin["death_tick"] + delay_ticks:
+                            self.netcon.send_cmd("demo_pause")
+                            self._lock_final_paused = True
+                            self.next_round_overlay.active_skip = None
+                            if self.next_round_overlay.isVisible():
+                                self.next_round_overlay.hide()
+                    elif self._lock_final_pause_cancelled:
+                        _enforce_final(only_if_enemy=False)
 
         if jump_target is not None:
-            if jump_target == self._lock_auto_jumped_target:
-                if (
-                    self._lock_auto_jump_retries >= 1
-                    or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_death_delay + 2.0)
-                    or (jump_target_ri is not None and _in_freeze_lead(jump_target_ri, 2.0))
-                ):
-                    return
-                self._lock_auto_jump_retries += 1
-            else:
-                self._lock_auto_jumped_target = jump_target
-                self._lock_auto_jump_retries = 0
-            self._lock_auto_jumped_ts = now
-            self._lock_last_kill_idx = None
-            self._jump_locked_to(jump_target, now, obs_slots, p_names)
+            in_lead = jump_target_ri is not None and _in_freeze_lead(jump_target_ri, 2.0)
+            self._trigger_auto_jump(jump_target, now, obs_slots, p_names, in_freeze_lead=in_lead)
 
     def _get_active_death_skip(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
         if (
@@ -6907,13 +6875,7 @@ class TruePovOverlay(QWidget):
             self._death_skip_shown_key = None
             return None
         cur_tick = int(round(self._exact_tick))
-        ri = 0
-        for idx_r, item in enumerate(self._lock_rounds):
-            round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
-            if round_floor <= cur_tick:
-                ri = idx_r
-            else:
-                break
+        ri = self._find_lock_round_index(cur_tick)
         if ri + 1 >= len(self._lock_rounds):
             self._death_skip_shown_key = None
             return None
@@ -6945,14 +6907,9 @@ class TruePovOverlay(QWidget):
         if self._death_skip_shown_key != key:
             self._death_skip_shown_key = key
             self._death_skip_shown_ts = now
-        progress = max(0.0, min(1.0, elapsed_ticks / total_ticks))
-        rem_sec = max(0.0, (total_ticks - elapsed_ticks) / tr)
-        elapsed_sec = elapsed_ticks / tr
-        fade_sec = min(float(DEATH_SKIP_FADE_IN_SEC), max(0.25, float(self._lock_death_delay) * 0.45))
-        wall_elapsed = max(0.0, now - self._death_skip_shown_ts)
-        vis_elapsed = min(elapsed_sec, wall_elapsed) if self._is_playing else elapsed_sec
-        t_fade = max(0.0, min(1.0, vis_elapsed / max(0.05, fade_sec)))
-        fade_alpha = t_fade * t_fade * (3.0 - 2.0 * t_fade)
+        progress, rem_sec, fade_alpha = self._compute_smoothstep_fade(
+            elapsed_ticks, total_ticks, self._death_skip_shown_ts, now
+        )
         label = "Halftime" if is_ht else "Next Round"
         target_ri = ri if is_ht else next_ri
         return (target_ri, target_tick, progress, rem_sec, float(self._lock_death_delay), "death_skip", label, key, fade_alpha)
@@ -6972,13 +6929,7 @@ class TruePovOverlay(QWidget):
             self._final_pause_shown_key = None
             return None
         cur_tick = int(round(self._exact_tick))
-        ri = 0
-        for idx_r, item in enumerate(self._lock_rounds):
-            round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
-            if round_floor <= cur_tick:
-                ri = idx_r
-            else:
-                break
+        ri = self._find_lock_round_index(cur_tick)
         if ri != fin["ri"]:
             self._final_pause_shown_key = None
             return None
@@ -6994,21 +6945,14 @@ class TruePovOverlay(QWidget):
         if self._final_pause_shown_key != key:
             self._final_pause_shown_key = key
             self._final_pause_shown_ts = now
-        progress = max(0.0, min(1.0, elapsed_ticks / total_ticks))
-        rem_sec = max(0.0, (total_ticks - elapsed_ticks) / tr)
-        elapsed_sec = elapsed_ticks / tr
-        fade_sec = min(float(DEATH_SKIP_FADE_IN_SEC), max(0.25, float(self._lock_death_delay) * 0.45))
-        wall_elapsed = max(0.0, now - self._final_pause_shown_ts)
-        vis_elapsed = min(elapsed_sec, wall_elapsed) if self._is_playing else elapsed_sec
-        t_fade = max(0.0, min(1.0, vis_elapsed / max(0.05, fade_sec)))
-        fade_alpha = t_fade * t_fade * (3.0 - 2.0 * t_fade)
+        progress, rem_sec, fade_alpha = self._compute_smoothstep_fade(
+            elapsed_ticks, total_ticks, self._final_pause_shown_ts, now
+        )
         return (ri, death_tick, progress, rem_sec, float(self._lock_death_delay), "match_end_pause", "Pausing Demo", None, fade_alpha)
 
     def cancel_final_pause_now(self):
         self._lock_final_pause_cancelled = True
-        self.next_round_overlay.active_skip = None
-        if not self.calib_mode and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
+        self._clear_skip_banner()
 
     def _get_active_save_skip(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
         if (
@@ -7022,17 +6966,10 @@ class TruePovOverlay(QWidget):
         if self._lock_pending_target_tick is not None:
             return None
         cur_tick = int(round(self._exact_tick))
-        ri = 0
-        for idx_r, item in enumerate(self._lock_rounds):
-            round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
-            if round_floor <= cur_tick:
-                ri = idx_r
-            else:
-                break
+        ri = self._find_lock_round_index(cur_tick)
         segs = self._lock_save_segments.get(ri)
         if not segs:
             return None
-        tr = max(1.0, self.tickrate)
         fade_sec = float(SAVE_SKIP_FADE_IN_SEC)
         count_sec = float(SAVE_SKIP_COUNTDOWN_SEC)
         for trig, exec_t, raw_target, kind, source in segs:
@@ -7058,17 +6995,7 @@ class TruePovOverlay(QWidget):
                 label = SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
             if self._lock_auto_jumped_target == target_tick or (target_tick - cur_tick) <= 128:
                 continue
-            elapsed_sec = (self._exact_tick - float(trig)) / tr
-            if elapsed_sec < fade_sec:
-                t_fade = max(0.0, min(1.0, elapsed_sec / max(0.05, fade_sec)))
-                fade_alpha = 1.0 - (1.0 - t_fade) * (1.0 - t_fade)
-                progress = 0.0
-                rem_sec = count_sec
-            else:
-                fade_alpha = 1.0
-                cd_elapsed = elapsed_sec - fade_sec
-                progress = max(0.0, min(1.0, cd_elapsed / max(0.1, count_sec)))
-                rem_sec = max(0.0, (float(exec_t) - self._exact_tick) / tr)
+            progress, rem_sec, fade_alpha = self._compute_fade_countdown(trig, exec_t, fade_sec, count_sec)
             mode = "enemy_save_skip" if source == "enemy" else "save_skip"
             return (target_ri, target_tick, progress, rem_sec, count_sec, mode, label, (ri, trig), fade_alpha)
         return None
@@ -7140,7 +7067,6 @@ class TruePovOverlay(QWidget):
         ):
             return None
         cur_tick = int(round(self._exact_tick))
-        tr = max(1.0, self.tickrate)
         fade_sec = float(HALFTIME_SKIP_FADE_IN_SEC)
         count_sec = float(HALFTIME_SKIP_COUNTDOWN_SEC)
         for ri, (trig, exec_t, _) in self._halftime_segments.items():
@@ -7152,17 +7078,7 @@ class TruePovOverlay(QWidget):
             target_tick = self._round_entry_tick(target_ri)
             if self._lock_auto_jumped_target == target_tick or (target_tick - cur_tick) <= 128:
                 continue
-            elapsed_sec = (self._exact_tick - float(trig)) / tr
-            if elapsed_sec < fade_sec:
-                t_fade = max(0.0, min(1.0, elapsed_sec / max(0.05, fade_sec)))
-                fade_alpha = 1.0 - (1.0 - t_fade) * (1.0 - t_fade)
-                progress = 0.0
-                rem_sec = count_sec
-            else:
-                fade_alpha = 1.0
-                cd_elapsed = elapsed_sec - fade_sec
-                progress = max(0.0, min(1.0, cd_elapsed / max(0.1, count_sec)))
-                rem_sec = max(0.0, (float(exec_t) - self._exact_tick) / tr)
+            progress, rem_sec, fade_alpha = self._compute_fade_countdown(trig, exec_t, fade_sec, count_sec)
             return (target_ri, target_tick, progress, rem_sec, count_sec, "halftime_skip", "Skip to Next Round", (ri, trig), fade_alpha)
         return None
 
@@ -7171,9 +7087,7 @@ class TruePovOverlay(QWidget):
         if info is None or info[5] != "halftime_skip" or info[7] is None:
             return
         self._cancelled_halftime_skips.add(int(info[7][0]))
-        self.next_round_overlay.active_skip = None
-        if not self.calib_mode and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
+        self._clear_skip_banner()
 
     def _update_halftime_skip(
         self,
@@ -7195,20 +7109,8 @@ class TruePovOverlay(QWidget):
         ):
             return
         cur_tick = int(round(self._exact_tick))
-        if not self._lock_enabled:
-            if self._lock_pending_target_tick is not None:
-                pending = self._lock_pending_target_tick
-                if (pending - 96) <= cur_tick <= (pending + 450):
-                    self._lock_pending_target_tick = None
-                    self._lock_last_enforce_ts = 0.0
-                elif now < self._lock_jump_cooldown_until + 2.5:
-                    return
-                else:
-                    self._lock_pending_target_tick = None
-            if self._lock_auto_jumped_target is not None:
-                if cur_tick >= self._lock_auto_jumped_target + 128 or cur_tick < self._lock_auto_jumped_target - 5000:
-                    self._lock_auto_jumped_target = None
-                    self._lock_auto_jump_retries = 0
+        if not self._lock_enabled and not self._advance_pending_auto_jump_state(cur_tick, now):
+            return
         if self._lock_pending_target_tick is not None or now < self._lock_jump_cooldown_until:
             return
         for ri, (_, exec_t, next_rs) in self._halftime_segments.items():
@@ -7219,29 +7121,15 @@ class TruePovOverlay(QWidget):
             dest_t = self._round_entry_tick(ri + 1)
             if (dest_t - cur_tick) <= 128:
                 continue
-            if dest_t == self._lock_auto_jumped_target:
-                if (
-                    self._lock_auto_jump_retries >= 1
-                    or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_death_delay + 2.0)
-                ):
-                    return
-                self._lock_auto_jump_retries += 1
-            else:
-                self._lock_auto_jumped_target = dest_t
-                self._lock_auto_jump_retries = 0
-            self._lock_auto_jumped_ts = now
-            self._lock_last_kill_idx = None
-            self._jump_locked_to(dest_t, now, obs_slots, p_names)
-            break
+            self._trigger_auto_jump(dest_t, now, obs_slots, p_names)
+            return
 
     def cancel_save_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_save_skip()
         if info is None or info[5] not in ("save_skip", "enemy_save_skip") or info[7] is None:
             return
         self._lock_cancelled_save_skips.add(info[7])
-        self.next_round_overlay.active_skip = None
-        if not self.calib_mode and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
+        self._clear_skip_banner()
 
     def cancel_death_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_death_skip()
@@ -7249,9 +7137,7 @@ class TruePovOverlay(QWidget):
             return
         self._lock_cancelled_death_skips.add(info[7])
         self._death_skip_shown_key = None
-        self.next_round_overlay.active_skip = None
-        if not self.calib_mode and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
+        self._clear_skip_banner()
 
     def _excluded_hotkey_vks(self) -> set[int]:
         excluded: set[int] = set()
@@ -7421,7 +7307,7 @@ class TruePovOverlay(QWidget):
         )
         self.exact_frame = float(init_fi)
         self._frame_ticks = [f[0] for f in self.frames]
-        deltas = [b - a for a, b in zip(self._frame_ticks[:256], self._frame_ticks[1:257]) if b > a]
+        deltas = [b - a for a, b in zip(self._frame_ticks[:256], self._frame_ticks[1:257], strict=False) if b > a]
         if deltas:
             deltas.sort()
             self._ticks_per_frame = max(1.0, float(deltas[len(deltas) // 2]))
@@ -7580,12 +7466,8 @@ class TruePovOverlay(QWidget):
                 self.obs_server.stop()
         self.netcon.stop_and_restore()
         self.settings_win.close()
-        self.keystroke_overlay.close()
-        self.strafe_overlay.close()
-        self.flash_overlay.close()
-        self.voice_overlay.close()
-        self.next_round_overlay.close()
-        self.nade_chat_overlay.close()
+        for child in self._hud_overlays():
+            child.close()
         self.close()
         QApplication.quit()
 
@@ -7626,12 +7508,8 @@ class TruePovOverlay(QWidget):
         elif self.isVisible():
             self.hide()
         self._register_hotkeys()
-        self.keystroke_overlay.sync_calib_mode(self.calib_mode)
-        self.strafe_overlay.sync_calib_mode(self.calib_mode)
-        self.flash_overlay.sync_calib_mode(self.calib_mode)
-        self.voice_overlay.sync_calib_mode(self.calib_mode)
-        self.next_round_overlay.sync_calib_mode(self.calib_mode)
-        self.nade_chat_overlay.sync_calib_mode(self.calib_mode)
+        for child in self._hud_overlays():
+            child.sync_calib_mode(self.calib_mode)
         if self.calib_mode:
             self.settings_win.refresh_labels()
             self.settings_win.refresh_state()
@@ -7658,24 +7536,18 @@ class TruePovOverlay(QWidget):
         self.update()
 
     def nativeEvent(self, eventType, message):
-        if eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
-            try:
-                addr = int(message)
-            except (TypeError, ValueError):
-                addr = 0
-            if addr:
-                msg = wintypes.MSG.from_address(addr)
-                if msg.message == WM_HOTKEY:
-                    hk_id = msg.wParam
-                    if hk_id == HOTKEY_SETTINGS:
-                        QTimer.singleShot(0, self._toggle_calib_mode)
-                        return (True, 0)
-                    elif hk_id == HOTKEY_ENEMIES:
-                        self.pov_mode = not self.pov_mode
-                        if self.calib_mode:
-                            self.settings_win.refresh_labels()
-                        self.update()
-                        return (True, 0)
+        msg = _extract_win32_msg(eventType, message)
+        if msg is not None and msg.message == WM_HOTKEY:
+            hk_id = msg.wParam
+            if hk_id == HOTKEY_SETTINGS:
+                QTimer.singleShot(0, self._toggle_calib_mode)
+                return (True, 0)
+            if hk_id == HOTKEY_ENEMIES:
+                self.pov_mode = not self.pov_mode
+                if self.calib_mode:
+                    self.settings_win.refresh_labels()
+                self.update()
+                return (True, 0)
         return super().nativeEvent(eventType, message)
 
     def _apply_win32_styles(self, click_through: bool):
@@ -7715,7 +7587,7 @@ class TruePovOverlay(QWidget):
         win = lambda ticks: max(1, int(round(ticks / tpf)))
         tb_weight = 0.01 * (tpf / 2.0)
 
-        def frame_raw_err(fi: int) -> float | None:
+        def _frame_err(fi: int, include_yaw: bool) -> float | None:
             if fi < 0 or fi >= n_frames:
                 return None
             err = 0.0
@@ -7726,25 +7598,18 @@ class TruePovOverlay(QWidget):
                 tgt = targets_map.get(p[0])
                 if tgt is not None:
                     gx, gy, gyaw = tgt
-                    ang_diff = abs(((p[4] - gyaw + 540.0) % 360.0) - 180.0)
-                    err += abs(p[1] - gx) + abs(p[2] - gy) + ang_diff * 0.25
+                    err += abs(p[1] - gx) + abs(p[2] - gy)
+                    if include_yaw:
+                        ang_diff = abs(((p[4] - gyaw + 540.0) % 360.0) - 180.0)
+                        err += ang_diff * 0.25
                     matched += 1
             return (err / matched) if matched >= req_match else None
 
+        def frame_raw_err(fi: int) -> float | None:
+            return _frame_err(fi, include_yaw=True)
+
         def frame_xy_err(fi: int) -> float | None:
-            if fi < 0 or fi >= n_frames:
-                return None
-            err = 0.0
-            matched = 0
-            for p in self.frames[fi][2]:
-                if not p[6]:
-                    continue
-                tgt = targets_map.get(p[0])
-                if tgt is not None:
-                    gx, gy, _ = tgt
-                    err += abs(p[1] - gx) + abs(p[2] - gy)
-                    matched += 1
-            return (err / matched) if matched >= req_match else None
+            return _frame_err(fi, include_yaw=False)
 
         def best_in_range(
             start_i: int,
@@ -8144,13 +8009,24 @@ class TruePovOverlay(QWidget):
             return None
         return ("flash", burst_start, count, display_dur, bar_frac, fade_alpha, 0, False)
 
-    def _get_active_he_card(
-        self, p_idx: int, cur_tick: int
+    def _get_active_damage_card(
+        self,
+        kind: str,
+        hits_by_player: list,
+        ticks_by_player: list,
+        p_idx: int,
+        cur_tick: int,
+        *,
+        gap_sec: float,
+        hold_sec: float,
+        fade_sec: float,
+        max_span_sec: float | None = None,
+        burning_win_sec: float = 0.0,
     ) -> tuple[str, int, int, float, float, float, int, bool] | None:
-        if p_idx < 0 or p_idx >= len(self._he_hits):
+        if p_idx < 0 or p_idx >= len(hits_by_player):
             return None
-        evs = self._he_hits[p_idx]
-        ticks = self._he_hit_ticks[p_idx]
+        evs = hits_by_player[p_idx]
+        ticks = ticks_by_player[p_idx]
         if not evs:
             return None
         pos = bisect.bisect_right(ticks, cur_tick) - 1
@@ -8158,87 +8034,66 @@ class TruePovOverlay(QWidget):
             return None
 
         tr = max(1.0, self.tickrate)
-        hold_sec = 2.6
-        fade_sec = 0.5
         last_tick = ticks[pos]
         age_last = (cur_tick - last_tick) / tr
         if age_last < 0.0 or age_last > hold_sec + fade_sec:
             return None
 
-        merge_gap_ticks = int(round(0.6 * tr))
+        gap_ticks = int(round(gap_sec * tr))
+        max_span_ticks = int(round(max_span_sec * tr)) if max_span_sec is not None else None
         start_idx = pos
-        while start_idx > 0 and (ticks[start_idx] - ticks[start_idx - 1]) <= merge_gap_ticks:
+        while start_idx > 0:
+            prev_tick = ticks[start_idx - 1]
+            if (ticks[start_idx] - prev_tick) > gap_ticks:
+                break
+            if max_span_ticks is not None and (last_tick - prev_tick) > max_span_ticks:
+                break
             start_idx -= 1
 
         start_tick = ticks[start_idx]
         victims: set[int] = set()
         killed_victims: set[int] = set()
         total_dmg = 0
-        for tk, v_idx, dmg, killed in evs[start_idx : pos + 1]:
+        for _, v_idx, dmg, killed in evs[start_idx : pos + 1]:
             victims.add(v_idx)
             total_dmg += dmg
             if killed:
                 killed_victims.add(v_idx)
 
-        bar_frac = max(0.0, min(1.0, 1.0 - age_last / hold_sec))
+        is_burning = burning_win_sec > 0.0 and age_last <= burning_win_sec
+        if is_burning:
+            bar_frac = 1.0
+        elif burning_win_sec > 0.0:
+            bar_frac = max(0.0, min(1.0, 1.0 - (age_last - burning_win_sec) / max(0.1, hold_sec - burning_win_sec)))
+        else:
+            bar_frac = max(0.0, min(1.0, 1.0 - age_last / hold_sec))
         fade_alpha = 1.0 if age_last <= hold_sec else max(0.0, 1.0 - (age_last - hold_sec) / fade_sec)
         if fade_alpha <= 0.01:
             return None
-        return ("he", start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), False)
+        return (kind, start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), is_burning)
+
+    def _get_active_he_card(
+        self, p_idx: int, cur_tick: int
+    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+        return self._get_active_damage_card(
+            "he", self._he_hits, self._he_hit_ticks, p_idx, cur_tick, gap_sec=0.6, hold_sec=2.6, fade_sec=0.5
+        )
 
     def _get_active_fire_card(
         self, p_idx: int, cur_tick: int
     ) -> tuple[str, int, int, float, float, float, int, bool] | None:
-        if p_idx < 0 or p_idx >= len(self._fire_hits):
-            return None
-        evs = self._fire_hits[p_idx]
-        ticks = self._fire_hit_ticks[p_idx]
-        if not evs:
-            return None
-        pos = bisect.bisect_right(ticks, cur_tick) - 1
-        if pos < 0:
-            return None
-
-        tr = max(1.0, self.tickrate)
-        session_gap_ticks = int(round(2.2 * tr))
-        max_span_ticks = int(round(10.0 * tr))
-        burning_win_sec = 0.45
-        hold_sec = 2.2
-        fade_sec = 0.5
-
-        last_tick = ticks[pos]
-        age_last = (cur_tick - last_tick) / tr
-        if age_last < 0.0 or age_last > hold_sec + fade_sec:
-            return None
-
-        start_idx = pos
-        while start_idx > 0:
-            prev_tick = ticks[start_idx - 1]
-            if (ticks[start_idx] - prev_tick) > session_gap_ticks:
-                break
-            if (last_tick - prev_tick) > max_span_ticks:
-                break
-            start_idx -= 1
-
-        start_tick = ticks[start_idx]
-        victims: set[int] = set()
-        killed_victims: set[int] = set()
-        total_dmg = 0
-        for tk, v_idx, dmg, killed in evs[start_idx : pos + 1]:
-            victims.add(v_idx)
-            total_dmg += dmg
-            if killed:
-                killed_victims.add(v_idx)
-
-        is_burning = age_last <= burning_win_sec
-        if is_burning:
-            bar_frac = 1.0
-        else:
-            bar_frac = max(0.0, min(1.0, 1.0 - (age_last - burning_win_sec) / max(0.1, hold_sec - burning_win_sec)))
-        fade_alpha = 1.0 if age_last <= hold_sec else max(0.0, 1.0 - (age_last - hold_sec) / fade_sec)
-        if fade_alpha <= 0.01:
-            return None
-        return ("fire", start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), is_burning)
+        return self._get_active_damage_card(
+            "fire",
+            self._fire_hits,
+            self._fire_hit_ticks,
+            p_idx,
+            cur_tick,
+            gap_sec=2.2,
+            hold_sec=2.2,
+            fade_sec=0.5,
+            max_span_sec=10.0,
+            burning_win_sec=0.45,
+        )
 
     def _get_active_utility_hits(
         self, p_idx: int, cur_tick: int
@@ -8500,9 +8355,8 @@ class TruePovOverlay(QWidget):
             self._last_voice_mask = None
             return
         mask = self._compute_voice_mask()
-        if force or mask != self._last_voice_mask:
-            if self.netcon.set_voice_indices(mask[0], mask[1]):
-                self._last_voice_mask = mask
+        if (force or mask != self._last_voice_mask) and self.netcon.set_voice_indices(mask[0], mask[1]):
+            self._last_voice_mask = mask
 
     def _apply_voice_change(self, sync_calib: bool = False):
         self._sync_voice_cvars(force=True, in_menu=self._last_voice_in_menu)
@@ -8715,19 +8569,7 @@ class TruePovOverlay(QWidget):
             "voice_rel_y",
         }
         if placement_keys.intersection(clean.keys()):
-            cs_rect = find_cs2_client_rect()
-            self._apply_saved_placement(cs_rect)
-            for child in (
-                self.keystroke_overlay,
-                self.strafe_overlay,
-                self.flash_overlay,
-                self.voice_overlay,
-                self.next_round_overlay,
-                self.nade_chat_overlay,
-            ):
-                child.update_placement(cs_rect)
-                if child.isVisible():
-                    child.update()
+            self._reposition_all_overlays()
 
         self._save_cfg()
         self._refresh_hud_overlays()
@@ -8815,6 +8657,22 @@ class TruePovOverlay(QWidget):
             },
         }
 
+    def _voice_interval_state(
+        self, p_idx: int, cur_tick: int, hold_ticks: int, fade_ticks: int
+    ) -> tuple[int, float] | None:
+        starts = self._voice_starts[p_idx]
+        pos = bisect.bisect_right(starts, cur_tick) - 1
+        if pos < 0:
+            return None
+        iv_start, iv_end = self.voice_intervals[p_idx][pos]
+        if cur_tick < iv_start or cur_tick > iv_end + hold_ticks + fade_ticks:
+            return None
+        if cur_tick <= iv_end + hold_ticks:
+            alpha = 1.0
+        else:
+            alpha = max(0.0, 1.0 - (cur_tick - (iv_end + hold_ticks)) / float(fade_ticks))
+        return (int(iv_start), alpha) if alpha > 0.02 else None
+
     def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float, bool, float, str]]:
         allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)
         if (not use_all and not allowed) or not self.voice_intervals or not self.frames:
@@ -8845,24 +8703,15 @@ class TruePovOverlay(QWidget):
             is_reaction = p_idx in reaction_map
             reaction_frac = reaction_map.get(p_idx, 0.0)
 
-            starts = self._voice_starts[p_idx]
-            pos = bisect.bisect_right(starts, cur_tick) - 1
-            if pos < 0:
+            iv_state = self._voice_interval_state(p_idx, cur_tick, hold_ticks, fade_ticks)
+            if iv_state is None:
                 continue
-            iv_start, iv_end = p_ivs[pos]
-            if cur_tick < iv_start or cur_tick > iv_end + hold_ticks + fade_ticks:
-                continue
-            if cur_tick <= iv_end + hold_ticks:
-                alpha = 1.0
-            else:
-                alpha = max(0.0, 1.0 - (cur_tick - (iv_end + hold_ticks)) / float(fade_ticks))
-            if alpha <= 0.02:
-                continue
+            iv_start, alpha = iv_state
             dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
             name = self._player_names.get(p_idx, "Player")
             place = self._get_place_at(p_idx, cur_tick) if (is_alive and not is_reaction) else ""
             active.append(
-                (int(iv_start), p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha, is_reaction, reaction_frac, place)
+                (iv_start, p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha, is_reaction, reaction_frac, place)
             )
 
         active.sort(key=lambda item: (item[0], item[1]))
@@ -8888,19 +8737,9 @@ class TruePovOverlay(QWidget):
                 continue
             if not use_all and p_idx not in allowed:
                 continue
-            starts = self._voice_starts[p_idx]
-            pos = bisect.bisect_right(starts, cur_tick) - 1
-            if pos < 0:
-                continue
-            iv_start, iv_end = p_ivs[pos]
-            if cur_tick < iv_start or cur_tick > iv_end + hold_ticks + fade_ticks:
-                continue
-            if cur_tick <= iv_end + hold_ticks:
-                alpha = 1.0
-            else:
-                alpha = max(0.0, 1.0 - (cur_tick - (iv_end + hold_ticks)) / float(fade_ticks))
-            if alpha > 0.02:
-                out[p_idx] = alpha
+            iv_state = self._voice_interval_state(p_idx, cur_tick, hold_ticks, fade_ticks)
+            if iv_state is not None:
+                out[p_idx] = iv_state[1]
         return out
 
     def _update_last_seen_and_deaths(self, f_idx: int):
@@ -8976,30 +8815,33 @@ class TruePovOverlay(QWidget):
                 ct_ids = {p[0] for p in p_states_i if p[5] == 3}
                 if st_i == "carried" and carrier_i >= 0:
                     cp = next((p for p in p_states_i if p[0] == carrier_i), None)
-                    if cp is not None and cp[6] == 1 and cp[5] != 3:
-                        if any(s in ct_ids for s in cp[9]) or any(s in ct_ids for s in spot_idxs_i):
-                            self.last_seen_c4 = {
-                                "x": cp[1],
-                                "y": cp[2],
-                                "z": cp[3],
-                                "tick": t_i,
-                                "style": "carried_enemy",
-                                "carrier_id": carrier_i,
-                                "active": (i == f_idx),
-                            }
-                            break
-                elif st_i in ("dropped", "planted"):
-                    if any(s in ct_ids for s in spot_idxs_i):
+                    if (
+                        cp is not None
+                        and cp[6] == 1
+                        and cp[5] != 3
+                        and (any(s in ct_ids for s in cp[9]) or any(s in ct_ids for s in spot_idxs_i))
+                    ):
                         self.last_seen_c4 = {
-                            "x": bx_i,
-                            "y": by_i,
-                            "z": bz_i,
+                            "x": cp[1],
+                            "y": cp[2],
+                            "z": cp[3],
                             "tick": t_i,
-                            "style": "planted" if st_i == "planted" else "dropped_ct",
-                            "carrier_id": -1,
+                            "style": "carried_enemy",
+                            "carrier_id": carrier_i,
                             "active": (i == f_idx),
                         }
                         break
+                elif st_i in ("dropped", "planted") and any(s in ct_ids for s in spot_idxs_i):
+                    self.last_seen_c4 = {
+                        "x": bx_i,
+                        "y": by_i,
+                        "z": bz_i,
+                        "tick": t_i,
+                        "style": "planted" if st_i == "planted" else "dropped_ct",
+                        "carrier_id": -1,
+                        "active": (i == f_idx),
+                    }
+                    break
 
     def _sync_tick_from_gsi(
         self,
@@ -9065,6 +8907,48 @@ class TruePovOverlay(QWidget):
             self._anchor_tick = self._exact_tick
             self._is_playing = False
 
+    def _clear_obs_state(self, has_obs: bool):
+        if has_obs and self.obs_server is not None:
+            self.obs_server.clear()
+        self._obs_last_vmask = 0
+        self._obs_next_push_ts = 0.0
+        self._radar_obs_capture_pending = False
+        self._radar_obs_captured_rgba = None
+
+    def _update_pov_from_lock_or_obs(self, obs_sid: str):
+        if self._lock_enabled and self._lock_target_idx is not None:
+            desired_pov = (
+                self.sid_to_idx[self._lock_final_spec_sid]
+                if (self._lock_final_spec_sid and self._lock_final_spec_sid in self.sid_to_idx)
+                else self._lock_target_idx
+            )
+            if self.pov_idx != desired_pov:
+                self.pov_idx = desired_pov
+                self._last_frame_floor = -1
+        elif obs_sid and obs_sid in self.sid_to_idx:
+            new_pov = self.sid_to_idx[obs_sid]
+            if new_pov != self.pov_idx:
+                self.pov_idx = new_pov
+                self._last_frame_floor = -1
+
+    @staticmethod
+    def _sync_desktop_child(
+        child: _DraggableHudOverlay,
+        active: bool,
+        cs_rect: tuple[int, int, int, int, bool],
+        should_show_desktop: bool,
+        *,
+        click_through: bool = True,
+        no_activate: bool | None = None,
+    ):
+        if active:
+            child.update_placement(cs_rect)
+            if should_show_desktop and not child.isVisible():
+                child.show()
+                _apply_win32_overlay_styles(int(child.winId()), click_through=click_through, no_activate=no_activate)
+        elif child.isVisible():
+            child.hide()
+
     def _on_tick(self):
         now = time.monotonic()
         self._sync_refresh_rate(now)
@@ -9098,24 +8982,8 @@ class TruePovOverlay(QWidget):
 
         if not self.calib_mode:
             if self._is_preview:
-                if self.isVisible():
-                    self.hide()
-                for child in (
-                    self.keystroke_overlay,
-                    self.strafe_overlay,
-                    self.flash_overlay,
-                    self.voice_overlay,
-                    self.next_round_overlay,
-                    self.nade_chat_overlay,
-                ):
-                    if child.isVisible():
-                        child.hide()
-                if has_obs:
-                    self.obs_server.clear()
-                self._obs_last_vmask = 0
-                self._obs_next_push_ts = 0.0
-                self._radar_obs_capture_pending = False
-                self._radar_obs_captured_rgba = None
+                self._hide_all_overlays()
+                self._clear_obs_state(has_obs)
                 return
             if in_menu:
                 self._menu_clear_streak = 0
@@ -9126,42 +8994,11 @@ class TruePovOverlay(QWidget):
             should_show_desktop = bool(in_game and cs_rect[4])
             should_show_obs = bool(has_obs and in_game)
             if not should_show_desktop:
-                if self.isVisible():
-                    self.hide()
-                if self.keystroke_overlay.isVisible():
-                    self.keystroke_overlay.hide()
-                if self.strafe_overlay.isVisible():
-                    self.strafe_overlay.hide()
-                if self.flash_overlay.isVisible():
-                    self.flash_overlay.hide()
-                if self.voice_overlay.isVisible():
-                    self.voice_overlay.hide()
-                if self.next_round_overlay.isVisible():
-                    self.next_round_overlay.hide()
-                if self.nade_chat_overlay.isVisible():
-                    self.nade_chat_overlay.hide()
+                self._hide_all_overlays()
             if not should_show_desktop and not should_show_obs:
-                if has_obs:
-                    self.obs_server.clear()
-                self._obs_last_vmask = 0
-                self._obs_next_push_ts = 0.0
-                self._radar_obs_capture_pending = False
-                self._radar_obs_captured_rgba = None
+                self._clear_obs_state(has_obs)
                 if gsi_ok and not in_menu:
-                    if self._lock_enabled and self._lock_target_idx is not None:
-                        desired_pov = (
-                            self.sid_to_idx[self._lock_final_spec_sid]
-                            if (self._lock_final_spec_sid and self._lock_final_spec_sid in self.sid_to_idx)
-                            else self._lock_target_idx
-                        )
-                        if self.pov_idx != desired_pov:
-                            self.pov_idx = desired_pov
-                            self._last_frame_floor = -1
-                    elif obs_sid and obs_sid in self.sid_to_idx:
-                        new_pov = self.sid_to_idx[obs_sid]
-                        if new_pov != self.pov_idx:
-                            self.pov_idx = new_pov
-                            self._last_frame_floor = -1
+                    self._update_pov_from_lock_or_obs(obs_sid)
                     if gsi_live:
                         self._sync_tick_from_gsi(
                             now,
@@ -9180,68 +9017,37 @@ class TruePovOverlay(QWidget):
                 return
 
             if self.cfg.get("radar_enabled", True):
-                cx, cy, cw, ch, _ = cs_rect
-                px = int(cx + cw * self.cfg["rel_x"])
-                py = int(cy + ch * self.cfg["rel_y"])
-                psize = max(160, int(round(ch * self.cfg["rel_size"])))
-                pw = int(round(psize * self._x_stretch()))
-                ph = psize + self._radar_extra_h(psize)
-                self._radar_size = psize
-                if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
-                    self.setGeometry(px, py, pw, ph)
+                self._apply_saved_placement(cs_rect)
                 if should_show_desktop and not self.isVisible():
                     self.show()
                     self._apply_win32_styles(click_through=True)
             elif self.isVisible():
                 self.hide()
 
-            if self.cfg.get("keys_enabled", True) and self.has_keystrokes:
-                self.keystroke_overlay.update_placement(cs_rect)
-                if should_show_desktop and not self.keystroke_overlay.isVisible():
-                    self.keystroke_overlay.show()
-                    _apply_win32_overlay_styles(int(self.keystroke_overlay.winId()), click_through=True)
-            elif self.keystroke_overlay.isVisible():
-                self.keystroke_overlay.hide()
-
-            if self.cfg.get("strafe_enabled", True):
-                self.strafe_overlay.update_placement(cs_rect)
-                if should_show_desktop and not self.strafe_overlay.isVisible():
-                    self.strafe_overlay.show()
-                    _apply_win32_overlay_styles(int(self.strafe_overlay.winId()), click_through=True)
-            elif self.strafe_overlay.isVisible():
-                self.strafe_overlay.hide()
+            self._sync_desktop_child(
+                self.keystroke_overlay,
+                bool(self.cfg.get("keys_enabled", True) and self.has_keystrokes),
+                cs_rect,
+                should_show_desktop,
+            )
+            self._sync_desktop_child(
+                self.strafe_overlay,
+                bool(self.cfg.get("strafe_enabled", True)),
+                cs_rect,
+                should_show_desktop,
+            )
         else:
             should_show_desktop = True
             should_show_obs = has_obs
             if not self.cfg.get("radar_enabled", True) and self.isVisible():
                 self.hide()
-            for child in (
-                self.keystroke_overlay,
-                self.strafe_overlay,
-                self.flash_overlay,
-                self.voice_overlay,
-                self.next_round_overlay,
-                self.nade_chat_overlay,
-            ):
+            for child in self._hud_overlays():
                 if child.is_enabled() and not child.isVisible():
                     child.sync_calib_mode(True)
                 elif not child.is_enabled() and child.isVisible():
                     child.hide()
 
-        if self._lock_enabled and self._lock_target_idx is not None:
-            desired_pov = (
-                self.sid_to_idx[self._lock_final_spec_sid]
-                if (self._lock_final_spec_sid and self._lock_final_spec_sid in self.sid_to_idx)
-                else self._lock_target_idx
-            )
-            if self.pov_idx != desired_pov:
-                self.pov_idx = desired_pov
-                self._last_frame_floor = -1
-        elif obs_sid and obs_sid in self.sid_to_idx:
-            new_pov = self.sid_to_idx[obs_sid]
-            if new_pov != self.pov_idx:
-                self.pov_idx = new_pov
-                self._last_frame_floor = -1
+        self._update_pov_from_lock_or_obs(obs_sid)
 
         if gsi_ok and gsi_live:
             self._sync_tick_from_gsi(
@@ -9299,36 +9105,32 @@ class TruePovOverlay(QWidget):
             self.settings_win.refresh_info()
             self.settings_win.refresh_voice_ui()
         if not self.calib_mode and cs_rect:
-            if self.cfg.get("flash_enabled", True) and self.flash_overlay.active_hits:
-                self.flash_overlay.update_placement(cs_rect)
-                if should_show_desktop and not self.flash_overlay.isVisible():
-                    self.flash_overlay.show()
-                    _apply_win32_overlay_styles(int(self.flash_overlay.winId()), click_through=True)
-            elif self.flash_overlay.isVisible():
-                self.flash_overlay.hide()
-            if self.voice_overlay.is_enabled() and self.voice_overlay.active_speakers:
-                self.voice_overlay.update_placement(cs_rect)
-                if should_show_desktop and not self.voice_overlay.isVisible():
-                    self.voice_overlay.show()
-                    _apply_win32_overlay_styles(int(self.voice_overlay.winId()), click_through=True)
-            elif self.voice_overlay.isVisible():
-                self.voice_overlay.hide()
-            if self.cfg.get("next_round_enabled", True) and self.next_round_overlay.active_skip is not None:
-                self.next_round_overlay.update_placement(cs_rect)
-                if should_show_desktop and not self.next_round_overlay.isVisible():
-                    self.next_round_overlay.show()
-                    _apply_win32_overlay_styles(
-                        int(self.next_round_overlay.winId()), click_through=False, no_activate=True
-                    )
-            elif self.next_round_overlay.isVisible():
-                self.next_round_overlay.hide()
-            if self.cfg.get("nade_chat_enabled", True) and self.nade_chat_overlay.active_messages:
-                self.nade_chat_overlay.update_placement(cs_rect)
-                if should_show_desktop and not self.nade_chat_overlay.isVisible():
-                    self.nade_chat_overlay.show()
-                    _apply_win32_overlay_styles(int(self.nade_chat_overlay.winId()), click_through=True)
-            elif self.nade_chat_overlay.isVisible():
-                self.nade_chat_overlay.hide()
+            self._sync_desktop_child(
+                self.flash_overlay,
+                bool(self.cfg.get("flash_enabled", True) and self.flash_overlay.active_hits),
+                cs_rect,
+                should_show_desktop,
+            )
+            self._sync_desktop_child(
+                self.voice_overlay,
+                bool(self.voice_overlay.is_enabled() and self.voice_overlay.active_speakers),
+                cs_rect,
+                should_show_desktop,
+            )
+            self._sync_desktop_child(
+                self.next_round_overlay,
+                bool(self.cfg.get("next_round_enabled", True) and self.next_round_overlay.active_skip is not None),
+                cs_rect,
+                should_show_desktop,
+                click_through=False,
+                no_activate=True,
+            )
+            self._sync_desktop_child(
+                self.nade_chat_overlay,
+                bool(self.cfg.get("nade_chat_enabled", True) and self.nade_chat_overlay.active_messages),
+                cs_rect,
+                should_show_desktop,
+            )
         if should_show_obs:
             ref_rect = cs_rect[:4] if cs_rect else self._ref_rect()
             self._push_obs_frame(now, ref_rect)
@@ -10445,18 +10247,12 @@ class TruePovOverlay(QWidget):
             painter.drawText(grip, Qt.AlignCenter, "↘")
 
 
-def load_overlay_assets(source: Path | dict):
-    data = source if isinstance(source, dict) else json.loads(source.read_text(encoding="utf-8"))
-    ov = data["overview"]
-    map_name = ov.get("map_name", "de_cache")
-
+def _load_map_pixmaps(ov: dict, map_name: str) -> tuple[QPixmap, QPixmap | None, Path]:
     img_rel = ov.get("image", f"maps/{map_name}_radar.png")
     img_path = BASE_DIR / img_rel
     if not img_path.exists():
         img_path = MAPS_DIR / f"{map_name}_radar.png"
     pixmap = QPixmap(str(img_path))
-    if pixmap.isNull():
-        raise RuntimeError(f"Failed to load radar image: {img_path}")
 
     lower_pixmap = None
     lower_rel = ov.get("lower_image") or f"maps/{map_name}_lower_radar.png"
@@ -10465,6 +10261,16 @@ def load_overlay_assets(source: Path | dict):
         lp = QPixmap(str(lower_path))
         if not lp.isNull():
             lower_pixmap = lp
+    return pixmap, lower_pixmap, img_path
+
+
+def load_overlay_assets(source: Path | dict):
+    data = source if isinstance(source, dict) else json.loads(source.read_text(encoding="utf-8"))
+    ov = data["overview"]
+    map_name = ov.get("map_name", "de_cache")
+    pixmap, lower_pixmap, img_path = _load_map_pixmaps(ov, map_name)
+    if pixmap.isNull():
+        raise RuntimeError(f"Failed to load radar image: {img_path}")
     return data, pixmap, lower_pixmap
 
 
@@ -10486,22 +10292,13 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
         try:
             loaded = json.loads(meta_path.read_text(encoding="utf-8"))
             map_name = loaded.get("map_name") or meta_path.stem
-            img_rel = loaded.get("image", f"maps/{map_name}_radar.png")
-            img_path = BASE_DIR / img_rel
-            if not img_path.exists():
-                img_path = MAPS_DIR / f"{map_name}_radar.png"
-            pm = QPixmap(str(img_path))
+            pm, lpm, _ = _load_map_pixmaps(loaded, map_name)
             if pm.isNull():
                 continue
             ov = dict(loaded)
             ov.setdefault("map_name", map_name)
             pixmap = pm
-            lower_rel = ov.get("lower_image") or f"maps/{map_name}_lower_radar.png"
-            lower_path = BASE_DIR / lower_rel
-            if lower_path.exists():
-                lp = QPixmap(str(lower_path))
-                if not lp.isNull():
-                    lower_pixmap = lp
+            lower_pixmap = lpm
             break
         except Exception:
             continue
