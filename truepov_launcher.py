@@ -55,6 +55,7 @@ from truepov_overlay import (
     SyncState,
     TruePovOverlay,
     configure_runtime_stability,
+    find_cs2_client_rect,
     load_overlay_assets,
     load_overlay_cfg_file,
     load_preview_overlay_assets,
@@ -468,7 +469,7 @@ class DemoDropBanner(QWidget):
 
 
 class LauncherWindow(QWidget):
-    demo_parsed = Signal(int, object, str)
+    demo_parsed = Signal(int, object, str, str)
     parse_progress = Signal(int, int)
     parse_error = Signal(int, str)
     remote_control = Signal(dict)
@@ -542,6 +543,7 @@ class LauncherWindow(QWidget):
         self._ready_assets: tuple[dict, QPixmap, QPixmap | None] | None = None
         self._ready_raw_dem: Path | None = None
         self._ready_input_path: Path | None = None
+        self._ready_cache_json: Path | None = None
         self._last_parse_error: str | None = None
         self._pending_remote_watch: dict | None = None
         self._ever_watched_current_demo: bool = False
@@ -686,6 +688,7 @@ class LauncherWindow(QWidget):
         self._ready_assets = None
         self._ready_raw_dem = None
         self._ready_input_path = dem_input
+        self._ready_cache_json = None
         self._last_parse_error = None
         self._ever_watched_current_demo = False
         self.watch_btn.setEnabled(False)
@@ -702,8 +705,8 @@ class LauncherWindow(QWidget):
         def worker():
             try:
                 raw_dem = resolve_demo_file(dem_input, progress_cb=on_prog)
-                data, _ = parse_demo(raw_dem, progress_cb=on_prog, async_cache=True)
-                self.demo_parsed.emit(gen, data, str(raw_dem))
+                data, cache_json = parse_demo(raw_dem, progress_cb=on_prog, async_cache=True)
+                self.demo_parsed.emit(gen, data, str(raw_dem), str(cache_json) if cache_json else "")
             except Exception as e:
                 self.parse_error.emit(gen, str(e))
 
@@ -720,13 +723,14 @@ class LauncherWindow(QWidget):
             return
         self._ready_assets = None
         self._ready_raw_dem = None
+        self._ready_cache_json = None
         self._last_parse_error = err
         self._pending_remote_watch = None
         self.watch_btn.setEnabled(False)
         self.drop_banner.set_state(f"Error: {err}", "", None)
         self._set_status("Parse failed", "#d87070")
 
-    def _on_demo_ready(self, gen: int, parsed_data: object, raw_dem_str: str):
+    def _on_demo_ready(self, gen: int, parsed_data: object, raw_dem_str: str, cache_json_str: str = ""):
         if gen != self._load_gen:
             return
         try:
@@ -738,6 +742,7 @@ class LauncherWindow(QWidget):
         self._last_parse_error = None
         self._ready_assets = (data, pixmap, lower_pixmap)
         self._ready_raw_dem = Path(raw_dem_str)
+        self._ready_cache_json = Path(cache_json_str) if cache_json_str else None
 
         map_name = data["overview"].get("map_name", "?")
         bg_path = MAPS_DIR / f"{map_name}_bg.jpg"
@@ -1072,6 +1077,25 @@ class LauncherWindow(QWidget):
             and activity == "menu"
         )
 
+        cs_rect = find_cs2_client_rect()
+        overlay_visible = bool(
+            self.overlay is not None
+            and (
+                self.overlay.isVisible()
+                or any(
+                    c.isVisible()
+                    for c in (
+                        self.overlay.keystroke_overlay,
+                        self.overlay.strafe_overlay,
+                        self.overlay.flash_overlay,
+                        self.overlay.voice_overlay,
+                        self.overlay.next_round_overlay,
+                        self.overlay.nade_chat_overlay,
+                    )
+                )
+            )
+        )
+
         status: dict = {
             "ok": True,
             "version": self._app_version or "dev",
@@ -1084,6 +1108,8 @@ class LauncherWindow(QWidget):
                 "demo_ready": self._ready_assets is not None,
                 "demo_path": str(self._ready_input_path) if self._ready_input_path else None,
                 "raw_demo_path": str(self._ready_raw_dem) if self._ready_raw_dem else None,
+                "cache_json_path": str(self._ready_cache_json) if self._ready_cache_json else None,
+                "overlay_visible": overlay_visible,
                 "window_visible": bool(self.isVisible()),
                 "window_minimized": bool(self.isMinimized()),
                 "pending_watch": self._pending_remote_watch is not None,
@@ -1097,6 +1123,17 @@ class LauncherWindow(QWidget):
                 "gsi_phase": gsi_phase,
                 "gsi_phase_ends_in": round(float(gsi_phase_ends_in), 2) if gsi_phase_ends_in >= 0.0 else None,
                 "observed_steamid": observed_sid,
+                "window": (
+                    {
+                        "x": int(cs_rect[0]),
+                        "y": int(cs_rect[1]),
+                        "width": int(cs_rect[2]),
+                        "height": int(cs_rect[3]),
+                        "focused": bool(cs_rect[4]),
+                    }
+                    if cs_rect
+                    else None
+                ),
             },
         }
 
@@ -1266,15 +1303,21 @@ class LauncherWindow(QWidget):
             self.overlay._jump_locked_to(tick)
             return (200, {"ok": True, "tick": tick})
 
-        if action == "pause":
-            if not self.netcon.send_cmd("demo_pause"):
+        if action in ("pause", "resume"):
+            cmd = "demo_pause" if action == "pause" else "demo_resume"
+            if not self.netcon.send_cmd(cmd):
                 return (409, {"ok": False, "error": "CS2 netcon is not connected"})
-            return (200, {"ok": True, "action": "pause"})
-
-        if action == "resume":
-            if not self.netcon.send_cmd("demo_resume"):
-                return (409, {"ok": False, "error": "CS2 netcon is not connected"})
-            return (200, {"ok": True, "action": "resume"})
+            ov = self.overlay
+            r_info = ov.current_round_info() if ov is not None else None
+            return (
+                200,
+                {
+                    "ok": True,
+                    "action": action,
+                    "tick": int(round(ov._exact_tick)) if ov is not None else None,
+                    "round": r_info[0] if r_info else None,
+                },
+            )
 
         if action == "timescale":
             try:

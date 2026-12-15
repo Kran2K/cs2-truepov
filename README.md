@@ -58,7 +58,7 @@ While the launcher is running in your desktop session, it exposes a local HTTP/J
 
 | Method & Path | Description |
 | --- | --- |
-| `GET /status` | Live state snapshot (`launcher`, `cs2`, `demo`, `playback`, `player_lock`, `voice`) |
+| `GET /status` | Live state snapshot (`launcher` incl. `overlay_visible` & `cache_json_path`, `cs2` incl. `window` geometry/focus, `demo`, `playback`, `player_lock`, `voice`) |
 | `GET /settings` | Read all `launcher` and `overlay` settings |
 | `POST\|PATCH\|PUT /settings` | Update any subset of `launcher` / `overlay` settings (accepts `{"launcher": {...}, "overlay": {...}}` or flat top-level keys) |
 | `POST /settings/reset_layout` | Reset all HUD positions and scale/width layout keys to defaults |
@@ -101,7 +101,7 @@ While the launcher is running in your desktop session, it exposes a local HTTP/J
 | `jump_round` | `round` (1-based `int`) or `delta` (`int`) | Jump to a specific round or relative round |
 | `jump_kill` | `delta` (`int`, default `1`) | Jump to next/previous kill of locked player |
 | `jump_tick` | `tick` (`int`) | Jump to a specific demo tick |
-| `pause` / `resume` | — | Pause or resume demo playback |
+| `pause` / `resume` | — | Pause or resume demo playback (returns current `tick` and `round`) |
 | `timescale` | `value` (`float`, `0.1`–`10.0`) | Set `demo_timescale` |
 | `set_enemies` / `toggle_enemies` | `visible` (`bool` for `set_enemies`) | Show/hide enemies on radar |
 | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` (`bool`) | Configure voice mode and per-player mute/solo (name or SteamID, string or list) |
