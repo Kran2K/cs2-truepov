@@ -53,7 +53,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tools.extract_poc_data import (
+from tools.demo_extractor import (
     ACCURATE_SPEED_RATIO,
     KEY_A,
     KEY_CTRL,
@@ -66,12 +66,12 @@ from tools.extract_poc_data import (
     KEY_W,
     get_app_dir,
 )
-from tools.obs_server import OBS_URL, ObsOverlayServer, start_obs_server
+from tools.web_overlay_server import WEB_OVERLAY_URL, WebOverlayServer, start_web_overlay_server
 
 BASE_DIR = get_app_dir()
 MAPS_DIR = BASE_DIR / "maps"
 GSI_PORT = 8766
-OBS_FPS = 60.0
+WEB_OVERLAY_FPS = 60.0
 NETCON_HOST = "127.0.0.1"
 NETCON_PORT = 2121
 CONFIG_PATH = BASE_DIR / "overlay_config.json"
@@ -4278,26 +4278,26 @@ class RadarSettingsWindow(QWidget):
         self.btn_reset_layout.clicked.connect(self._on_reset_layout)
         pk_l.addWidget(self.btn_reset_layout)
 
-        card_obs, cobs_l = make_card("Browser Source")
-        obs_url = self.overlay.obs_server.url if self.overlay.obs_server is not None else OBS_URL
-        obs_row = QHBoxLayout()
-        obs_row.setSpacing(6)
-        self.lbl_obs_url = QLabel(obs_url)
-        self.lbl_obs_url.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.lbl_obs_url.setStyleSheet(
+        card_web_overlay, cweb_l = make_card("Browser Source")
+        web_overlay_url = self.overlay.web_overlay_server.url if self.overlay.web_overlay_server is not None else WEB_OVERLAY_URL
+        web_overlay_row = QHBoxLayout()
+        web_overlay_row.setSpacing(6)
+        self.lbl_web_overlay_url = QLabel(web_overlay_url)
+        self.lbl_web_overlay_url.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_web_overlay_url.setStyleSheet(
             "font-family: Consolas, monospace; font-size: 11px; color: #b8d2ef;"
         )
-        self.btn_copy_obs_url = QPushButton("Copy URL")
-        self.btn_copy_obs_url.setCursor(Qt.PointingHandCursor)
-        self.btn_copy_obs_url.setFixedWidth(74)
-        self.btn_copy_obs_url.clicked.connect(self._on_copy_obs_url)
-        obs_row.addWidget(self.lbl_obs_url, 1)
-        obs_row.addWidget(self.btn_copy_obs_url)
-        cobs_l.addLayout(obs_row)
-        self.lbl_obs_status = QLabel("")
-        self.lbl_obs_status.setProperty("class", "hint")
-        cobs_l.addWidget(self.lbl_obs_status)
-        pk_l.addWidget(card_obs)
+        self.btn_copy_web_overlay_url = QPushButton("Copy URL")
+        self.btn_copy_web_overlay_url.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_web_overlay_url.setFixedWidth(74)
+        self.btn_copy_web_overlay_url.clicked.connect(self._on_copy_web_overlay_url)
+        web_overlay_row.addWidget(self.lbl_web_overlay_url, 1)
+        web_overlay_row.addWidget(self.btn_copy_web_overlay_url)
+        cweb_l.addLayout(web_overlay_row)
+        self.lbl_web_overlay_status = QLabel("")
+        self.lbl_web_overlay_status.setProperty("class", "hint")
+        cweb_l.addWidget(self.lbl_web_overlay_status)
+        pk_l.addWidget(card_web_overlay)
         pk_l.addStretch(1)
         self.left_stack.addWidget(page_keys)
 
@@ -4631,15 +4631,15 @@ class RadarSettingsWindow(QWidget):
         self._disarm_reset_layout()
         self.overlay.reset_hud_layout()
 
-    def _on_copy_obs_url(self):
-        url = self.overlay.obs_server.url if self.overlay.obs_server is not None else OBS_URL
+    def _on_copy_web_overlay_url(self):
+        url = self.overlay.web_overlay_server.url if self.overlay.web_overlay_server is not None else WEB_OVERLAY_URL
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(url)
-        self.btn_copy_obs_url.setText("Copied")
+        self.btn_copy_web_overlay_url.setText("Copied")
         QTimer.singleShot(
             1500,
-            lambda: self.btn_copy_obs_url.setText("Copy URL") if hasattr(self, "btn_copy_obs_url") else None,
+            lambda: self.btn_copy_web_overlay_url.setText("Copy URL") if hasattr(self, "btn_copy_web_overlay_url") else None,
         )
 
     def _on_size_slider(self, px: int):
@@ -4679,23 +4679,23 @@ class RadarSettingsWindow(QWidget):
             self.status_lbl.setText(txt)
             self.status_lbl.setStyleSheet(f"font-size: 10.5px; font-weight: 600; color: {txt_col};")
 
-        obs_srv = self.overlay.obs_server
-        if obs_srv is None:
-            obs_txt = "Port unavailable"
-            obs_col = "#e5a95c"
+        web_srv = self.overlay.web_overlay_server
+        if web_srv is None:
+            web_txt = "Port unavailable"
+            web_col = "#e5a95c"
         else:
-            cnt = obs_srv.client_count()
+            cnt = web_srv.client_count()
             if cnt > 0:
-                obs_txt = f"Connected ({cnt} client{'s' if cnt != 1 else ''})"
-                obs_col = "#4cc38a"
+                web_txt = f"Connected ({cnt} client{'s' if cnt != 1 else ''})"
+                web_col = "#4cc38a"
             else:
-                obs_txt = "Idle · Add as Browser Source"
-                obs_col = "#8c96a6"
-        obs_sig = (obs_txt, obs_col)
-        if obs_sig != getattr(self, "_last_obs_sig", None):
-            self._last_obs_sig = obs_sig
-            self.lbl_obs_status.setText(obs_txt)
-            self.lbl_obs_status.setStyleSheet(f"font-size: 10.5px; color: {obs_col};")
+                web_txt = "Idle · Add as Browser Source"
+                web_col = "#8c96a6"
+        web_sig = (web_txt, web_col)
+        if web_sig != getattr(self, "_last_web_overlay_sig", None):
+            self._last_web_overlay_sig = web_sig
+            self.lbl_web_overlay_status.setText(web_txt)
+            self.lbl_web_overlay_status.setStyleSheet(f"font-size: 10.5px; color: {web_col};")
 
     def populate_players(self, players: list[dict]):
         self.remote_panel.populate_players(players)
@@ -5620,17 +5620,17 @@ class TruePovOverlay(QWidget):
         lower_pixmap: QPixmap | None,
         sync_state: SyncState,
         netcon: NetconWorker,
-        obs_server: ObsOverlayServer | None = None,
+        web_overlay_server: WebOverlayServer | None = None,
     ):
         super().__init__()
         self.sync_state = sync_state
         self.netcon = netcon
-        if obs_server is None:
-            self._owns_obs_server = True
-            self.obs_server: ObsOverlayServer | None = start_obs_server()
+        if web_overlay_server is None:
+            self._owns_web_overlay_server = True
+            self.web_overlay_server: WebOverlayServer | None = start_web_overlay_server()
         else:
-            self._owns_obs_server = False
-            self.obs_server = obs_server
+            self._owns_web_overlay_server = False
+            self.web_overlay_server = web_overlay_server
 
         self.cfg = load_overlay_cfg_file()
         self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
@@ -5654,13 +5654,13 @@ class TruePovOverlay(QWidget):
         self._display_hz: float = 120.0
         self._last_hz_check_ts: float = 0.0
         self._cs2_foreground: bool = False
-        self._obs_next_push_ts: float = 0.0
-        self._radar_obs_capture_pending: bool = False
-        self._radar_obs_captured_rgba: tuple[int, int, bytes] | None = None
-        self._obs_img_bufs: dict[int, QImage] = {}
-        self._obs_layer_sigs: dict[int, object] = {}
-        self._obs_last_canvas: tuple[int, int] = (0, 0)
-        self._obs_last_vmask: int = 0
+        self._web_overlay_next_push_ts: float = 0.0
+        self._radar_web_capture_pending: bool = False
+        self._radar_web_captured_rgba: tuple[int, int, bytes] | None = None
+        self._web_overlay_img_bufs: dict[int, QImage] = {}
+        self._web_overlay_layer_sigs: dict[int, object] = {}
+        self._web_overlay_last_canvas: tuple[int, int] = (0, 0)
+        self._web_overlay_last_vmask: int = 0
         self._glyph_path_cache: dict[tuple[str, int], QPainterPath] = {}
         self._lock_enabled: bool = False
         self._lock_target_sid: str = ""
@@ -7460,10 +7460,10 @@ class TruePovOverlay(QWidget):
             self.netcon.send_cmd("spec_lock_to_accountid 0")
         self._save_cfg()
         self._unregister_hotkeys()
-        if self.obs_server is not None:
-            self.obs_server.clear()
-            if self._owns_obs_server:
-                self.obs_server.stop()
+        if self.web_overlay_server is not None:
+            self.web_overlay_server.clear()
+            if self._owns_web_overlay_server:
+                self.web_overlay_server.stop()
         self.netcon.stop_and_restore()
         self.settings_win.close()
         for child in self._hud_overlays():
@@ -8907,13 +8907,13 @@ class TruePovOverlay(QWidget):
             self._anchor_tick = self._exact_tick
             self._is_playing = False
 
-    def _clear_obs_state(self, has_obs: bool):
-        if has_obs and self.obs_server is not None:
-            self.obs_server.clear()
-        self._obs_last_vmask = 0
-        self._obs_next_push_ts = 0.0
-        self._radar_obs_capture_pending = False
-        self._radar_obs_captured_rgba = None
+    def _clear_web_overlay_state(self, has_web_clients: bool):
+        if has_web_clients and self.web_overlay_server is not None:
+            self.web_overlay_server.clear()
+        self._web_overlay_last_vmask = 0
+        self._web_overlay_next_push_ts = 0.0
+        self._radar_web_capture_pending = False
+        self._radar_web_captured_rgba = None
 
     def _update_pov_from_lock_or_obs(self, obs_sid: str):
         if self._lock_enabled and self._lock_target_idx is not None:
@@ -8978,12 +8978,12 @@ class TruePovOverlay(QWidget):
 
         cs_rect = find_cs2_client_rect()
         self._cs2_foreground = bool(cs_rect and cs_rect[4])
-        has_obs = bool(self.obs_server is not None and self.obs_server.has_clients())
+        has_web_clients = bool(self.web_overlay_server is not None and self.web_overlay_server.has_clients())
 
         if not self.calib_mode:
             if self._is_preview:
                 self._hide_all_overlays()
-                self._clear_obs_state(has_obs)
+                self._clear_web_overlay_state(has_web_clients)
                 return
             if in_menu:
                 self._menu_clear_streak = 0
@@ -8992,11 +8992,11 @@ class TruePovOverlay(QWidget):
 
             in_game = bool(cs_rect and not in_menu and self._menu_clear_streak >= 2)
             should_show_desktop = bool(in_game and cs_rect[4])
-            should_show_obs = bool(has_obs and in_game)
+            should_show_web = bool(has_web_clients and in_game)
             if not should_show_desktop:
                 self._hide_all_overlays()
-            if not should_show_desktop and not should_show_obs:
-                self._clear_obs_state(has_obs)
+            if not should_show_desktop and not should_show_web:
+                self._clear_web_overlay_state(has_web_clients)
                 if gsi_ok and not in_menu:
                     self._update_pov_from_lock_or_obs(obs_sid)
                     if gsi_live:
@@ -9038,7 +9038,7 @@ class TruePovOverlay(QWidget):
             )
         else:
             should_show_desktop = True
-            should_show_obs = has_obs
+            should_show_web = has_web_clients
             if not self.cfg.get("radar_enabled", True) and self.isVisible():
                 self.hide()
             for child in self._hud_overlays():
@@ -9131,15 +9131,15 @@ class TruePovOverlay(QWidget):
                 cs_rect,
                 should_show_desktop,
             )
-        if should_show_obs:
+        if should_show_web:
             ref_rect = cs_rect[:4] if cs_rect else self._ref_rect()
-            self._push_obs_frame(now, ref_rect)
-        if should_show_obs and self.isVisible() and self.cfg.get("radar_enabled", True):
-            if self._obs_last_vmask == 0 or now >= (self._obs_next_push_ts - 0.006):
-                self._radar_obs_capture_pending = True
+            self._push_web_overlay_frame(now, ref_rect)
+        if should_show_web and self.isVisible() and self.cfg.get("radar_enabled", True):
+            if self._web_overlay_last_vmask == 0 or now >= (self._web_overlay_next_push_ts - 0.006):
+                self._radar_web_capture_pending = True
         else:
-            self._radar_obs_capture_pending = False
-            self._radar_obs_captured_rgba = None
+            self._radar_web_capture_pending = False
+            self._radar_web_captured_rgba = None
         if self.isVisible():
             self.update()
 
@@ -9148,10 +9148,10 @@ class TruePovOverlay(QWidget):
         h = widget.height()
         if w <= 0 or h <= 0:
             return None
-        buf = self._obs_img_bufs.get(layer_id)
+        buf = self._web_overlay_img_bufs.get(layer_id)
         if buf is None or buf.width() != w or buf.height() != h:
             buf = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-            self._obs_img_bufs[layer_id] = buf
+            self._web_overlay_img_bufs[layer_id] = buf
         buf.fill(0)
         if layer_id == 0:
             bp = QPainter(buf)
@@ -9163,16 +9163,16 @@ class TruePovOverlay(QWidget):
         nbytes = w * h * 4
         return (w, h, bytes(rgba.constBits())[:nbytes])
 
-    def _push_obs_frame(self, now: float, ref_rect: tuple[int, int, int, int]):
-        if self.obs_server is None:
+    def _push_web_overlay_frame(self, now: float, ref_rect: tuple[int, int, int, int]):
+        if self.web_overlay_server is None:
             return
-        period = 1.0 / OBS_FPS
-        if self._obs_last_vmask != 0 and now < self._obs_next_push_ts:
+        period = 1.0 / WEB_OVERLAY_FPS
+        if self._web_overlay_last_vmask != 0 and now < self._web_overlay_next_push_ts:
             return
-        if self._obs_next_push_ts <= 0.0 or (now - self._obs_next_push_ts) > period * 2.0:
-            self._obs_next_push_ts = now + period
+        if self._web_overlay_next_push_ts <= 0.0 or (now - self._web_overlay_next_push_ts) > period * 2.0:
+            self._web_overlay_next_push_ts = now + period
         else:
-            self._obs_next_push_ts += period
+            self._web_overlay_next_push_ts += period
 
         cx, cy, cw, ch = ref_rect
         cw = max(1, min(65535, int(cw)))
@@ -9320,26 +9320,26 @@ class TruePovOverlay(QWidget):
             if w <= 0 or h <= 0:
                 continue
             vmask |= 1 << lid
-            prev = self._obs_layer_sigs.get(lid)
+            prev = self._web_overlay_layer_sigs.get(lid)
             if prev is None or prev[0] != sig:
-                if lid == 0 and self._radar_obs_captured_rgba is not None and self._radar_obs_captured_rgba[:2] == (w, h):
-                    rendered = self._radar_obs_captured_rgba
-                    self._radar_obs_captured_rgba = None
+                if lid == 0 and self._radar_web_captured_rgba is not None and self._radar_web_captured_rgba[:2] == (w, h):
+                    rendered = self._radar_web_captured_rgba
+                    self._radar_web_captured_rgba = None
                 else:
                     rendered = self._render_widget_rgba(lid, widget)
                 if rendered is not None:
                     rw, rh, rgba = rendered
                     updated[lid] = (rx, ry, rw, rh, rgba)
-                    self._obs_layer_sigs[lid] = (sig, rx, ry)
+                    self._web_overlay_layer_sigs[lid] = (sig, rx, ry)
             elif prev[1] != rx or prev[2] != ry:
                 updated[lid] = (rx, ry, w, h, None)
-                self._obs_layer_sigs[lid] = (sig, rx, ry)
-        self._radar_obs_captured_rgba = None
+                self._web_overlay_layer_sigs[lid] = (sig, rx, ry)
+        self._radar_web_captured_rgba = None
 
-        if updated or self._obs_last_canvas != (cw, ch) or self._obs_last_vmask != vmask:
-            self._obs_last_canvas = (cw, ch)
-            self._obs_last_vmask = vmask
-            self.obs_server.publish_frame(cw, ch, vmask, updated)
+        if updated or self._web_overlay_last_canvas != (cw, ch) or self._web_overlay_last_vmask != vmask:
+            self._web_overlay_last_canvas = (cw, ch)
+            self._web_overlay_last_vmask = vmask
+            self.web_overlay_server.publish_frame(cw, ch, vmask, updated)
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
         w, h = float(self.width()), float(self.height())
@@ -9639,15 +9639,15 @@ class TruePovOverlay(QWidget):
         tab_held = bool(self._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         if tab_held and not self.calib_mode:
             return
-        if self._radar_obs_capture_pending:
-            self._radar_obs_capture_pending = False
+        if self._radar_web_capture_pending:
+            self._radar_web_capture_pending = False
             w = self.width()
             h = self.height()
             if w > 0 and h > 0:
-                buf = self._obs_img_bufs.get(0)
+                buf = self._web_overlay_img_bufs.get(0)
                 if buf is None or buf.width() != w or buf.height() != h:
                     buf = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-                    self._obs_img_bufs[0] = buf
+                    self._web_overlay_img_bufs[0] = buf
                 buf.fill(0)
                 bp = QPainter(buf)
                 self._paint_radar(bp)
@@ -9656,7 +9656,7 @@ class TruePovOverlay(QWidget):
                 sp.drawImage(0, 0, buf)
                 sp.end()
                 rgba = buf.convertToFormat(QImage.Format_RGBA8888)
-                self._radar_obs_captured_rgba = (w, h, bytes(rgba.constBits())[: w * h * 4])
+                self._radar_web_captured_rgba = (w, h, bytes(rgba.constBits())[: w * h * 4])
                 return
         painter = QPainter(self)
         self._paint_radar(painter)
@@ -10398,7 +10398,7 @@ def main():
         if found:
             break
     if arg.suffix.lower() in (".dem", ".zst", ".zip"):
-        from tools.extract_poc_data import parse_demo
+        from tools.demo_extractor import parse_demo
 
         print(f"Parsing demo: {arg} ...")
         source, _ = parse_demo(arg, async_cache=True)

@@ -41,14 +41,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tools.extract_poc_data import (
+from tools.demo_extractor import (
     find_cs2_dir,
     find_steam_exe,
     get_app_dir,
     parse_demo,
     resolve_demo_file,
 )
-from tools.obs_server import start_obs_server
+from tools.web_overlay_server import start_web_overlay_server
 from truepov_overlay import (
     DEFAULT_HUD_LAYOUT_CFG,
     GSI_PORT,
@@ -574,7 +574,7 @@ class LauncherWindow(QWidget):
             api_handler=self._handle_http_api,
             api_token=self._api_token,
         )
-        self.obs_server = start_obs_server()
+        self.web_overlay_server = start_web_overlay_server()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
         self.overlay: TruePovOverlay | None = None
@@ -830,7 +830,7 @@ class LauncherWindow(QWidget):
             lower_pixmap,
             self.sync_state,
             self.netcon,
-            obs_server=self.obs_server,
+            web_overlay_server=self.web_overlay_server,
         )
 
     def _ensure_overlay_for_ready_demo(self, force_reload: bool = False) -> bool:
@@ -1542,8 +1542,8 @@ class LauncherWindow(QWidget):
         self.netcon.stop_and_restore()
         if self.gsi_server is not None:
             threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
-        if self.obs_server is not None:
-            self.obs_server.stop()
+        if self.web_overlay_server is not None:
+            self.web_overlay_server.stop()
         if self.overlay is not None:
             self.overlay.quit_overlay()
         try:

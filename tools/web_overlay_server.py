@@ -6,12 +6,12 @@ import socket
 import struct
 import threading
 
-OBS_PORT = 8767
-OBS_URL = f"http://127.0.0.1:{OBS_PORT}"
+WEB_OVERLAY_PORT = 8767
+WEB_OVERLAY_URL = f"http://127.0.0.1:{WEB_OVERLAY_PORT}"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_LAYERS = 7
 
-_OBS_HTML = """<!DOCTYPE html>
+_WEB_OVERLAY_HTML = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -233,8 +233,8 @@ class _WsClient:
                 pass
 
 
-class ObsOverlayServer:
-    def __init__(self, port: int = OBS_PORT):
+class WebOverlayServer:
+    def __init__(self, port: int = WEB_OVERLAY_PORT):
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.bind(("127.0.0.1", port))
         self._sock.listen(16)
@@ -441,8 +441,8 @@ class ObsOverlayServer:
                 self._send_http(conn, "405 Method Not Allowed", "text/plain; charset=utf-8", b"Method not allowed")
                 return
 
-            if path in ("/", "/obs"):
-                self._send_http(conn, "200 OK", "text/html; charset=utf-8", _OBS_HTML)
+            if path in ("/", "/overlay"):
+                self._send_http(conn, "200 OK", "text/html; charset=utf-8", _WEB_OVERLAY_HTML)
                 return
 
             if path == "/ws":
@@ -505,8 +505,8 @@ class ObsOverlayServer:
                     pass
 
 
-def start_obs_server(port: int = OBS_PORT) -> ObsOverlayServer | None:
+def start_web_overlay_server(port: int = WEB_OVERLAY_PORT) -> WebOverlayServer | None:
     try:
-        return ObsOverlayServer(port=port)
+        return WebOverlayServer(port=port)
     except OSError:
         return None
