@@ -3937,6 +3937,7 @@ class RadarSettingsWindow(QWidget):
         outer.setSpacing(0)
 
         header_bar = QFrame()
+        self._header_bar = header_bar
         header_bar.setObjectName("headerBar")
         header_bar.setFixedHeight(34)
         header_bar.setCursor(Qt.SizeAllCursor)
@@ -4850,17 +4851,31 @@ class RadarSettingsWindow(QWidget):
         self._positioned_once = True
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and self._header_bar.rect().contains(
+            self._header_bar.mapFrom(self, event.position().toPoint())
+        ):
             self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        self._drag_origin = None
+        super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
             self.move(event.globalPosition().toPoint() - self._drag_origin)
+            event.accept()
+            return
+        if not (event.buttons() & Qt.LeftButton):
+            self._drag_origin = None
+        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        self._drag_origin = None
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = None
+        super().mouseReleaseEvent(event)
 
     def hideEvent(self, event):
+        self._drag_origin = None
         if getattr(self, "_reset_armed", False):
             self._disarm_reset_layout()
         super().hideEvent(event)
