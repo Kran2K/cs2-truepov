@@ -2636,49 +2636,30 @@ class StrafeOverlay(_DraggableHudOverlay):
             prev_back_pt: QPointF | None = None
             color_paths: dict[int, tuple[QColor, QPainterPath, QPointF]] = {}
             for rgba_key, col_obj, pts in runs:
-                if len(pts) > 2:
-                    simp = [pts[0]]
-                    a = pts[0]
-                    for i in range(1, len(pts) - 1):
-                        p = pts[i]
-                        c = pts[i + 1]
-                        dx = c.x() - a.x()
-                        if dx > 1e-6:
-                            y_lin = a.y() + (c.y() - a.y()) * ((p.x() - a.x()) / dx)
-                            if abs(p.y() - y_lin) <= 0.35:
-                                continue
-                        elif abs(p.y() - a.y()) <= 0.35 and abs(c.y() - p.y()) <= 0.35:
-                            continue
-                        simp.append(p)
-                        a = p
-                    simp.append(pts[-1])
-                else:
-                    simp = pts
-
                 if (
                     prev_back_pt is None
-                    or abs(simp[0].x() - prev_back_pt.x()) > 1e-4
-                    or abs(simp[0].y() - prev_back_pt.y()) > 1e-4
+                    or abs(pts[0].x() - prev_back_pt.x()) > 1e-4
+                    or abs(pts[0].y() - prev_back_pt.y()) > 1e-4
                 ):
-                    back_path.moveTo(simp[0])
-                for pt in simp[1:]:
+                    back_path.moveTo(pts[0])
+                for pt in pts[1:]:
                     back_path.lineTo(pt)
-                prev_back_pt = simp[-1]
+                prev_back_pt = pts[-1]
 
                 entry = color_paths.get(rgba_key)
                 if entry is None:
                     cp = QPainterPath()
-                    cp.moveTo(simp[0])
-                    for pt in simp[1:]:
+                    cp.moveTo(pts[0])
+                    for pt in pts[1:]:
                         cp.lineTo(pt)
-                    color_paths[rgba_key] = (col_obj, cp, simp[-1])
+                    color_paths[rgba_key] = (col_obj, cp, pts[-1])
                 else:
                     ec_col, cp, prev_cp_pt = entry
-                    if abs(simp[0].x() - prev_cp_pt.x()) > 1e-4 or abs(simp[0].y() - prev_cp_pt.y()) > 1e-4:
-                        cp.moveTo(simp[0])
-                    for pt in simp[1:]:
+                    if abs(pts[0].x() - prev_cp_pt.x()) > 1e-4 or abs(pts[0].y() - prev_cp_pt.y()) > 1e-4:
+                        cp.moveTo(pts[0])
+                    for pt in pts[1:]:
                         cp.lineTo(pt)
-                    color_paths[rgba_key] = (ec_col, cp, simp[-1])
+                    color_paths[rgba_key] = (ec_col, cp, pts[-1])
 
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(10, 12, 15, 165), 3.0, Qt.SolidLine, Qt.RoundCap, Qt.BevelJoin))
