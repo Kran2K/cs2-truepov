@@ -5,11 +5,56 @@ import hashlib
 import socket
 import struct
 import threading
+import urllib.parse
 
 WEB_OVERLAY_PORT = 8767
 WEB_OVERLAY_URL = f"http://127.0.0.1:{WEB_OVERLAY_PORT}"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_LAYERS = 7
+_ALL_LAYERS_MASK = (1 << _MAX_LAYERS) - 1
+_LAYER_ALIASES: dict[str, int] = {
+    "0": 0,
+    "radar": 0,
+    "1": 1,
+    "keys": 1,
+    "keystrokes": 1,
+    "2": 2,
+    "strafe": 2,
+    "velocity": 2,
+    "3": 3,
+    "flash": 3,
+    "utility_hit": 3,
+    "4": 4,
+    "voice": 4,
+    "5": 5,
+    "next_round": 5,
+    "skip": 5,
+    "6": 6,
+    "nade_chat": 6,
+    "utility_chat": 6,
+}
+
+
+def parse_layers_mask(query: str) -> int:
+    raw_vals = urllib.parse.parse_qs(query).get("layers")
+    if not raw_vals:
+        return _ALL_LAYERS_MASK
+    tokens: list[str] = []
+    for v in raw_vals:
+        for part in v.split(","):
+            t = part.strip().lower()
+            if t:
+                tokens.append(t)
+    if not tokens:
+        return _ALL_LAYERS_MASK
+    mask = 0
+    for t in tokens:
+        if t in ("all", "*"):
+            return _ALL_LAYERS_MASK
+        lid = _LAYER_ALIASES.get(t)
+        if lid is not None:
+            mask |= 1 << lid
+    return mask
 
 _WEB_OVERLAY_HTML = """<!DOCTYPE html>
 <html>
@@ -62,7 +107,7 @@ html, body {
       try { ws.close(); } catch (_) {}
       ws = null;
     }
-    const sock = new WebSocket("ws://" + location.host + "/ws");
+    const sock = new WebSocket("ws://" + location.host + "/ws" + location.search);
     sock.binaryType = "arraybuffer";
     ws = sock;
 
@@ -205,10 +250,11 @@ def _ws_read_frame(sock: socket.socket) -> tuple[int, bytes] | None:
 
 
 class _WsClient:
-    def __init__(self, sock: socket.socket):
+    def __init__(self, sock: socket.socket, allowed_mask: int = _ALL_LAYERS_MASK):
         self.sock = sock
         self.write_lock = threading.Lock()
         self.closed = False
+        self.allowed_mask = int(allowed_mask) & _ALL_LAYERS_MASK
         self.sent_vers: dict[int, int] = {}
         self.sent_pos: dict[int, tuple[int, int, int, int]] = {}
         self.last_seq = -1
@@ -354,7 +400,7 @@ class WebOverlayServer:
         except OSError:
             pass
 
-    def _read_http_request(self, conn: socket.socket) -> tuple[str, str, dict[str, str]] | None:
+    def _read_http_request(self, conn: socket.socket) -> tuple[str, str, str, dict[str, str]] | None:
         conn.settimeout(2.0)
         buf = bytearray()
         while b"\r\n\r\n" not in buf:
@@ -374,13 +420,17 @@ class WebOverlayServer:
         parts = lines[0].split(" ", 2)
         if len(parts) < 2:
             return None
-        method, raw_path = parts[0].upper(), parts[1].split("?", 1)[0]
+        method = parts[0].upper()
+        if "?" in parts[1]:
+            raw_path, query_str = parts[1].split("?", 1)
+        else:
+            raw_path, query_str = parts[1], ""
         headers: dict[str, str] = {}
         for line in lines[1:]:
             if ":" in line:
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
-        return (method, raw_path, headers)
+        return (method, raw_path, query_str, headers)
 
     def _ws_reader_loop(self, client: _WsClient):
         try:
@@ -404,7 +454,7 @@ class WebOverlayServer:
 
     def _build_client_packet(self, client: _WsClient) -> bytes:
         records: list[bytes] = []
-        vmask = self._visible_mask
+        vmask = self._visible_mask & client.allowed_mask
         for lid in range(_MAX_LAYERS):
             if (vmask & (1 << lid)) == 0:
                 continue
@@ -433,7 +483,7 @@ class WebOverlayServer:
             req = self._read_http_request(conn)
             if req is None:
                 return
-            method, path, headers = req
+            method, path, query_str, headers = req
             if not self._allowed_host(headers.get("host", "")):
                 self._send_http(conn, "403 Forbidden", "text/plain; charset=utf-8", b"Forbidden host")
                 return
@@ -465,7 +515,8 @@ class WebOverlayServer:
                 except OSError:
                     pass
 
-                client = _WsClient(conn)
+                allowed_mask = parse_layers_mask(query_str)
+                client = _WsClient(conn, allowed_mask=allowed_mask)
                 keep_open = True
                 with self._cond:
                     if self._stopped:
