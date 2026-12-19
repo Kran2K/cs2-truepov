@@ -128,6 +128,35 @@ def _is_demo_filename(name: str) -> bool:
     return name.lower().endswith(_DEMO_SUFFIXES)
 
 
+def _resolve_demo_player(data: dict, query: str) -> dict | None:
+    q = str(query or "").strip()
+    players = data.get("players", [])
+    if not q or not players:
+        return None
+    for p in players:
+        if str(p.get("steamid", "")) == q:
+            return p
+    ql = q.lower()
+    for p in players:
+        if str(p.get("name", "")).strip().lower() == ql:
+            return p
+    partial = [p for p in players if ql in str(p.get("name", "")).lower()]
+    if len(partial) == 1:
+        return partial[0]
+    return None
+
+
+def _tick_to_round_num(rounds: list[dict], tick: int) -> int | None:
+    for ri, r in enumerate(rounds):
+        start_t = int(r.get("start_tick", 0)) - 320
+        end_t = int(r.get("end_tick", 0)) + 192
+        nrs = r.get("next_round_start_tick")
+        upper = max(end_t, int(nrs) - 1) if nrs is not None else end_t
+        if start_t <= tick <= upper:
+            return ri + 1
+    return None
+
+
 def _split_launch_args(raw: str) -> list[str]:
     text = raw.strip()
     if not text:
@@ -1684,9 +1713,127 @@ class LauncherWindow(QWidget):
             self._save_launcher_cfg("extra_args", "")
         self._emit_settings_changed()
 
+    def _build_demo_rounds_payload(self) -> tuple[int, dict]:
+        if self._ready_assets is None:
+            return _api_error(409, _NO_DEMO_MSG)
+        data = self._ready_assets[0]
+        rounds = data.get("rounds", [])
+        round_facts = data.get("round_facts", [])
+        items: list[dict] = []
+        for ri, r in enumerate(rounds):
+            rf = round_facts[ri] if ri < len(round_facts) and isinstance(round_facts[ri], dict) else {}
+            nrs = r.get("next_round_start_tick")
+            plant_tick = rf.get("plant_tick")
+            items.append(
+                {
+                    "round": ri + 1,
+                    "start_tick": int(r.get("start_tick", 0)),
+                    "freeze_end_tick": int(r.get("freeze_end_tick", 0)),
+                    "end_tick": int(r.get("end_tick", 0)),
+                    "next_round_start_tick": int(nrs) if nrs is not None else None,
+                    "winner": int(rf.get("winner", 0)),
+                    "reason": str(rf.get("reason", "unknown")),
+                    "plant_tick": int(plant_tick) if plant_tick is not None else None,
+                    "ct_alive_end": int(rf.get("ct_end", 0)),
+                    "t_alive_end": int(rf.get("t_end", 0)),
+                }
+            )
+        return (
+            200,
+            {
+                "ok": True,
+                "map_name": str(data.get("overview", {}).get("map_name", "")),
+                "tickrate": float(data.get("tickrate", 64.0)),
+                "total_rounds": len(items),
+                "rounds": items,
+            },
+        )
+
+    def _build_demo_kills_payload(self, query: dict) -> tuple[int, dict]:
+        if self._ready_assets is None:
+            return _api_error(409, _NO_DEMO_MSG)
+        data = self._ready_assets[0]
+        rounds = data.get("rounds", [])
+        players_by_idx = {int(p.get("idx", 0)): p for p in data.get("players", [])}
+
+        player_filter_idx: int | None = None
+        player_q = str(query.get("player") or "").strip()
+        if player_q:
+            matched = _resolve_demo_player(data, player_q)
+            if matched is None:
+                return _api_error(404, f"Player not found: {player_q}")
+            player_filter_idx = int(matched.get("idx", 0))
+
+        round_filter: int | None = None
+        if "round" in query and str(query["round"]).strip() != "":
+            try:
+                round_filter = int(query["round"])
+            except (TypeError, ValueError):
+                return _api_error(400, "'round' must be an integer")
+            if round_filter < 1:
+                return _api_error(400, "'round' must be >= 1")
+
+        raw_kill_events = data.get("kill_events")
+        entries: list[tuple[int, int, int | None]] = []
+        if isinstance(raw_kill_events, list) and any(raw_kill_events):
+            for a_idx, evs in enumerate(raw_kill_events):
+                if player_filter_idx is not None and a_idx != player_filter_idx:
+                    continue
+                for ev in evs:
+                    if isinstance(ev, (list, tuple)) and len(ev) >= 2:
+                        entries.append((int(ev[0]), a_idx, int(ev[1])))
+        else:
+            for a_idx, tick_list in enumerate(data.get("kills", [])):
+                if player_filter_idx is not None and a_idx != player_filter_idx:
+                    continue
+                for t in tick_list:
+                    entries.append((int(t), a_idx, None))
+
+        entries.sort(key=lambda item: (item[0], item[1], -1 if item[2] is None else item[2]))
+        kills_out: list[dict] = []
+        by_round: dict[str, int] = {}
+        for tick, a_idx, v_idx in entries:
+            r_num = _tick_to_round_num(rounds, tick)
+            if round_filter is not None and r_num != round_filter:
+                continue
+            att = players_by_idx.get(a_idx, {})
+            vic = players_by_idx.get(v_idx, {}) if v_idx is not None else {}
+            if r_num is not None:
+                rk = str(r_num)
+                by_round[rk] = by_round.get(rk, 0) + 1
+            kills_out.append(
+                {
+                    "index": len(kills_out) + 1,
+                    "tick": tick,
+                    "round": r_num,
+                    "attacker_idx": a_idx,
+                    "attacker_name": str(att.get("name", "")),
+                    "attacker_steamid": str(att.get("steamid", "")),
+                    "victim_idx": v_idx,
+                    "victim_name": str(vic.get("name", "")) if v_idx is not None else None,
+                    "victim_steamid": str(vic.get("steamid", "")) if v_idx is not None else None,
+                }
+            )
+
+        return (
+            200,
+            {
+                "ok": True,
+                "total_kills": len(kills_out),
+                "by_round": by_round,
+                "kills": kills_out,
+            },
+        )
+
     def _dispatch_api_request(self, method: str, path: str, query: dict, payload: dict) -> tuple[int, dict]:
         if path == "/status" and method == "GET":
             return (200, self._build_status_payload())
+
+        if path == "/demo/rounds" and method == "GET":
+            return self._build_demo_rounds_payload()
+
+        if path == "/demo/kills" and method == "GET":
+            return self._build_demo_kills_payload(query)
 
         if path == "/settings":
             if method == "GET":
