@@ -514,7 +514,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v25:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v26:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -630,6 +630,248 @@ def _extract_match_info_from_rows(
         "team2": ordered[1][1],
         "score2": ordered[1][2],
     }
+
+
+def build_round_facts(
+    rounds: list[dict],
+    frames: list,
+    frame_ticks: list[int],
+    bomb_events: list[dict],
+    tickrate: float = 64.0,
+) -> list[dict]:
+    if not rounds:
+        return []
+    tr = max(1.0, float(tickrate))
+    n_rounds = len(rounds)
+    n_frames = len(frames)
+    plants_all = [
+        int(e["tick"])
+        for e in (bomb_events or [])
+        if e.get("type", "bomb_planted") == "bomb_planted"
+    ]
+    facts_out: list[dict] = []
+
+    for ri, r in enumerate(rounds):
+        r_start = int(r["start_tick"])
+        r_end = int(r["end_tick"])
+        fe = int(r.get("freeze_end_tick", r_start + 192))
+        re_act = r_end - 128
+        raw_end = max(r_start, re_act)
+
+        next_rs: int | None = None
+        if ri + 1 < n_rounds:
+            next_r = rounds[ri + 1]
+            next_fe = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
+            hint_nrs = r.get("next_round_start_tick")
+            if hint_nrs is not None and raw_end < int(hint_nrs) <= next_fe:
+                next_rs = int(hint_nrs)
+            elif n_frames > 0:
+                j0 = bisect.bisect_left(frame_ticks, raw_end)
+                j1 = bisect.bisect_right(frame_ticks, next_fe)
+                prev_map: dict[int, tuple[float, float, int]] | None = None
+                for fi in range(j0, min(j1, n_frames)):
+                    cur_map = {int(p[0]): (p[1], p[2], int(p[6])) for p in frames[fi][2]}
+                    if prev_map is not None:
+                        revives = 0
+                        teleports = 0
+                        for pid, (x, y, a) in cur_map.items():
+                            pm = prev_map.get(pid)
+                            if pm is None:
+                                continue
+                            px, py, pa = pm
+                            if pa == 0 and a == 1:
+                                revives += 1
+                            elif a == 1 and pa == 1 and (x - px) ** 2 + (y - py) ** 2 > 250.0 * 250.0:
+                                teleports += 1
+                        if revives >= 1 or teleports >= 2:
+                            next_rs = int(frames[fi][0])
+                            break
+                    prev_map = cur_map
+                if next_rs is None:
+                    next_rs = next_fe
+            else:
+                next_rs = next_fe
+
+        plant_tick: int | None = None
+        for pt in plants_all:
+            if fe <= pt <= re_act:
+                plant_tick = pt
+        ct_end = 0
+        t_end = 0
+        if n_frames > 0:
+            fi_end = min(n_frames - 1, max(0, bisect.bisect_right(frame_ticks, re_act + 12) - 1))
+            for p in frames[fi_end][2]:
+                if int(p[6]) == 1:
+                    tm = int(p[5])
+                    if tm == 3:
+                        ct_end += 1
+                    elif tm == 2:
+                        t_end += 1
+
+        if plant_tick is not None:
+            if (re_act - plant_tick) / tr >= 39.0:
+                winner, reason = 2, "exploded"
+            elif ct_end == 0:
+                winner, reason = 2, "t_elim_postplant"
+            else:
+                winner, reason = 3, "defused"
+        else:
+            if t_end == 0 and ct_end > 0:
+                winner, reason = 3, "ct_elim"
+            elif ct_end == 0 and t_end > 0:
+                winner, reason = 2, "t_elim"
+            elif ct_end > 0 and t_end > 0:
+                winner, reason = 3, "time_expired"
+            else:
+                winner, reason = 0, "unknown"
+
+        players_facts: dict[str, dict] = {}
+        if n_frames > 0:
+            scan_end = max(r_start, next_rs - 1) if next_rs is not None else r_end
+            re_act_save = max(r_start, re_act)
+            need_save_facts = (
+                ri + 1 < n_rounds
+                and re_act_save > fe + int(20.0 * tr)
+                and reason in ("exploded", "time_expired")
+            )
+            i0 = bisect.bisect_left(frame_ticks, min(r_start, fe))
+            i1 = min(n_frames, bisect.bisect_right(frame_ticks, max(scan_end, r_end, re_act_save + 16)))
+
+            seen_pids: set[int] = set()
+            prev_alive: dict[int, int] = {}
+            ever_alive: dict[int, bool] = {}
+            death_tick: dict[int, int] = {}
+
+            fe_team: dict[int, int] = {}
+            fe_prev_alive: dict[int, int] = {}
+            fe_ever_alive: dict[int, bool] = {}
+            fe_death_tick: dict[int, int] = {}
+
+            alive_team: dict[int, int] = {}
+            fallback_team: dict[int, int] = {}
+            last_alive_tick: dict[int, int] = {}
+            end_alive: dict[int, bool] = {}
+
+            en_outnumbered: dict[int, int] = {}
+            spot_ticks: dict[int, list[int]] = {}
+            last_spot: dict[int, int] = {}
+
+            for fi in range(i0, i1):
+                tk = int(frames[fi][0])
+                p_states = frames[fi][2]
+                in_scan = r_start <= tk <= scan_end
+                in_rend = r_start <= tk <= r_end
+                in_fe_win = fe <= tk <= re_act_save + 16
+                in_save_win = need_save_facts and (fe <= tk <= re_act_save)
+
+                present_al: dict[int, int] = {}
+                alive_counts: dict[int, int] = {}
+                alive_ids_by_team: dict[int, set[int]] = {}
+                spotters_by_team: dict[int, set[int]] = {}
+                if in_save_win:
+                    for p in p_states:
+                        if int(p[6]) == 1:
+                            pid_i = int(p[0])
+                            tm_i = int(p[5])
+                            alive_counts[tm_i] = alive_counts.get(tm_i, 0) + 1
+                            s_ids = alive_ids_by_team.get(tm_i)
+                            if s_ids is None:
+                                s_ids = set()
+                                alive_ids_by_team[tm_i] = s_ids
+                            s_ids.add(pid_i)
+                            if p[9]:
+                                sp_set = spotters_by_team.get(tm_i)
+                                if sp_set is None:
+                                    sp_set = set()
+                                    spotters_by_team[tm_i] = sp_set
+                                for sp_id in p[9]:
+                                    sp_set.add(int(sp_id))
+
+                for p in p_states:
+                    pid = int(p[0])
+                    tm = int(p[5])
+                    al = int(p[6])
+                    seen_pids.add(pid)
+                    if tm in (2, 3) and pid not in fallback_team:
+                        fallback_team[pid] = tm
+
+                    if in_scan:
+                        present_al[pid] = al
+                        if al == 1:
+                            ever_alive[pid] = True
+                        if prev_alive.get(pid) == 1 and al == 0 and pid not in death_tick:
+                            death_tick[pid] = tk
+
+                    if in_rend and al == 1:
+                        if tm in (2, 3) and pid not in alive_team:
+                            alive_team[pid] = tm
+                        last_alive_tick[pid] = tk
+                        if tk >= re_act_save - 16:
+                            end_alive[pid] = True
+
+                    if in_fe_win:
+                        if pid not in fe_team:
+                            fe_team[pid] = tm
+                        if al == 1:
+                            fe_ever_alive[pid] = True
+                        if fe_prev_alive.get(pid) == 1 and al == 0 and pid not in fe_death_tick:
+                            fe_death_tick[pid] = tk
+                        fe_prev_alive[pid] = al
+
+                    if in_save_win and al == 1:
+                        my_tm = fe_team[pid]
+                        if reason == "time_expired" and pid not in en_outnumbered:
+                            my_al = alive_counts.get(my_tm, 0)
+                            en_al = sum(c for k, c in alive_counts.items() if k != my_tm)
+                            if en_al >= 1 and ((en_al == 1 and my_al >= 2) or (en_al <= 2 and my_al >= en_al + 2)):
+                                en_outnumbered[pid] = tk
+                        if tk - last_spot.get(pid, -9999) >= 32:
+                            en_by_pov = any(pid in sp_set for k, sp_set in spotters_by_team.items() if k != my_tm)
+                            pov_by_en = False
+                            if p[9]:
+                                for sp_id in p[9]:
+                                    sp_i = int(sp_id)
+                                    if any(sp_i in ids for k, ids in alive_ids_by_team.items() if k != my_tm):
+                                        pov_by_en = True
+                                        break
+                            if en_by_pov or pov_by_en:
+                                spot_ticks.setdefault(pid, []).append(tk)
+                                last_spot[pid] = tk
+
+                if in_scan:
+                    for pid in seen_pids:
+                        prev_alive[pid] = present_al.get(pid, 0)
+
+            for pid in sorted(seen_pids):
+                pf: dict = {
+                    "team": alive_team.get(pid, fallback_team.get(pid, 0)),
+                    "fe_team": fe_team.get(pid, fallback_team.get(pid, 0)),
+                    "ever_alive": bool(ever_alive.get(pid, False)),
+                    "death_tick": death_tick.get(pid),
+                    "fe_ever_alive": bool(fe_ever_alive.get(pid, False)),
+                    "fe_death_tick": fe_death_tick.get(pid),
+                    "last_alive_tick": last_alive_tick.get(pid, -1),
+                    "end_alive": bool(end_alive.get(pid, False)),
+                }
+                if pid in en_outnumbered:
+                    pf["en_outnumbered_tick"] = en_outnumbered[pid]
+                if pid in spot_ticks:
+                    pf["spot_ticks"] = spot_ticks[pid]
+                players_facts[str(pid)] = pf
+
+        facts_out.append(
+            {
+                "winner": winner,
+                "reason": reason,
+                "plant_tick": plant_tick,
+                "ct_end": ct_end,
+                "t_end": t_end,
+                "next_round_start": next_rs,
+                "players": players_facts,
+            }
+        )
+
+    return facts_out
 
 
 def _write_cache_atomic(out_json: Path, payload: dict):
@@ -1737,6 +1979,7 @@ def parse_demo(
     has_voice = any(bool(ivs) for ivs in voice_intervals)
 
     c4_timeline = _collect_c4_timeline(c4_proc, sid_to_idx)
+    round_facts = build_round_facts(rounds, frames, frame_ticks, bomb_events, tickrate=64.0)
 
     default_pov_idx = players[0]["idx"] if players else 0
     payload = {
@@ -1747,6 +1990,7 @@ def parse_demo(
         "players": players,
         "default_pov_idx": default_pov_idx,
         "rounds": rounds,
+        "round_facts": round_facts,
         "bomb_events": bomb_events,
         "c4_timeline": c4_timeline,
         "frames": frames,
