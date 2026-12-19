@@ -137,6 +137,9 @@ STRAFE_TIME_DEFAULT = 2.0
 SYNC_OFFSET_TICKS_MIN = -8
 SYNC_OFFSET_TICKS_MAX = 8
 SYNC_OFFSET_TICKS_DEFAULT = 0
+TRUEVIEW_SYNC_DEFAULT = True
+TRUEVIEW_FALLBACK_PING_MS = 30.0
+TRUEVIEW_MAX_LEAD_TICKS = 16.0
 DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
     "rel_x": 0.022,
     "rel_y": 0.030,
@@ -431,6 +434,7 @@ DEFAULT_OVERLAY_CFG: dict[str, object] = {
     "stretch_43": False,
     "bg_alpha": 0.50,
     "sync_offset_ticks": SYNC_OFFSET_TICKS_DEFAULT,
+    "trueview_sync": TRUEVIEW_SYNC_DEFAULT,
     "key_enemies": "F7",
     "key_settings": "F8",
     "keys_enabled": True,
@@ -494,6 +498,7 @@ _OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
 
 _OVERLAY_BOOL_KEYS: tuple[str, ...] = (
     "radar_enabled",
+    "trueview_sync",
     "rotate",
     "always_centered",
     "square",
@@ -4086,6 +4091,22 @@ class RadarSettingsWindow(QWidget):
         sync_tip = "Shift all overlay drawing forward (+) or backward (-) in ticks."
         self.lbl_sync_name.setToolTip(sync_tip)
         self.sld_sync.setToolTip(sync_tip)
+
+        tv_row = QHBoxLayout()
+        tv_row.setSpacing(6)
+        self.chk_trueview_sync = _ToggleSwitch("TrueView Sync")
+        tv_tip = (
+            "Compensates radar POV movement for CS2 TrueView using player ping. "
+            "Keep this enabled when TrueView is active in the demo."
+        )
+        self.chk_trueview_sync.setToolTip(tv_tip)
+        self.lbl_trueview_val = QLabel("")
+        self.lbl_trueview_val.setProperty("class", "valLbl")
+        self.lbl_trueview_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_trueview_val.setToolTip(tv_tip)
+        tv_row.addWidget(self.chk_trueview_sync, 1)
+        tv_row.addWidget(self.lbl_trueview_val)
+        crd_l.addLayout(tv_row)
         pr_l.addWidget(card_r_disp)
 
         card_r_opts, cro_l = make_card("Map Options")
@@ -4111,6 +4132,7 @@ class RadarSettingsWindow(QWidget):
 
         for chk, key in (
             (self.chk_radar, "radar_enabled"),
+            (self.chk_trueview_sync, "trueview_sync"),
             (self.chk_rotate, "rotate"),
             (self.chk_centered, "always_centered"),
             (self.chk_square, "square"),
@@ -4441,6 +4463,7 @@ class RadarSettingsWindow(QWidget):
 
         for chk, key in (
             (self.chk_radar, "radar_enabled"),
+            (self.chk_trueview_sync, "trueview_sync"),
             (self.chk_rotate, "rotate"),
             (self.chk_centered, "always_centered"),
             (self.chk_square, "square"),
@@ -4460,6 +4483,8 @@ class RadarSettingsWindow(QWidget):
         radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
         for w in (
             self.mode_btn,
+            self.chk_trueview_sync,
+            self.lbl_trueview_val,
             self.lbl_hud_color,
             self.chk_rotate,
             self.chk_centered,
@@ -4598,13 +4623,30 @@ class RadarSettingsWindow(QWidget):
         self.sld_sync.setValue(so_val)
         self.sld_sync.blockSignals(False)
         self.lbl_sync_val.setText(f"+{so_val}t" if so_val > 0 else f"{so_val}t")
+        self._refresh_trueview_label()
+
+    def _refresh_trueview_label(self):
+        if bool(self.overlay.cfg.get("trueview_sync", TRUEVIEW_SYNC_DEFAULT)):
+            lead, ping = self.overlay._trueview_pov_lead_ticks()
+            if self.overlay._is_preview:
+                self.lbl_trueview_val.setText("Auto")
+            elif ping is not None:
+                self.lbl_trueview_val.setText(f"+{lead:.1f}t ({int(round(ping))}ms)")
+            else:
+                self.lbl_trueview_val.setText(f"+{lead:.1f}t")
+        else:
+            self.lbl_trueview_val.setText("Off")
 
     def _on_toggle(self, key: str, val: bool):
         if key == "radar_enabled":
             self.overlay.set_radar_enabled(val)
             return
         self.overlay.cfg[key] = val
-        if key == "stretch_43":
+        if key == "trueview_sync":
+            self.overlay._desktop_radar_sig = None
+            self.overlay.update()
+            self.refresh_labels()
+        elif key == "stretch_43":
             self.overlay._resize_by_height(self.overlay.radar_size())
             self.overlay.update()
         elif key == "keys_enabled":
@@ -4780,10 +4822,12 @@ class RadarSettingsWindow(QWidget):
         self.remote_panel.refresh_state()
         self.voice_panel.refresh_voice_ui()
         self.refresh_connection_status()
+        self._refresh_trueview_label()
 
     def refresh_info(self):
         self.remote_panel.refresh_info()
         self.refresh_connection_status()
+        self._refresh_trueview_label()
 
     def refresh_voice_ui(self):
         self.voice_panel.refresh_voice_ui()
@@ -7384,6 +7428,11 @@ class TruePovOverlay(QWidget):
             for p in self.players
             if isinstance(p.get("voice_slot"), int) and 0 <= int(p["voice_slot"]) < 64
         }
+        self._player_pings: dict[int, float] = {
+            int(p["idx"]): float(p["ping"])
+            for p in self.players
+            if isinstance(p.get("ping"), (int, float)) and 0.0 <= float(p["ping"]) <= 500.0
+        }
         self._voice_muted.clear()
         self._voice_solo.clear()
         self._voice_spectating_player = True
@@ -8764,6 +8813,8 @@ class TruePovOverlay(QWidget):
             self._halftime_skip = bool(self.cfg["halftime_skip"])
         if "sync_offset_ticks" in clean:
             self._last_frame_floor = -1
+        if "trueview_sync" in clean:
+            self._desktop_radar_sig = None
 
         if "key_enemies" in clean or "key_settings" in clean:
             self._register_hotkeys()
@@ -9096,14 +9147,20 @@ class TruePovOverlay(QWidget):
         gsi_phase: str = "",
         gsi_phase_ends_in: float = -1.0,
         gsi_phase_fresh: bool = False,
+        pos_change_ts: float = 0.0,
     ):
         pos_updated = False
         if pos_seq != self._last_pos_seq:
             self._last_pos_seq = pos_seq
             matched, _ = self._match_tick_from_gsi(gsi_live, gsi_phase, gsi_phase_ends_in, gsi_phase_fresh)
             if matched is not None:
+                anchor_ts = (
+                    pos_change_ts
+                    if (pos_change_ts > 0.0 and -0.05 <= (now - pos_change_ts) <= 0.25)
+                    else now
+                )
                 new_tick = self._frame_to_tick(matched)
-                dt_wall = (now - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
+                dt_wall = (anchor_ts - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
                 tick_diff = new_tick - self._anchor_tick
                 if 0.0 < tick_diff <= 32.0:
                     self._is_playing = True
@@ -9114,8 +9171,8 @@ class TruePovOverlay(QWidget):
                     self._is_playing = False
                 self.exact_frame = matched
                 self._anchor_tick = new_tick
-                self._anchor_ts = now
-                self._pos_match_ts = now
+                self._anchor_ts = anchor_ts
+                self._pos_match_ts = anchor_ts
                 pos_updated = True
 
         if timer_seq != self._last_timer_seq:
@@ -9135,9 +9192,13 @@ class TruePovOverlay(QWidget):
         pos_active = (now - self._pos_match_ts) < 0.20
         timer_active = (now - self._timer_alive_ts) < pause_timeout
         if self._is_playing and (pos_active or timer_active):
-            max_extrap = 2.5 if pos_active else max(10.0, 0.18 * self.tickrate * self._playback_rate)
+            max_extrap = (
+                max(6.0, 0.16 * self.tickrate * self._playback_rate)
+                if pos_active
+                else max(10.0, 0.18 * self.tickrate * self._playback_rate)
+            )
             self._exact_tick = self._anchor_tick + min(
-                max_extrap, (now - self._anchor_ts) * self.tickrate * self._playback_rate
+                max_extrap, max(0.0, now - self._anchor_ts) * self.tickrate * self._playback_rate
             )
             if self._frame_ticks:
                 self._exact_tick = min(float(self._frame_ticks[-1]), self._exact_tick)
@@ -9204,6 +9265,7 @@ class TruePovOverlay(QWidget):
             obs_sid = self.sync_state.observed_steamid
             gsi_live = self.sync_state.gsi_live_poses
             pos_seq = self.sync_state.gsi_pos_seq
+            pos_change_ts = self.sync_state.gsi_last_change_ts
             timer_seq = self.sync_state.gsi_timer_seq
             timer_delta_sec = self.sync_state.gsi_timer_delta_sec
             timer_wall_dt = self.sync_state.gsi_timer_wall_dt
@@ -9254,6 +9316,7 @@ class TruePovOverlay(QWidget):
                             gsi_phase,
                             gsi_phase_ends_in,
                             gsi_phase_fresh,
+                            pos_change_ts,
                         )
                     self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
                 else:
@@ -9304,6 +9367,7 @@ class TruePovOverlay(QWidget):
                 gsi_phase,
                 gsi_phase_ends_in,
                 gsi_phase_fresh,
+                pos_change_ts,
             )
 
         prev_rt = self._demo_render_ts
@@ -9404,6 +9468,7 @@ class TruePovOverlay(QWidget):
                 self.cfg.get("hud_color"),
                 self.cfg.get("radar_utility"),
                 self.cfg.get("radar_elev_arrows"),
+                bool(self.cfg.get("trueview_sync", TRUEVIEW_SYNC_DEFAULT)),
                 self._noise_circle,
                 round(self._lower_floor_blend, 3),
             )
@@ -9472,6 +9537,7 @@ class TruePovOverlay(QWidget):
                     self.cfg.get("hud_color"),
                     self.cfg.get("radar_utility"),
                     self.cfg.get("radar_elev_arrows"),
+                    bool(self.cfg.get("trueview_sync", TRUEVIEW_SYNC_DEFAULT)),
                     self._noise_circle,
                     round(self._lower_floor_blend, 3),
                 ),
@@ -9692,6 +9758,46 @@ class TruePovOverlay(QWidget):
         self.cfg["rel_size"] = new_h / max(1, ch)
         self.update()
 
+    def _trueview_pov_lead_ticks(self) -> tuple[float, float | None]:
+        if self._is_preview or not bool(self.cfg.get("trueview_sync", TRUEVIEW_SYNC_DEFAULT)):
+            return (0.0, None)
+        ping = self._player_pings.get(self.pov_idx)
+        eff_ping = ping if ping is not None else TRUEVIEW_FALLBACK_PING_MS
+        lead = max(0.0, min(TRUEVIEW_MAX_LEAD_TICKS, eff_ping * self.tickrate / 1000.0))
+        return (lead, ping)
+
+    def _interp_player_pose_at(self, tick: float, p_idx: int) -> tuple[float, float, float, float] | None:
+        if not self.frames:
+            return None
+        n = len(self.frames)
+        rf = max(0.0, min(float(n - 1), self._tick_to_frame(tick)))
+        idx1 = int(rf)
+        idx2 = min(n - 1, idx1 + 1)
+        u = rf - idx1
+        f1 = self.frames[idx1]
+        p1 = next((p for p in f1[2] if p[0] == p_idx), None)
+        if p1 is None or p1[6] != 1:
+            return None
+        if idx2 == idx1 or u <= 1e-4:
+            return (p1[1], p1[2], p1[3], p1[4])
+        p2 = next((p for p in self.frames[idx2][2] if p[0] == p_idx), None)
+        if p2 is None or p2[6] != 1 or (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 > 250.0 * 250.0:
+            return (p1[1], p1[2], p1[3], p1[4])
+        idx0 = idx1 - 1 if (idx1 > 0 and (f1[0] - self.frames[idx1 - 1][0]) <= 4) else idx1
+        idx3 = idx2 + 1 if (idx2 + 1 < n and (self.frames[idx2 + 1][0] - self.frames[idx2][0]) <= 4) else idx2
+        p0 = next((p for p in self.frames[idx0][2] if p[0] == p_idx), None) if idx0 != idx1 else None
+        if p0 is None or p0[6] != 1 or (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2 > 250.0 * 250.0:
+            p0 = p1
+        p3 = next((p for p in self.frames[idx3][2] if p[0] == p_idx), None) if idx3 != idx2 else None
+        if p3 is None or p3[6] != 1 or (p3[1] - p2[1]) ** 2 + (p3[2] - p2[2]) ** 2 > 250.0 * 250.0:
+            p3 = p2
+        return (
+            catmull_rom(p0[1], p1[1], p2[1], p3[1], u),
+            catmull_rom(p0[2], p1[2], p2[2], p3[2], u),
+            catmull_rom(p0[3], p1[3], p2[3], p3[3], u),
+            catmull_rom_angle(p0[4], p1[4], p2[4], p3[4], u),
+        )
+
     def _get_interp_frame(self):
         if not self.frames:
             return 0.0, []
@@ -9703,31 +9809,49 @@ class TruePovOverlay(QWidget):
         u = rf - idx1
         f1 = self.frames[idx1]
         if idx2 == idx1 or u <= 1e-4:
-            return rt, f1[2]
-        idx0 = idx1 - 1 if (idx1 > 0 and (f1[0] - self.frames[idx1 - 1][0]) <= 4) else idx1
-        idx3 = idx2 + 1 if (idx2 + 1 < n and (self.frames[idx2 + 1][0] - self.frames[idx2][0]) <= 4) else idx2
-        p2_map = {p[0]: p for p in self.frames[idx2][2]}
-        p0_map = {p[0]: p for p in self.frames[idx0][2]} if idx0 != idx1 else None
-        p3_map = {p[0]: p for p in self.frames[idx3][2]} if idx3 != idx2 else None
-        out = []
-        for p1 in f1[2]:
-            if p1[6] == 1:
-                p2 = p2_map.get(p1[0])
-                if p2 is not None and p2[6] == 1 and (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 <= 250.0 * 250.0:
-                    p0 = p0_map.get(p1[0]) if p0_map is not None else None
-                    if p0 is None or p0[6] != 1 or (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2 > 250.0 * 250.0:
-                        p0 = p1
-                    p3 = p3_map.get(p1[0]) if p3_map is not None else None
-                    if p3 is None or p3[6] != 1 or (p3[1] - p2[1]) ** 2 + (p3[2] - p2[2]) ** 2 > 250.0 * 250.0:
-                        p3 = p2
-                    row = list(p1)
-                    row[1] = catmull_rom(p0[1], p1[1], p2[1], p3[1], u)
-                    row[2] = catmull_rom(p0[2], p1[2], p2[2], p3[2], u)
-                    row[3] = catmull_rom(p0[3], p1[3], p2[3], p3[3], u)
-                    row[4] = catmull_rom_angle(p0[4], p1[4], p2[4], p3[4], u)
-                    out.append(row)
-                    continue
-            out.append(p1)
+            out = f1[2]
+            copied = False
+        else:
+            idx0 = idx1 - 1 if (idx1 > 0 and (f1[0] - self.frames[idx1 - 1][0]) <= 4) else idx1
+            idx3 = idx2 + 1 if (idx2 + 1 < n and (self.frames[idx2 + 1][0] - self.frames[idx2][0]) <= 4) else idx2
+            p2_map = {p[0]: p for p in self.frames[idx2][2]}
+            p0_map = {p[0]: p for p in self.frames[idx0][2]} if idx0 != idx1 else None
+            p3_map = {p[0]: p for p in self.frames[idx3][2]} if idx3 != idx2 else None
+            out = []
+            for p1 in f1[2]:
+                if p1[6] == 1:
+                    p2 = p2_map.get(p1[0])
+                    if p2 is not None and p2[6] == 1 and (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 <= 250.0 * 250.0:
+                        p0 = p0_map.get(p1[0]) if p0_map is not None else None
+                        if p0 is None or p0[6] != 1 or (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2 > 250.0 * 250.0:
+                            p0 = p1
+                        p3 = p3_map.get(p1[0]) if p3_map is not None else None
+                        if p3 is None or p3[6] != 1 or (p3[1] - p2[1]) ** 2 + (p3[2] - p2[2]) ** 2 > 250.0 * 250.0:
+                            p3 = p2
+                        row = list(p1)
+                        row[1] = catmull_rom(p0[1], p1[1], p2[1], p3[1], u)
+                        row[2] = catmull_rom(p0[2], p1[2], p2[2], p3[2], u)
+                        row[3] = catmull_rom(p0[3], p1[3], p2[3], p3[3], u)
+                        row[4] = catmull_rom_angle(p0[4], p1[4], p2[4], p3[4], u)
+                        out.append(row)
+                        continue
+                out.append(p1)
+            copied = True
+
+        tv_lead, _ = self._trueview_pov_lead_ticks()
+        if tv_lead > 1e-4 and self._frame_ticks:
+            pov_rt = max(float(self._frame_ticks[0]), min(float(self._frame_ticks[-1]), rt + tv_lead))
+            pov_pose = self._interp_player_pose_at(pov_rt, self.pov_idx)
+            if pov_pose is not None:
+                for i, p in enumerate(out):
+                    if p[0] == self.pov_idx:
+                        if p[6] == 1 and (pov_pose[0] - p[1]) ** 2 + (pov_pose[1] - p[2]) ** 2 <= 250.0 * 250.0:
+                            if not copied:
+                                out = list(out)
+                            row = list(p)
+                            row[1], row[2], row[3], row[4] = pov_pose
+                            out[i] = row
+                        break
         return rt, out
 
     def _world_to_map_px(self, x: float, y: float) -> tuple[float, float]:

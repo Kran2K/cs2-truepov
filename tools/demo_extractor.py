@@ -514,7 +514,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 def get_cache_path(dem_path: Path) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v24:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = hashlib.md5(f"v25:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -773,6 +773,7 @@ def parse_demo(
             "m_bStartedArming",
             "is_defusing",
             "flash_duration",
+            "ping",
         ]
     )
     _report_progress(progress_cb, 45, last_pct)
@@ -858,12 +859,16 @@ def parse_demo(
     scoped_col = _take_list(wanted_ticks_tbl.get("is_scoped"), sampled_indices, pa_idx)
     air_col = _take_list(wanted_ticks_tbl.get("is_airborne"), sampled_indices, pa_idx)
     user_ids_col = _take_list(wanted_ticks_tbl.get("user_id"), sampled_indices, pa_idx)
+    pings_col = _take_list(wanted_ticks_tbl.get("ping"), sampled_indices, pa_idx)
     _report_progress(progress_cb, 60, last_pct)
 
     players = []
     sid_to_idx: dict = {}
     slot_counts: list[dict[int, int]] = []
-    for sid_raw, name_raw, team_raw, uid_raw in zip(sids_col, names_col, teams_col, user_ids_col):
+    ping_counts: list[dict[int, int]] = []
+    for sid_raw, name_raw, team_raw, uid_raw, ping_raw in zip(
+        sids_col, names_col, teams_col, user_ids_col, pings_col
+    ):
         if sid_raw is None:
             continue
         p_idx = sid_to_idx.get(sid_raw)
@@ -884,6 +889,7 @@ def parse_demo(
                 }
             )
             slot_counts.append({})
+            ping_counts.append({})
         else:
             pl = players[p_idx]
             if name_raw is not None and name_raw != pl["name"] and name_raw == name_raw:
@@ -898,10 +904,32 @@ def parse_demo(
             if 0 <= uid_i < 64:
                 counts = slot_counts[p_idx]
                 counts[uid_i] = counts.get(uid_i, 0) + 1
+        if not _is_na(ping_raw):
+            try:
+                ping_i = int(round(float(ping_raw)))
+            except (TypeError, ValueError):
+                ping_i = -1
+            if 0 <= ping_i <= 500:
+                p_hist = ping_counts[p_idx]
+                p_hist[ping_i] = p_hist.get(ping_i, 0) + 1
 
     for p_idx, pl in enumerate(players):
         counts = slot_counts[p_idx]
         pl["voice_slot"] = max(counts, key=counts.get) if counts else -1
+        p_hist = ping_counts[p_idx]
+        total_pings = sum(p_hist.values())
+        if total_pings > 0:
+            target = (total_pings + 1) // 2
+            cum = 0
+            med_ping = 0
+            for pv, cnt in sorted(p_hist.items()):
+                cum += cnt
+                if cum >= target:
+                    med_ping = pv
+                    break
+            pl["ping"] = med_ping
+        else:
+            pl["ping"] = None
 
     init_teams = [pl["init_team"] for pl in players]
     frames = []
