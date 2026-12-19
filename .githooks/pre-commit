@@ -1,0 +1,39 @@
+#!/bin/sh
+set -e
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+case "$staged" in
+  *truepov_overlay.py*|*truepov_launcher.py*|*tools/web_overlay_server.py*|*tools/generate_openapi.py*)
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+
+PY=""
+PY_ARGS=""
+if [ -x ".venv/Scripts/python.exe" ]; then
+  PY=".venv/Scripts/python.exe"
+elif [ -x ".venv/bin/python" ]; then
+  PY=".venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+elif command -v python >/dev/null 2>&1; then
+  PY="python"
+elif command -v py >/dev/null 2>&1; then
+  PY="py"
+  PY_ARGS="-3"
+else
+  echo "pre-commit: Python not found; skipping openapi.yaml generation." >&2
+  exit 0
+fi
+
+if [ -n "$PY_ARGS" ]; then
+  "$PY" "$PY_ARGS" tools/generate_openapi.py
+else
+  "$PY" tools/generate_openapi.py
+fi
+
+if ! git diff --quiet -- openapi.yaml || ! git ls-files --error-unmatch openapi.yaml >/dev/null 2>&1; then
+  git add openapi.yaml
+fi

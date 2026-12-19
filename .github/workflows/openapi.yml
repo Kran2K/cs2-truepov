@@ -1,0 +1,71 @@
+name: OpenAPI Docs
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: gh-pages-api-docs
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check openapi.yaml is up to date
+        run: python tools/generate_openapi.py --check
+
+      - name: Validate openapi.yaml syntax
+        run: |
+          pip install --quiet pyyaml
+          python -c "import yaml; d = yaml.safe_load(open('openapi.yaml', encoding='utf-8')); assert d['openapi'] == '3.0.3'"
+
+  deploy-pages:
+    needs: verify
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Checkout gh-pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: _gh_pages
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Scalar API docs into api/
+        run: python tools/generate_openapi.py --docs-dir _gh_pages/api
+
+      - name: Commit and push api/ to gh-pages
+        working-directory: _gh_pages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add api/
+          if git diff --cached --quiet; then
+            echo "API docs are already up to date."
+          else
+            git commit -m "Update API docs"
+            git push origin gh-pages
+          fi

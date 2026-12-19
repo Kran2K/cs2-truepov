@@ -1,0 +1,1193 @@
+openapi: 3.0.3
+info:
+  title: "TruePOV Local HTTP API"
+  version: 1.0.0
+  description: |-
+    Local HTTP/JSON control, settings, telemetry, and Server-Sent Events (SSE) API exposed by the TruePOV launcher on `127.0.0.1:8766` (alongside CS2 Game State Integration on `POST /`).
+
+    ### Authentication & Security
+    - **Loopback only:** rejects non-loopback `Host` headers (`403`), browser requests containing `Origin` or `Sec-Fetch-Site` (`403`), and `OPTIONS` preflight requests (`403`).
+    - **Session token:** on startup, TruePOV writes a random token to `api_token` in the app folder (removed on clean exit). Pass it on every endpoint except `POST /` via `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>`.
+    - **Content-Type:** non-empty request bodies must send `Content-Type: application/json` (`415` otherwise).
+    - **Raw console gate:** the `netcon` `/control` action is disabled by default (`403`). Manually set `"allow_raw_netcon": true` in `launcher_config.json` and restart to enable (cannot be changed via API).
+    - **Cache header:** all API responses include `Cache-Control: no-store`.
+
+    ### Web Overlay (Browser Source)
+    Transparent Browser Source server on `http://127.0.0.1:8767` (also `/overlay`, WebSocket `/ws`, no API token required, streams up to 60 FPS).
+    Append `?layers=...` (comma-separated) to filter HUD elements across multiple OBS Browser Sources:
+
+    | ID | Layer | `?layers=` Aliases |
+    | --- | --- | --- |
+    | `0` | POV Radar | `0`, `radar` |
+    | `1` | Keystrokes | `1`, `keys`, `keystrokes` |
+    | `2` | Velocity / Strafe | `2`, `strafe`, `velocity` |
+    | `3` | Utility Hit (Flash / HE / Molotov) | `3`, `flash`, `utility_hit` |
+    | `4` | Voice Comms HUD | `4`, `voice` |
+    | `5` | Next Round / Auto-Skip banner | `5`, `next_round`, `skip` |
+    | `6` | Utility Chat | `6`, `nade_chat`, `utility_chat` |
+
+    Binary frames (little-endian): 6-byte header `<HHBB` (`canvas_w`, `canvas_h`, `visible_mask`, `updated_count`), followed by `updated_count` records `<BBhhHH` (`lid`, `has_pixels`, `x`, `y`, `w`, `h`) plus `w * h * 4` RGBA bytes when `has_pixels == 1`.
+servers:
+  - url: "http://127.0.0.1:8766"
+    description: "Local TruePOV launcher loopback server"
+security:
+  - BearerAuth: "[]"
+  - TokenHeaderAuth: "[]"
+paths:
+  /status:
+    get:
+      summary: "Get live state snapshot"
+      operationId: getStatus
+      description: "`demo` is `null` before a demo is loaded. `playback`, `player_lock`, and `voice` are `null` until the overlay is initialized. For push updates, use `GET /events`."
+      responses:
+        "200":
+          description: "Current launcher, CS2, demo, playback, player lock, voice, and web overlay snapshot"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/StatusResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+  /events:
+    get:
+      summary: "Subscribe to Server-Sent Events (SSE)"
+      operationId: streamEvents
+      description: |-
+        Stream real-time state changes over `text/event-stream`.
+
+        - Pass `?filter=round_changed,match_ended` to receive only selected event types (omit for all events).
+        - Pass `Last-Event-ID: <seq>` to replay buffered events (up to 64 recent events). Without it, an initial `status` event is emitted on connect.
+        - Idle connections receive `: keepalive` comment frames every 15 seconds.
+
+        | Event | Trigger | `data` Payload |
+        | --- | --- | --- |
+        | `status` | Initial snapshot on connect (when no `Last-Event-ID`) | Full `GET /status` object |
+        | `parse_progress` | Demo parsing start, progress, completion, or error | `{parsing, progress, demo_path, demo_ready, error}` |
+        | `cs2_state` | Launcher/CS2 connection or GSI activity/phase changes | `{watch_state, running, gsi_connected, netcon_connected, activity, gsi_phase, returned_to_menu_after_watch}` |
+        | `round_changed` | Active demo round changes | `{round, total_rounds, tick, round_start_tick, round_end_tick}` |
+        | `pov_changed` | Active POV player changes | `{pov_idx, pov_steamid, pov_name, pov_team, pov_alive}` |
+        | `skip_started` | Auto-skip countdown starts or switches target | `{active_skip}` |
+        | `skip_ended` | Auto-skip countdown ends or is cancelled | `{previous_mode}` |
+        | `match_ended` | Match reaches end or CS2 returns to menu | `{tick, round, total_rounds, returned_to_menu_after_watch}` |
+        | `web_overlay_clients` | Web Overlay WebSocket client count changes | `{running, url, clients}` |
+        | `settings_changed` | Settings updated or reset via HTTP API | `{launcher, overlay}` |
+      parameters:
+        - name: filter
+          in: query
+          required: false
+          description: "Comma-separated event names to include (omit for all events)."
+          schema:
+            type: string
+            example: "round_changed,skip_started,match_ended"
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: "Replay buffered events with sequence ID greater than this integer."
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: "SSE event stream"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "404":
+          "$ref": "#/components/responses/ErrorResponse"
+  /settings:
+    get:
+      summary: "Read all launcher and overlay settings"
+      operationId: getSettings
+      responses:
+        "200":
+          description: "Current launcher and overlay settings"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SettingsResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+    post:
+      summary: "Update launcher and/or overlay settings"
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SettingsUpdateRequest"
+            examples:
+              flat:
+                summary: "Flat top-level keys"
+                value:
+                  radar_scale: 0.55
+                  rotate: false
+                  radar_utility: true
+                  bg_alpha: 0.45
+                  hud_color: 12
+                  insecure: true
+              nested:
+                summary: "Nested launcher/overlay objects"
+                value:
+                  launcher:
+                    extra_args: "-novid -windowed"
+                  overlay:
+                    voice_mode: team
+                    player_lock_delay: 3
+                    halftime_skip: true
+      responses:
+        "200":
+          description: "Updated settings"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SettingsResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+      operationId: postSettings
+    patch:
+      summary: "Update launcher and/or overlay settings"
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SettingsUpdateRequest"
+            examples:
+              flat:
+                summary: "Flat top-level keys"
+                value:
+                  radar_scale: 0.55
+                  rotate: false
+                  radar_utility: true
+                  bg_alpha: 0.45
+                  hud_color: 12
+                  insecure: true
+              nested:
+                summary: "Nested launcher/overlay objects"
+                value:
+                  launcher:
+                    extra_args: "-novid -windowed"
+                  overlay:
+                    voice_mode: team
+                    player_lock_delay: 3
+                    halftime_skip: true
+      responses:
+        "200":
+          description: "Updated settings"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SettingsResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+      operationId: patchSettings
+    put:
+      summary: "Update launcher and/or overlay settings"
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SettingsUpdateRequest"
+            examples:
+              flat:
+                summary: "Flat top-level keys"
+                value:
+                  radar_scale: 0.55
+                  rotate: false
+                  radar_utility: true
+                  bg_alpha: 0.45
+                  hud_color: 12
+                  insecure: true
+              nested:
+                summary: "Nested launcher/overlay objects"
+                value:
+                  launcher:
+                    extra_args: "-novid -windowed"
+                  overlay:
+                    voice_mode: team
+                    player_lock_delay: 3
+                    halftime_skip: true
+      responses:
+        "200":
+          description: "Updated settings"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SettingsResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+      operationId: putSettings
+  /settings/reset_layout:
+    post:
+      summary: "Reset HUD layout to defaults"
+      operationId: resetLayout
+      description: "Resets layout keys: `rel_x`, `rel_y`, `rel_size`, `keys_rel_x`, `keys_rel_y`, `keys_scale`, `strafe_rel_x`, `strafe_rel_y`, `strafe_scale`, `strafe_width`, `flash_rel_x`, `flash_rel_y`, `flash_scale`, `next_round_rel_x`, `next_round_rel_y`, `next_round_scale`, `nade_chat_rel_x`, `nade_chat_rel_y`, `nade_chat_scale`, `voice_rel_x`, `voice_rel_y`, `voice_scale`."
+      responses:
+        "200":
+          description: "Settings after layout reset"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SettingsResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+  /settings/reset:
+    post:
+      summary: "Reset all overlay settings (and optionally launcher settings)"
+      operationId: resetSettings
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                launcher:
+                  type: boolean
+                  default: false
+                  description: "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir` and `allow_raw_netcon` are preserved)."
+      responses:
+        "200":
+          description: "Settings after reset"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SettingsResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+  /control:
+    post:
+      summary: "Execute a launcher, playback, player-lock, voice, or CS2 action"
+      operationId: postControl
+      description: |-
+        Execute a launcher, demo playback, player-lock, voice, or CS2 action.
+
+        Player queries (`lock_player`, `spec_player`, `voice`) resolve in order: exact SteamID64, exact case-insensitive name, or unique case-insensitive substring (`404` if unmatched or ambiguous).
+        Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, and `netcon` require an active CS2 `-netconport` connection (`409` if disconnected).
+
+        | Action | Parameters | Response (`200 OK`) |
+        | --- | --- | --- |
+        | `load` | `demo` (required), `watch`, `lock_player`, `minimize`, `focus` | `{ok, action, demo, queued_watch}` |
+        | `watch` | `lock_player`, `minimize` | `{ok, action, queued}` or `{ok, action, mode}` |
+        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
+        | `spec_player` | `player`/`steamid` (disables Player Lock if active) | `{ok, action, player}` |
+        | `jump_round` | `round` (1-based, clamped) or `delta` | `{ok, round, total_rounds}` |
+        | `jump_kill` | `kill` (1-based, clamped) or `delta` | `{ok, kill, total_kills}` |
+        | `jump_tick` | `tick` (`>= 1`) | `{ok, tick}` |
+        | `pause` / `resume` | — | `{ok, action, tick, round}` |
+        | `timescale` | `value` (`0.1`–`10.0`, clamped) | `{ok, value}` |
+        | `set_enemies` / `toggle_enemies` | `visible` (`bool`, for `set_enemies`) | `{ok, enemies_visible}` |
+        | `set_calib` / `toggle_calib` | `enabled` (`bool`, for `set_calib`) | `{ok, calib_mode}` |
+        | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
+        | `cancel_skip` | — | `{ok, cancelled}` |
+        | `skip_now` | — | `{ok}` |
+        | `reset_layout` | — | `SettingsResponse` |
+        | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
+        | `netcon` | `cmd` (requires `"allow_raw_netcon": true` in `launcher_config.json`) | `{ok, cmd}` |
+        | `disconnect` / `quit_cs2` | — | `{ok, action}` |
+        | `focus` / `restore` | — | `{ok, action}` |
+        | `minimize` | — | `{ok, action}` |
+        | `quit` | — | `{ok, action}` |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ControlRequest"
+            examples:
+              load_and_watch:
+                summary: "Load demo, lock player, and watch"
+                value:
+                  action: load
+                  demo: "C:\\demos\\match.dem"
+                  lock_player: PlayerName
+                  watch: true
+                  minimize: true
+              jump_round:
+                summary: "Jump to round 12"
+                value:
+                  action: jump_round
+                  round: 12
+              timescale:
+                summary: "Set playback speed"
+                value:
+                  action: timescale
+                  value: 2.0
+              voice:
+                summary: "Configure voice mixer"
+                value:
+                  action: voice
+                  mode: team
+                  mute:
+                    - PlayerA
+                  solo: "76561198000000000"
+      responses:
+        "200":
+          description: "Action result payload"
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                additionalProperties: true
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
+        "401":
+          "$ref": "#/components/responses/ErrorResponse"
+        "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "409":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+    TokenHeaderAuth:
+      type: apiKey
+      in: header
+      name: X-TruePOV-Token
+  responses:
+    ErrorResponse:
+      description: "Error response"
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorResponse"
+  schemas:
+    ErrorResponse:
+      type: object
+      required:
+        - ok
+        - error
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - false
+        error:
+          type: string
+        errors:
+          type: array
+          items:
+            type: string
+          description: "Present on multi-field validation failures (400)."
+    StatusResponse:
+      type: object
+      required:
+        - ok
+        - version
+        - launcher
+        - cs2
+        - demo
+        - playback
+        - player_lock
+        - voice
+        - web_overlay
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        version:
+          type: string
+        launcher:
+          "$ref": "#/components/schemas/LauncherStatus"
+        cs2:
+          "$ref": "#/components/schemas/Cs2Status"
+        demo:
+          allOf:
+            - "$ref": "#/components/schemas/DemoStatus"
+          nullable: true
+        playback:
+          allOf:
+            - "$ref": "#/components/schemas/PlaybackStatus"
+          nullable: true
+        player_lock:
+          allOf:
+            - "$ref": "#/components/schemas/PlayerLockStatus"
+          nullable: true
+        voice:
+          allOf:
+            - "$ref": "#/components/schemas/VoiceStatus"
+          nullable: true
+        web_overlay:
+          "$ref": "#/components/schemas/WebOverlayStatus"
+    LauncherStatus:
+      type: object
+      properties:
+        watch_state:
+          type: string
+          enum:
+            - idle
+            - launching
+            - connected
+            - watching
+        status_text:
+          type: string
+        parsing:
+          type: boolean
+        parse_progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        parse_error:
+          type: string
+          nullable: true
+        demo_ready:
+          type: boolean
+        demo_path:
+          type: string
+          nullable: true
+        raw_demo_path:
+          type: string
+          nullable: true
+        cache_json_path:
+          type: string
+          nullable: true
+        overlay_visible:
+          type: boolean
+        window_visible:
+          type: boolean
+        window_minimized:
+          type: boolean
+        pending_watch:
+          type: boolean
+        returned_to_menu_after_watch:
+          type: boolean
+    Cs2Window:
+      type: object
+      properties:
+        x:
+          type: integer
+        "y":
+          type: integer
+        width:
+          type: integer
+        height:
+          type: integer
+        focused:
+          type: boolean
+    Cs2Status:
+      type: object
+      properties:
+        running:
+          type: boolean
+        gsi_connected:
+          type: boolean
+        netcon_connected:
+          type: boolean
+        activity:
+          type: string
+        gsi_phase:
+          type: string
+        gsi_phase_ends_in:
+          type: number
+          nullable: true
+        observed_steamid:
+          type: string
+        window:
+          allOf:
+            - "$ref": "#/components/schemas/Cs2Window"
+          nullable: true
+    DemoPlayer:
+      type: object
+      properties:
+        idx:
+          type: integer
+        name:
+          type: string
+        steamid:
+          type: string
+        init_team:
+          type: integer
+          description: "2 = T, 3 = CT, 0 = unknown"
+    DemoStatus:
+      type: object
+      properties:
+        is_preview:
+          type: boolean
+        map_name:
+          type: string
+        tickrate:
+          type: number
+        total_rounds:
+          type: integer
+        has_voice:
+          type: boolean
+        has_keystrokes:
+          type: boolean
+        players:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DemoPlayer"
+    ActiveSkip:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - death_skip
+            - save_skip
+            - enemy_save_skip
+            - halftime_skip
+            - match_end_pause
+        label:
+          type: string
+        target_round:
+          type: integer
+        target_tick:
+          type: integer
+        remaining_sec:
+          type: number
+    PlaybackStatus:
+      type: object
+      properties:
+        tick:
+          type: integer
+        total_ticks:
+          type: integer
+        progress:
+          type: number
+          minimum: 0
+          maximum: 1
+        round:
+          type: integer
+          nullable: true
+        total_rounds:
+          type: integer
+        round_start_tick:
+          type: integer
+          nullable: true
+        round_end_tick:
+          type: integer
+          nullable: true
+        is_playing:
+          type: boolean
+        playback_rate:
+          type: number
+        pov_idx:
+          type: integer
+        pov_steamid:
+          type: string
+        pov_name:
+          type: string
+        pov_team:
+          type: integer
+          description: "2 = T, 3 = CT, 0 = unknown"
+        pov_alive:
+          type: boolean
+          nullable: true
+        enemies_visible:
+          type: boolean
+        calib_mode:
+          type: boolean
+        active_skip:
+          allOf:
+            - "$ref": "#/components/schemas/ActiveSkip"
+          nullable: true
+        final_round_paused:
+          type: boolean
+        match_ended:
+          type: boolean
+    PlayerLockStatus:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        target_steamid:
+          type: string
+        target_name:
+          type: string
+        death_delay:
+          type: integer
+        round_lead:
+          oneOf:
+            - type: string
+              enum:
+                - auto
+            - type: integer
+              minimum: 0
+              maximum: 20
+        save_skip:
+          type: boolean
+        enemy_save_skip:
+          type: boolean
+        halftime_skip:
+          type: boolean
+        kill_current:
+          type: integer
+          nullable: true
+        kill_total:
+          type: integer
+    ActiveSpeaker:
+      type: object
+      properties:
+        idx:
+          type: integer
+        name:
+          type: string
+        steamid:
+          type: string
+        team:
+          type: integer
+        alive:
+          type: boolean
+        is_pov:
+          type: boolean
+        is_enemy_reaction:
+          type: boolean
+        place:
+          type: string
+    VoiceStatus:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - "off"
+            - team
+            - all
+        hud_enabled:
+          type: boolean
+        enemy_reaction:
+          type: boolean
+        enemy_reaction_sec:
+          type: integer
+        muted_steamids:
+          type: array
+          items:
+            type: string
+        solo_steamids:
+          type: array
+          items:
+            type: string
+        active_speakers:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ActiveSpeaker"
+    WebOverlayStatus:
+      type: object
+      properties:
+        running:
+          type: boolean
+        url:
+          type: string
+        clients:
+          type: integer
+    LauncherSettings:
+      type: object
+      properties:
+        insecure:
+          type: boolean
+          default: true
+          description: "Pass `-insecure` when launching CS2."
+        extra_args:
+          type: string
+          default: ""
+          description: "Extra CS2 launch arguments."
+        last_demo_dir:
+          type: string
+          readOnly: true
+          default: ""
+          description: "Last directory used when opening a demo (read-only via API)."
+    OverlaySettings:
+      type: object
+      properties:
+        rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.022
+          description: "Radar X position as fraction of CS2 client width."
+        rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.03
+          description: "Radar Y position as fraction of CS2 client height."
+        rel_size:
+          type: number
+          minimum: 0.1
+          maximum: 0.9
+          default: 0.324074
+          description: "Radar size as fraction of CS2 client height."
+        keys_rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.77
+          description: "Keystrokes X position as fraction of CS2 client width."
+        keys_rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.745
+          description: "Keystrokes Y position as fraction of CS2 client height."
+        keys_scale:
+          type: number
+          minimum: 0.5
+          maximum: 1.8
+          default: 1.0
+          description: "Keystrokes widget scale multiplier."
+        strafe_rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.435
+          description: "Velocity/strafe X position as fraction of CS2 client width."
+        strafe_rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.855
+          description: "Velocity/strafe Y position as fraction of CS2 client height."
+        strafe_scale:
+          type: number
+          minimum: 0.5
+          maximum: 1.8
+          default: 1.0
+          description: "Velocity/strafe widget scale multiplier."
+        strafe_width:
+          type: integer
+          minimum: 200
+          maximum: 800
+          default: 248
+          description: "Velocity/strafe widget width in pixels."
+        flash_rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.45
+          description: "Utility hit X position as fraction of CS2 client width."
+        flash_rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.695
+          description: "Utility hit Y position as fraction of CS2 client height."
+        flash_scale:
+          type: number
+          minimum: 0.5
+          maximum: 1.8
+          default: 1.0
+          description: "Utility hit widget scale multiplier."
+        next_round_rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.83
+          description: "Next round banner X position as fraction of CS2 client width."
+        next_round_rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.875
+          description: "Next round banner Y position as fraction of CS2 client height."
+        next_round_scale:
+          type: number
+          minimum: 0.5
+          maximum: 1.8
+          default: 1.0
+          description: "Next round banner scale multiplier."
+        nade_chat_rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.014
+          description: "Utility chat X position as fraction of CS2 client width."
+        nade_chat_rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.835
+          description: "Utility chat Y position as fraction of CS2 client height."
+        nade_chat_scale:
+          type: number
+          minimum: 0.5
+          maximum: 1.8
+          default: 1.0
+          description: "Utility chat widget scale multiplier."
+        voice_rel_x:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.014
+          description: "Voice HUD X position as fraction of CS2 client width."
+        voice_rel_y:
+          type: number
+          minimum: -0.5
+          maximum: 1.5
+          default: 0.69
+          description: "Voice HUD Y position as fraction of CS2 client height."
+        voice_scale:
+          type: number
+          minimum: 0.5
+          maximum: 1.8
+          default: 1.0
+          description: "Voice HUD scale multiplier."
+        radar_scale:
+          type: number
+          minimum: 0.25
+          maximum: 1.0
+          default: 0.4
+          description: "Radar map zoom scale."
+        icon_scale:
+          type: number
+          minimum: 0.4
+          maximum: 1.4
+          default: 1.0
+          description: "Radar player and utility icon scale."
+        radar_enabled:
+          type: boolean
+          default: true
+          description: "Enable POV radar overlay."
+        rotate:
+          type: boolean
+          default: true
+          description: "Rotate radar with player view angle."
+        always_centered:
+          type: boolean
+          default: true
+          description: "Keep active POV player centered on the radar."
+        square:
+          type: boolean
+          default: false
+          description: "Use square radar background shape."
+        stretch_43:
+          type: boolean
+          default: false
+          description: "Match 4:3 stretched aspect ratio."
+        bg_alpha:
+          type: number
+          minimum: 0.1
+          maximum: 0.95
+          default: 0.5
+          description: "Radar background opacity."
+        sync_offset_ticks:
+          type: integer
+          minimum: -8
+          maximum: 8
+          default: 0
+          description: "Manual tick sync offset."
+        trueview_sync:
+          type: boolean
+          default: true
+          description: "Sync radar with CS2 TrueView lead compensation."
+        key_enemies:
+          type: string
+          default: F7
+          description: "Hotkey to toggle enemy visibility on radar."
+        key_settings:
+          type: string
+          default: F8
+          description: "Hotkey to toggle settings, demo remote, and layout edit mode."
+        keys_enabled:
+          type: boolean
+          default: true
+          description: "Show keystrokes overlay."
+        keys_style:
+          type: string
+          enum:
+            - classic
+            - mouse
+            - wide
+            - compact
+            - stacked
+            - minimal
+          default: classic
+          description: "Keystrokes widget layout style."
+        strafe_enabled:
+          type: boolean
+          default: true
+          description: "Show velocity/strafe overlay."
+        strafe_style:
+          type: string
+          enum:
+            - gauge
+            - graph
+          default: gauge
+          description: "Velocity/strafe widget display mode."
+        hud_alpha:
+          type: number
+          minimum: 0.15
+          maximum: 0.95
+          default: 0.6
+          description: "Shared HUD widget background opacity."
+        strafe_window_sec:
+          type: number
+          minimum: 0.5
+          maximum: 10.0
+          default: 2.0
+          description: "History window in seconds for the strafe graph."
+        radar_utility:
+          type: boolean
+          default: false
+          description: "Show smokes, molotovs, and grenades on radar."
+        radar_elev_arrows:
+          type: boolean
+          default: false
+          description: "Show elevation indicator arrows on radar icons."
+        flash_enabled:
+          type: boolean
+          default: true
+          description: "Show enemy utility hit indicator."
+        next_round_enabled:
+          type: boolean
+          default: true
+          description: "Show auto-skip / next round countdown banner."
+        nade_chat_enabled:
+          type: boolean
+          default: true
+          description: "Show simulated team utility radio chat."
+        voice_mode:
+          type: string
+          enum:
+            - "off"
+            - team
+            - all
+          default: team
+          description: "Demo voice chat playback filter."
+        voice_hud_enabled:
+          type: boolean
+          default: true
+          description: "Show active voice speakers HUD."
+        voice_enemy_reaction:
+          type: boolean
+          default: false
+          description: "Briefly unmute enemies killed by the active POV player."
+        voice_enemy_reaction_sec:
+          type: integer
+          minimum: 1
+          maximum: 15
+          default: 3
+          description: "Enemy reaction unmute duration in seconds."
+        hud_color:
+          type: integer
+          enum:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            - 5
+            - 6
+            - 7
+            - 8
+            - 9
+            - 10
+            - 11
+            - 12
+          default: 1
+          description: "HUD color preset ID. (0 = Team Color, 1 = White, 2 = Bright White, 3 = Light Blue, 4 = Blue, 5 = Purple, 6 = Red, 7 = Orange, 8 = Yellow, 9 = Green, 10 = Aqua, 11 = Pink, 12 = Player Color)."
+        player_lock_delay:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: "Seconds to wait after the locked player dies before skipping."
+        player_lock_round_lead:
+          oneOf:
+            - type: string
+              enum:
+                - auto
+            - type: integer
+              minimum: 0
+              maximum: 20
+          default: auto
+          description: "Seconds before round start to jump to ('auto' jumps 1s before first voice comm, else 3s)."
+        player_lock_save_skip:
+          type: boolean
+          default: true
+          description: "Auto-skip save rounds for the locked player's team."
+        player_lock_enemy_save_skip:
+          type: boolean
+          default: true
+          description: "Auto-skip enemy save rounds."
+        halftime_skip:
+          type: boolean
+          default: true
+          description: "Auto-skip halftime intermission."
+    SettingsResponse:
+      type: object
+      required:
+        - ok
+        - launcher
+        - overlay
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        launcher:
+          "$ref": "#/components/schemas/LauncherSettings"
+        overlay:
+          "$ref": "#/components/schemas/OverlaySettings"
+    SettingsUpdateRequest:
+      type: object
+      description: "Accepts either nested `launcher`/`overlay` objects or flat top-level keys."
+      properties:
+        launcher:
+          type: object
+          properties:
+            insecure:
+              type: boolean
+            extra_args:
+              type: string
+        overlay:
+          "$ref": "#/components/schemas/OverlaySettings"
+      additionalProperties: true
+    ControlRequest:
+      type: object
+      required:
+        - action
+      properties:
+        action:
+          type: string
+          enum:
+            - load
+            - watch
+            - lock_player
+            - spec_player
+            - jump_round
+            - jump_kill
+            - jump_tick
+            - pause
+            - resume
+            - timescale
+            - set_enemies
+            - toggle_enemies
+            - set_calib
+            - toggle_calib
+            - voice
+            - cancel_skip
+            - skip_now
+            - reset_layout
+            - reset_settings
+            - netcon
+            - disconnect
+            - quit_cs2
+            - focus
+            - restore
+            - minimize
+            - quit
+        demo:
+          type: string
+        watch:
+          type: boolean
+        lock_player:
+          type: string
+        minimize:
+          type: boolean
+        focus:
+          type: boolean
+        enabled:
+          type: boolean
+        player:
+          type: string
+        steamid:
+          type: string
+        round:
+          type: integer
+        kill:
+          type: integer
+        delta:
+          type: integer
+        tick:
+          type: integer
+          minimum: 1
+        value:
+          type: number
+          minimum: 0.1
+          maximum: 10.0
+        visible:
+          type: boolean
+        launcher:
+          type: boolean
+        cmd:
+          type: string
+      additionalProperties: true
