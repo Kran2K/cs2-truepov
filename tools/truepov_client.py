@@ -1,0 +1,396 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Iterator
+
+DEFAULT_API_URL = "http://127.0.0.1:8766"
+
+
+class TruePOVError(RuntimeError):
+    def __init__(self, status: int, message: str, errors: list[str] | None = None):
+        super().__init__(message)
+        self.status = int(status)
+        self.message = str(message)
+        self.errors = list(errors) if errors else []
+
+
+def _default_app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def _discover_api_info(app_dir: Path) -> tuple[str | None, Path | None]:
+    info_path = app_dir / "api_info.json"
+    if not info_path.is_file():
+        return (None, None)
+    try:
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        if isinstance(info, dict):
+            api_url = str(info["api_url"]).strip() if info.get("api_url") else None
+            tok_path = Path(str(info["token_path"])) if info.get("token_path") else None
+            return (api_url, tok_path)
+    except Exception:
+        pass
+    return (None, None)
+
+
+class TruePOVClient:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        token: str | None = None,
+        *,
+        app_dir: Path | str | None = None,
+        timeout: float = 10.0,
+    ):
+        root = Path(app_dir) if app_dir is not None else _default_app_dir()
+        discovered_url, discovered_token_path = _discover_api_info(root)
+
+        env_url = os.environ.get("TRUEPOV_API_URL", "").strip()
+        self.base_url = (base_url or env_url or discovered_url or DEFAULT_API_URL).rstrip("/")
+
+        if token is not None:
+            self.token = token.strip()
+        else:
+            env_tok = os.environ.get("TRUEPOV_API_TOKEN", "").strip()
+            if env_tok:
+                self.token = env_tok
+            else:
+                tok_path = discovered_token_path or (root / "api_token")
+                self.token = tok_path.read_text(encoding="utf-8").strip() if tok_path.is_file() else ""
+
+        self.timeout = float(timeout)
+
+    def _headers(self, *, json_body: bool = False) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if json_body:
+            headers["Content-Type"] = "application/json"
+        return headers
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: dict[str, object] | None = None,
+        payload: dict | None = None,
+    ) -> dict:
+        url = f"{self.base_url}{path}"
+        if query:
+            clean_q = {k: str(v) for k, v in query.items() if v is not None and str(v) != ""}
+            if clean_q:
+                url = f"{url}?{urllib.parse.urlencode(clean_q)}"
+        data: bytes | None = None
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers=self._headers(json_body=data is not None),
+            method=method.upper(),
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw)
+                msg = str(body.get("error") or f"HTTP {e.code}")
+                errs = body.get("errors") if isinstance(body.get("errors"), list) else None
+            except Exception:
+                msg = raw.strip() or f"HTTP {e.code}"
+                errs = None
+            raise TruePOVError(e.code, msg, errs) from None
+
+    def status(self) -> dict:
+        return self._request_json("GET", "/status")
+
+    def demo_rounds(self) -> dict:
+        return self._request_json("GET", "/demo/rounds")
+
+    def demo_kills(self, player: str | None = None, round_num: int | None = None) -> dict:
+        return self._request_json("GET", "/demo/kills", query={"player": player, "round": round_num})
+
+    def get_settings(self) -> dict:
+        return self._request_json("GET", "/settings")
+
+    def update_settings(self, updates: dict) -> dict:
+        return self._request_json("POST", "/settings", payload=updates)
+
+    def reset_layout(self) -> dict:
+        return self._request_json("POST", "/settings/reset_layout", payload={})
+
+    def reset_settings(self, *, launcher: bool = False) -> dict:
+        return self._request_json("POST", "/settings/reset", payload={"launcher": bool(launcher)})
+
+    def list_presets(self) -> dict:
+        return self._request_json("GET", "/presets")
+
+    def save_preset(self, name: str, settings: dict | None = None) -> dict:
+        body: dict = {"name": name}
+        if settings is not None:
+            body["settings"] = settings
+        return self._request_json("POST", "/presets", payload=body)
+
+    def apply_preset(self, name: str) -> dict:
+        encoded = urllib.parse.quote(name, safe="")
+        return self._request_json("POST", f"/presets/{encoded}/apply", payload={})
+
+    def delete_preset(self, name: str) -> dict:
+        encoded = urllib.parse.quote(name, safe="")
+        return self._request_json("DELETE", f"/presets/{encoded}")
+
+    def control(self, action: str, **params) -> dict:
+        payload = {"action": action, **params}
+        return self._request_json("POST", "/control", payload=payload)
+
+    def load(
+        self,
+        demo: str | Path,
+        *,
+        watch: bool = False,
+        lock_player: str | None = None,
+        minimize: bool = False,
+        focus: bool = True,
+    ) -> dict:
+        params: dict[str, object] = {"demo": str(demo), "watch": bool(watch), "minimize": bool(minimize), "focus": bool(focus)}
+        if lock_player:
+            params["lock_player"] = lock_player
+        return self.control("load", **params)
+
+    def watch(self, *, lock_player: str | None = None, minimize: bool = False) -> dict:
+        params: dict[str, object] = {"minimize": bool(minimize)}
+        if lock_player:
+            params["lock_player"] = lock_player
+        return self.control("watch", **params)
+
+    def lock_player(self, player: str | None = None, *, enabled: bool = True, **rules) -> dict:
+        params: dict[str, object] = {"enabled": bool(enabled), **rules}
+        if player is not None:
+            params["player"] = player
+        return self.control("lock_player", **params)
+
+    def spec_player(self, player: str) -> dict:
+        return self.control("spec_player", player=player)
+
+    def jump_round(self, round_num: int | None = None, *, delta: int = 1) -> dict:
+        if round_num is not None:
+            return self.control("jump_round", round=int(round_num))
+        return self.control("jump_round", delta=int(delta))
+
+    def jump_kill(self, kill_num: int | None = None, *, delta: int = 1) -> dict:
+        if kill_num is not None:
+            return self.control("jump_kill", kill=int(kill_num))
+        return self.control("jump_kill", delta=int(delta))
+
+    def jump_tick(self, tick: int) -> dict:
+        return self.control("jump_tick", tick=int(tick))
+
+    def pause(self) -> dict:
+        return self.control("pause")
+
+    def resume(self) -> dict:
+        return self.control("resume")
+
+    def timescale(self, value: float) -> dict:
+        return self.control("timescale", value=float(value))
+
+    def set_enemies(self, visible: bool) -> dict:
+        return self.control("set_enemies", visible=bool(visible))
+
+    def toggle_enemies(self) -> dict:
+        return self.control("toggle_enemies")
+
+    def set_calib(self, enabled: bool) -> dict:
+        return self.control("set_calib", enabled=bool(enabled))
+
+    def toggle_calib(self) -> dict:
+        return self.control("toggle_calib")
+
+    def voice(self, **params) -> dict:
+        return self.control("voice", **params)
+
+    def cancel_skip(self) -> dict:
+        return self.control("cancel_skip")
+
+    def skip_now(self) -> dict:
+        return self.control("skip_now")
+
+    def openapi_yaml(self) -> str:
+        req = urllib.request.Request(
+            f"{self.base_url}/openapi.yaml",
+            headers=self._headers(json_body=False),
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw)
+                msg = str(body.get("error") or f"HTTP {e.code}")
+            except Exception:
+                msg = raw.strip() or f"HTTP {e.code}"
+            raise TruePOVError(e.code, msg) from None
+
+    def events(
+        self,
+        filters: list[str] | tuple[str, ...] | None = None,
+        *,
+        last_event_id: int | None = None,
+        timeout: float | None = 30.0,
+    ) -> Iterator[tuple[int | None, str, dict]]:
+        url = f"{self.base_url}/events"
+        if filters:
+            url = f"{url}?{urllib.parse.urlencode({'filter': ','.join(filters)})}"
+        headers = self._headers(json_body=False)
+        if last_event_id is not None:
+            headers["Last-Event-ID"] = str(int(last_event_id))
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                ev_id: int | None = None
+                ev_name = "message"
+                data_lines: list[str] = []
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if line == "":
+                        if data_lines:
+                            raw_data = "\n".join(data_lines)
+                            try:
+                                parsed = json.loads(raw_data)
+                            except Exception:
+                                parsed = {"raw": raw_data}
+                            yield (ev_id, ev_name, parsed)
+                        ev_id = None
+                        ev_name = "message"
+                        data_lines = []
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if line.startswith("id:"):
+                        try:
+                            ev_id = int(line[3:].strip())
+                        except ValueError:
+                            ev_id = None
+                    elif line.startswith("event:"):
+                        ev_name = line[6:].strip() or "message"
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip(" "))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw)
+                msg = str(body.get("error") or f"HTTP {e.code}")
+            except Exception:
+                msg = raw.strip() or f"HTTP {e.code}"
+            raise TruePOVError(e.code, msg) from None
+
+
+def _print_json(obj: object) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="truepov_client", description="CLI client for the TruePOV Local HTTP API.")
+    parser.add_argument("--url", default=None, help="Override API base URL")
+    parser.add_argument("--token", default=None, help="Override API bearer token")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show live status snapshot")
+    sub.add_parser("rounds", help="List demo rounds metadata")
+
+    p_kills = sub.add_parser("kills", help="List demo kills metadata")
+    p_kills.add_argument("--player", default=None, help="Filter by player name or SteamID")
+    p_kills.add_argument("--round", dest="round_num", type=int, default=None, help="Filter by 1-based round number")
+
+    p_settings = sub.add_parser("settings", help="Read or update settings")
+    p_settings.add_argument("--set", dest="set_json", default=None, help="JSON object of settings to update")
+
+    p_presets = sub.add_parser("presets", help="Manage settings presets")
+    p_presets.add_argument("action", nargs="?", default="list", choices=["list", "save", "apply", "delete"])
+    p_presets.add_argument("name", nargs="?", default=None)
+
+    p_load = sub.add_parser("load", help="Load a demo file")
+    p_load.add_argument("demo")
+    p_load.add_argument("--watch", action="store_true")
+    p_load.add_argument("--lock-player", dest="lock_player", default=None)
+    p_load.add_argument("--minimize", action="store_true")
+
+    p_watch = sub.add_parser("watch", help="Launch CS2 for the loaded demo")
+    p_watch.add_argument("--lock-player", dest="lock_player", default=None)
+    p_watch.add_argument("--minimize", action="store_true")
+
+    p_ctl = sub.add_parser("control", help="Send a raw /control action")
+    p_ctl.add_argument("action")
+    p_ctl.add_argument("--params", default="{}", help="JSON object of extra action parameters")
+
+    p_ev = sub.add_parser("events", help="Stream Server-Sent Events (SSE)")
+    p_ev.add_argument("--filter", default=None, help="Comma-separated event names")
+    p_ev.add_argument("--last-event-id", dest="last_event_id", type=int, default=None)
+
+    args = parser.parse_args(argv)
+    client = TruePOVClient(base_url=args.url, token=args.token)
+
+    try:
+        if args.cmd == "status":
+            _print_json(client.status())
+        elif args.cmd == "rounds":
+            _print_json(client.demo_rounds())
+        elif args.cmd == "kills":
+            _print_json(client.demo_kills(player=args.player, round_num=args.round_num))
+        elif args.cmd == "settings":
+            if args.set_json is not None:
+                _print_json(client.update_settings(json.loads(args.set_json)))
+            else:
+                _print_json(client.get_settings())
+        elif args.cmd == "presets":
+            if args.action == "list":
+                _print_json(client.list_presets())
+            elif not args.name:
+                print(f"Preset name required for '{args.action}'", file=sys.stderr)
+                return 2
+            elif args.action == "save":
+                _print_json(client.save_preset(args.name))
+            elif args.action == "apply":
+                _print_json(client.apply_preset(args.name))
+            elif args.action == "delete":
+                _print_json(client.delete_preset(args.name))
+        elif args.cmd == "load":
+            _print_json(
+                client.load(args.demo, watch=args.watch, lock_player=args.lock_player, minimize=args.minimize)
+            )
+        elif args.cmd == "watch":
+            _print_json(client.watch(lock_player=args.lock_player, minimize=args.minimize))
+        elif args.cmd == "control":
+            extra = json.loads(args.params)
+            if not isinstance(extra, dict):
+                raise ValueError("--params must be a JSON object")
+            _print_json(client.control(args.action, **extra))
+        elif args.cmd == "events":
+            filters = [s.strip() for s in args.filter.split(",") if s.strip()] if args.filter else None
+            for ev_id, ev_name, data in client.events(filters=filters, last_event_id=args.last_event_id):
+                print(json.dumps({"id": ev_id, "event": ev_name, "data": data}, ensure_ascii=False), flush=True)
+    except TruePOVError as e:
+        print(f"Error ({e.status}): {e.message}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
