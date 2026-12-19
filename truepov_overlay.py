@@ -2979,7 +2979,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             elif mode == "match_end_pause":
                 self.overlay.cancel_final_pause_now()
             else:
-                self.overlay.skip_death_wait_now()
+                self.overlay.cancel_death_skip_now()
 
     def mouseMoveEvent(self, event):
         if self.overlay.calib_mode:
@@ -3080,7 +3080,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             disp_label = "Cancel Pause" if hovered else label
         else:
             painter.drawPolygon(QPolygonF([QPointF(12.0, 21.2), QPointF(20.5, 26.0), QPointF(12.0, 30.8)]))
-            disp_label = "Skip Now" if hovered else label
+            disp_label = "Cancel Skip" if hovered else label
 
         if eyebrow is not None:
             self._draw_hud_text(
@@ -3115,7 +3115,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             painter,
             sub_rect,
             Qt.AlignLeft | Qt.AlignVCenter,
-            "Press any key to cancel",
+            "Click or press any key to cancel",
             8.5,
             QFont.Normal,
             QColor(176, 192, 212, 210),
@@ -6533,8 +6533,7 @@ class TruePovOverlay(QWidget):
         target_ri = min(n_rounds - 1, cur_ri + 1) if delta > 0 else max(0, cur_ri - 1)
         target_tick = self._round_entry_tick(target_ri)
         self._lock_last_kill_idx = None
-        self._lock_auto_jumped_target = None
-        self._lock_auto_jump_retries = 0
+        self._on_manual_seek(target_tick)
         self._jump_locked_to(target_tick, now)
         return (target_ri + 1, n_rounds)
 
@@ -6579,8 +6578,7 @@ class TruePovOverlay(QWidget):
                     target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
                 break
         self._lock_last_kill_idx = target_ki
-        self._lock_auto_jumped_target = None
-        self._lock_auto_jump_retries = 0
+        self._on_manual_seek(target_tick)
         self._jump_locked_to(target_tick, now)
         return (target_ki + 1, len(kills))
 
@@ -6753,8 +6751,69 @@ class TruePovOverlay(QWidget):
 
     def _clear_skip_banner(self):
         self.next_round_overlay.active_skip = None
+        self._hud_paint_sigs.pop("next_round_enabled", None)
         if not self.calib_mode and self.next_round_overlay.isVisible():
             self.next_round_overlay.hide()
+
+    def _on_manual_seek(self, new_tick: int):
+        self._lock_auto_jumped_target = None
+        self._lock_auto_jump_retries = 0
+        self._death_skip_shown_key = None
+        self._final_pause_shown_key = None
+        self._skip_cancel_active_id = None
+        self._skip_cancel_prev_down.clear()
+
+        cur_ri = self._find_lock_round_index(new_tick) if self._lock_rounds else -1
+        delay_ticks = int(round(self._lock_death_delay * self.tickrate))
+
+        # Reconcile death skip cancellations; guard against silent skip past deadline.
+        new_cancelled_death: set[tuple[int, int]] = {
+            (ri, dt)
+            for ri, dt in self._lock_cancelled_death_skips
+            if ri == cur_ri and new_tick >= dt + delay_ticks
+        }
+        if 0 <= cur_ri < len(self._lock_rounds) and self._lock_death_delay > 0.0:
+            _, _, d_tick, ever_alive, _ = self._lock_rounds[cur_ri]
+            if ever_alive and d_tick is not None and new_tick >= int(d_tick) + delay_ticks:
+                new_cancelled_death.add((cur_ri, int(d_tick)))
+        self._lock_cancelled_death_skips = new_cancelled_death
+
+        # Reconcile save/enemy save skip cancellations; guard against silent skip past exec_t.
+        save_exec_by_key: dict[tuple[int, int], int] = {
+            (cur_ri, trig): exec_t
+            for trig, exec_t, _, _, _ in self._lock_save_segments.get(cur_ri, ())
+        }
+        new_cancelled_save: set[tuple[int, int]] = {
+            key
+            for key in self._lock_cancelled_save_skips
+            if key in save_exec_by_key and new_tick >= save_exec_by_key[key]
+        }
+        for key, exec_t in save_exec_by_key.items():
+            if new_tick >= exec_t:
+                new_cancelled_save.add(key)
+        self._lock_cancelled_save_skips = new_cancelled_save
+
+        # Reconcile halftime skip cancellations; guard against silent skip past exec_t.
+        new_cancelled_ht: set[int] = {
+            ri
+            for ri in self._cancelled_halftime_skips
+            if ri in self._halftime_segments
+            and self._halftime_segments[ri][1] <= new_tick < self._halftime_segments[ri][2]
+        }
+        for ri, (_, exec_t, next_rs) in self._halftime_segments.items():
+            if exec_t <= new_tick < next_rs:
+                new_cancelled_ht.add(ri)
+        self._cancelled_halftime_skips = new_cancelled_ht
+
+        # Reconcile final match-end pause state.
+        fin = self._lock_final_round_info
+        if fin is not None:
+            fin_dt = int(fin["death_tick"])
+            if cur_ri != fin["ri"] or new_tick < fin_dt + delay_ticks:
+                self._lock_final_pause_cancelled = False
+                self._lock_final_paused = False
+            elif self._lock_death_delay > 0.0 and new_tick >= fin_dt + delay_ticks:
+                self._lock_final_pause_cancelled = True
 
     def _advance_pending_auto_jump_state(self, cur_tick: int, now: float) -> bool:
         if self._lock_pending_target_tick is not None:
@@ -6762,6 +6821,8 @@ class TruePovOverlay(QWidget):
             if (pending - 96) <= cur_tick <= (pending + 450):
                 self._lock_pending_target_tick = None
                 self._lock_last_enforce_ts = 0.0
+                self._lock_auto_jumped_target = None
+                self._lock_auto_jump_retries = 0
             elif now < self._lock_jump_cooldown_until + 2.5:
                 return False
             else:
@@ -6784,7 +6845,8 @@ class TruePovOverlay(QWidget):
     ) -> bool:
         if target_tick == self._lock_auto_jumped_target:
             if (
-                self._lock_auto_jump_retries >= 1
+                self._lock_pending_target_tick is not None
+                or self._lock_auto_jump_retries >= 1
                 or (now - self._lock_auto_jumped_ts) < max(5.0, self._lock_death_delay + 2.0)
                 or in_freeze_lead
             ):
@@ -8740,8 +8802,7 @@ class TruePovOverlay(QWidget):
         target_tick = self._round_entry_tick(target_ri)
         now = time.monotonic()
         self._lock_last_kill_idx = None
-        self._lock_auto_jumped_target = None
-        self._lock_auto_jump_retries = 0
+        self._on_manual_seek(target_tick)
         self._jump_locked_to(target_tick, now)
         return (target_ri + 1, n_rounds)
 
@@ -9169,6 +9230,10 @@ class TruePovOverlay(QWidget):
                         self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
                 elif tick_diff < -16.0 or tick_diff > 64.0:
                     self._is_playing = False
+                    pending = self._lock_pending_target_tick
+                    is_auto_landing = pending is not None and (pending - 96) <= new_tick <= (pending + 450)
+                    if self._pos_match_ts > 0.0 and not is_auto_landing:
+                        self._on_manual_seek(int(round(new_tick)))
                 self.exact_frame = matched
                 self._anchor_tick = new_tick
                 self._anchor_ts = anchor_ts
