@@ -176,8 +176,8 @@ DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
     "voice_rel_y": 0.690,
     "voice_scale": 1.00,
 }
-VOICE_HOLD_SEC = 0.25
-VOICE_FADE_SEC = 0.18
+VOICE_HOLD_SEC = 1.0
+VOICE_FADE_SEC = 0.25
 VOICE_MAX_ROWS = 10
 VOICE_REACTION_SEC_MIN = 1
 VOICE_REACTION_SEC_MAX = 15
