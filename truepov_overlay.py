@@ -700,8 +700,13 @@ def _reference_rect() -> tuple[int, int, int, int]:
     return (sg.left(), sg.top(), sg.width(), sg.height())
 
 
-def _detect_widget_refresh_hz(widget: QWidget) -> float:
-    scr = widget.screen() or QApplication.primaryScreen()
+def _detect_widget_refresh_hz(widget: QWidget, ref_rect: tuple[int, int, int, int] | None = None) -> float:
+    scr = None
+    if ref_rect is not None and ref_rect[2] > 0 and ref_rect[3] > 0:
+        cx, cy, cw, ch = ref_rect
+        scr = QApplication.screenAt(QPoint(cx + cw // 2, cy + ch // 2))
+    if scr is None:
+        scr = widget.screen() or QApplication.primaryScreen()
     if scr is not None:
         hz = float(scr.refreshRate())
         if 30.0 <= hz <= 1000.0:
@@ -2308,13 +2313,21 @@ class StrafeOverlay(_DraggableHudOverlay):
         th_pts: list[QPointF] = []
         if alive_samples:
             first_y = spd_to_y(alive_samples[0][2] * ACCURATE_SPEED_RATIO)
-            if alive_samples[0][0] > 0.0:
-                th_pts.append(QPointF(g_x, first_y))
+            last_x = g_x
+            last_y = first_y
+            th_pts.append(QPointF(g_x, first_y))
             for u_v, _, m_v, _, _ in alive_samples:
-                th_pts.append(QPointF(g_x + max(0.0, min(1.0, u_v)) * g_w, spd_to_y(m_v * ACCURATE_SPEED_RATIO)))
-            last_y = spd_to_y(alive_samples[-1][2] * ACCURATE_SPEED_RATIO)
-            if alive_samples[-1][0] < 1.0:
-                th_pts.append(QPointF(g_x + g_w, last_y))
+                px = g_x + max(0.0, min(1.0, u_v)) * g_w
+                py = spd_to_y(m_v * ACCURATE_SPEED_RATIO)
+                if abs(py - last_y) > 1e-3:
+                    if px > last_x + 1e-4:
+                        th_pts.append(QPointF(last_x, last_y))
+                    th_pts.append(QPointF(px, py))
+                    last_y = py
+                last_x = px
+            end_x = g_x + g_w if alive_samples[-1][0] < 1.0 else last_x
+            if end_x > th_pts[-1].x() + 1e-4 or abs(last_y - th_pts[-1].y()) > 1e-3:
+                th_pts.append(QPointF(end_x, last_y))
         else:
             flat_y = spd_to_y(thresh_spd)
             th_pts = [QPointF(g_x, flat_y), QPointF(g_x + g_w, flat_y)]
@@ -2405,13 +2418,73 @@ class StrafeOverlay(_DraggableHudOverlay):
                         segs.append((p0, p1, self._vel_seg_color(0.5 * (ls + d_spd), lm, lair)))
 
         if segs:
-            back_pen = QPen(QColor(10, 12, 15, 165), 3.0, Qt.SolidLine, Qt.RoundCap)
-            painter.setPen(back_pen)
-            for p0, p1, _ in segs:
-                painter.drawLine(p0, p1)
+            runs: list[tuple[int, QColor, list[QPointF]]] = []
             for p0, p1, seg_col in segs:
-                painter.setPen(QPen(seg_col, 1.8, Qt.SolidLine, Qt.RoundCap))
-                painter.drawLine(p0, p1)
+                rgba_key = seg_col.rgba()
+                if (
+                    runs
+                    and runs[-1][0] == rgba_key
+                    and abs(p0.x() - runs[-1][2][-1].x()) <= 1e-4
+                    and abs(p0.y() - runs[-1][2][-1].y()) <= 1e-4
+                ):
+                    runs[-1][2].append(p1)
+                else:
+                    runs.append((rgba_key, seg_col, [p0, p1]))
+
+            back_path = QPainterPath()
+            prev_back_pt: QPointF | None = None
+            color_paths: dict[int, tuple[QColor, QPainterPath, QPointF]] = {}
+            for rgba_key, col_obj, pts in runs:
+                if len(pts) > 2:
+                    simp = [pts[0]]
+                    a = pts[0]
+                    for i in range(1, len(pts) - 1):
+                        p = pts[i]
+                        c = pts[i + 1]
+                        dx = c.x() - a.x()
+                        if dx > 1e-6:
+                            y_lin = a.y() + (c.y() - a.y()) * ((p.x() - a.x()) / dx)
+                            if abs(p.y() - y_lin) <= 0.35:
+                                continue
+                        elif abs(p.y() - a.y()) <= 0.35 and abs(c.y() - p.y()) <= 0.35:
+                            continue
+                        simp.append(p)
+                        a = p
+                    simp.append(pts[-1])
+                else:
+                    simp = pts
+
+                if (
+                    prev_back_pt is None
+                    or abs(simp[0].x() - prev_back_pt.x()) > 1e-4
+                    or abs(simp[0].y() - prev_back_pt.y()) > 1e-4
+                ):
+                    back_path.moveTo(simp[0])
+                for pt in simp[1:]:
+                    back_path.lineTo(pt)
+                prev_back_pt = simp[-1]
+
+                entry = color_paths.get(rgba_key)
+                if entry is None:
+                    cp = QPainterPath()
+                    cp.moveTo(simp[0])
+                    for pt in simp[1:]:
+                        cp.lineTo(pt)
+                    color_paths[rgba_key] = (col_obj, cp, simp[-1])
+                else:
+                    ec_col, cp, prev_cp_pt = entry
+                    if abs(simp[0].x() - prev_cp_pt.x()) > 1e-4 or abs(simp[0].y() - prev_cp_pt.y()) > 1e-4:
+                        cp.moveTo(simp[0])
+                    for pt in simp[1:]:
+                        cp.lineTo(pt)
+                    color_paths[rgba_key] = (ec_col, cp, simp[-1])
+
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(10, 12, 15, 165), 3.0, Qt.SolidLine, Qt.RoundCap, Qt.BevelJoin))
+            painter.drawPath(back_path)
+            for col_obj, cp, _ in color_paths.values():
+                painter.setPen(QPen(col_obj, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.BevelJoin))
+                painter.drawPath(cp)
 
         if self.vel_samples and self.vel_samples[-1][4] and self.vel_samples[-1][0] >= 0.95:
             lu, ls, lm, lair, _ = self.vel_samples[-1]
@@ -5662,6 +5735,15 @@ class TruePovOverlay(QWidget):
         self._web_overlay_last_canvas: tuple[int, int] = (0, 0)
         self._web_overlay_last_vmask: int = 0
         self._glyph_path_cache: dict[tuple[str, int], QPainterPath] = {}
+        self._radar_bg_cache_key: tuple | None = None
+        self._radar_bg_clip: QPainterPath | None = None
+        self._radar_bg_brush: QRadialGradient | None = None
+        self._hud_strafe_data_key: tuple | None = None
+        self._hud_flash_data_key: tuple | None = None
+        self._hud_voice_data_key: tuple | None = None
+        self._hud_nade_data_key: tuple | None = None
+        self._hud_paint_sigs: dict[str, object] = {}
+        self._desktop_radar_sig: object = None
         self._lock_enabled: bool = False
         self._lock_target_sid: str = ""
         self._lock_target_idx: int | None = None
@@ -5748,15 +5830,20 @@ class TruePovOverlay(QWidget):
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self._on_tick)
         self._sync_refresh_rate(force=True)
-        self.timer.start(max(3, min(16, int(1000.0 / self._display_hz))))
+        self.timer.start(max(1, min(16, int(round(1000.0 / self._display_hz)))))
 
-    def _sync_refresh_rate(self, now: float | None = None, force: bool = False):
+    def _sync_refresh_rate(
+        self,
+        now: float | None = None,
+        force: bool = False,
+        cs_rect: tuple[int, int, int, int, bool] | None = None,
+    ):
         t_now = time.monotonic() if now is None else now
         if not force and (t_now - self._last_hz_check_ts) < 2.0:
             return
         self._last_hz_check_ts = t_now
-        hz = _detect_widget_refresh_hz(self)
-        interval_ms = max(3, min(16, int(1000.0 / hz)))
+        hz = _detect_widget_refresh_hz(self, cs_rect[:4] if cs_rect else None)
+        interval_ms = max(1, min(16, int(round(1000.0 / hz))))
         self._display_hz = hz
         if hasattr(self, "timer") and self.timer.interval() != interval_ms:
             self.timer.setInterval(interval_ms)
@@ -5803,9 +5890,11 @@ class TruePovOverlay(QWidget):
     def _hide_all_overlays(self):
         if self.isVisible():
             self.hide()
+        self._desktop_radar_sig = None
         for child in self._hud_overlays():
             if child.isVisible():
                 child.hide()
+        self._hud_paint_sigs.clear()
 
     def _ref_rect(self) -> tuple[int, int, int, int]:
         return _reference_rect()
@@ -7339,6 +7428,12 @@ class TruePovOverlay(QWidget):
         self._last_frame_floor = -1
         self._last_pos_seq = -1
         self._last_timer_seq = -1
+        self._hud_strafe_data_key = None
+        self._hud_flash_data_key = None
+        self._hud_voice_data_key = None
+        self._hud_nade_data_key = None
+        self._hud_paint_sigs.clear()
+        self._desktop_radar_sig = None
         self._lower_floor_blend = 0.0
         self._lower_floor_initialized = False
         self._lower_floor_last_ts = 0.0
@@ -8132,7 +8227,20 @@ class TruePovOverlay(QWidget):
                 return (1100.0, alpha)
         return None
 
-    def _refresh_hud_overlays(self):
+    def _refresh_hud_overlays(
+        self,
+        *,
+        force: bool = True,
+        now: float | None = None,
+        tab_held: bool | None = None,
+    ):
+        t_now = time.monotonic() if now is None else now
+        if tab_held is None:
+            tab_h = bool(self._cs2_foreground and not self.calib_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+        else:
+            tab_h = bool(tab_held)
+        anim_bucket = int(t_now * 60.0)
+
         render_tick = self._render_tick()
         display_tick = int(round(render_tick))
         mask = self._get_key_mask_at(self.pov_idx, display_tick)
@@ -8141,54 +8249,188 @@ class TruePovOverlay(QWidget):
 
         if self.cfg.get("keys_enabled", True):
             self.keystroke_overlay.display_mask = mask
-            if self.keystroke_overlay.isVisible():
-                self.keystroke_overlay.update()
+            keys_sig = (
+                mask,
+                self.cfg.get("keys_style"),
+                self.cfg.get("hud_alpha"),
+                self.cfg.get("keys_scale"),
+                self.cfg.get("strafe_enabled"),
+                self.has_keystrokes,
+                self.calib_mode,
+                tab_h,
+            )
+            if force or keys_sig != self._hud_paint_sigs.get("keys_enabled"):
+                self._hud_paint_sigs["keys_enabled"] = keys_sig
+                if self.keystroke_overlay.isVisible():
+                    self.keystroke_overlay.update()
+
         if self.cfg.get("strafe_enabled", True):
+            win_ticks = self._strafe_window_ticks()
+            strafe_style = self.cfg.get("strafe_style")
+            strafe_data_key = (self.pov_idx, display_tick, win_ticks, strafe_style, self.calib_mode)
+            spd_int = int(round(spd))
             self.strafe_overlay.display_speed = spd
             self.strafe_overlay.weapon_max_speed = max_spd
             self.strafe_overlay.is_airborne = is_air
-            self.strafe_overlay.spans = self._get_strafe_spans(self.pov_idx, display_tick)
-            self.strafe_overlay.recent_shots = self._get_recent_shots(self.pov_idx, display_tick)
-            self.strafe_overlay.recent_hits = self._get_recent_bullet_hits(self.pov_idx, display_tick)
-            self.strafe_overlay.recent_deaths = self._get_recent_deaths(self.pov_idx, display_tick)
-            if self.strafe_overlay._is_graph_style():
-                self.strafe_overlay.vel_samples = self._get_velocity_samples(self.pov_idx, display_tick)
-            else:
-                self.strafe_overlay.vel_samples = []
-            if self.strafe_overlay.isVisible():
-                self.strafe_overlay.update()
+            if force or strafe_data_key != self._hud_strafe_data_key:
+                self._hud_strafe_data_key = strafe_data_key
+                self.strafe_overlay.spans = self._get_strafe_spans(self.pov_idx, display_tick)
+                self.strafe_overlay.recent_shots = self._get_recent_shots(self.pov_idx, display_tick)
+                self.strafe_overlay.recent_hits = self._get_recent_bullet_hits(self.pov_idx, display_tick)
+                self.strafe_overlay.recent_deaths = self._get_recent_deaths(self.pov_idx, display_tick)
+                if self.strafe_overlay._is_graph_style():
+                    self.strafe_overlay.vel_samples = self._get_velocity_samples(self.pov_idx, display_tick)
+                else:
+                    self.strafe_overlay.vel_samples = []
+            elif (
+                self.strafe_overlay._is_graph_style()
+                and self.strafe_overlay.vel_samples
+                and self.strafe_overlay.vel_samples[-1][4]
+                and self.strafe_overlay.vel_samples[-1][0] >= 0.999
+                and int(round(self.strafe_overlay.vel_samples[-1][1])) != spd_int
+            ):
+                last_s = self.strafe_overlay.vel_samples[-1]
+                self.strafe_overlay.vel_samples[-1] = (last_s[0], spd, max_spd, is_air, last_s[4])
+
+            strafe_sig = (
+                display_tick,
+                spd_int,
+                max_spd,
+                is_air,
+                strafe_style,
+                self.cfg.get("hud_alpha"),
+                self.cfg.get("strafe_width"),
+                self.cfg.get("strafe_window_sec"),
+                self.cfg.get("strafe_scale"),
+                self.calib_mode,
+                tab_h,
+                self.pov_idx,
+            )
+            if force or strafe_sig != self._hud_paint_sigs.get("strafe_enabled"):
+                self._hud_paint_sigs["strafe_enabled"] = strafe_sig
+                if self.strafe_overlay.isVisible():
+                    self.strafe_overlay.update()
+
         if self.cfg.get("flash_enabled", True):
-            self.flash_overlay.active_hits = self._get_active_utility_hits(self.pov_idx, display_tick)
-            if self.flash_overlay.isVisible():
-                self.flash_overlay.update()
+            flash_data_key = (self.pov_idx, display_tick)
+            if force or flash_data_key != self._hud_flash_data_key:
+                self._hud_flash_data_key = flash_data_key
+                self.flash_overlay.active_hits = self._get_active_utility_hits(self.pov_idx, display_tick)
+            has_burn_pulse = (
+                self._is_playing
+                and not self.calib_mode
+                and any(h[7] for h in self.flash_overlay.active_hits)
+            )
+            flash_sig = (
+                tuple(
+                    (h[0], h[1], h[2], round(h[3], 1), round(h[4], 2), round(h[5], 2), h[6], h[7])
+                    for h in self.flash_overlay.active_hits
+                ),
+                self.cfg.get("hud_alpha"),
+                self.cfg.get("flash_scale"),
+                self.calib_mode,
+                tab_h,
+                anim_bucket if has_burn_pulse else 0,
+            )
+            if force or flash_sig != self._hud_paint_sigs.get("flash_enabled"):
+                self._hud_paint_sigs["flash_enabled"] = flash_sig
+                if self.flash_overlay.isVisible():
+                    self.flash_overlay.update()
         else:
+            self._hud_flash_data_key = None
             self.flash_overlay.active_hits = []
+            self._hud_paint_sigs.pop("flash_enabled", None)
 
         if self.voice_overlay.is_enabled():
-            self.voice_overlay.active_speakers = self._get_active_speakers(display_tick)
-            if self.voice_overlay.isVisible():
-                self.voice_overlay.update()
+            voice_data_key = (
+                self.pov_idx,
+                display_tick,
+                self.cfg.get("voice_mode"),
+                self.cfg.get("voice_enemy_reaction"),
+                self.cfg.get("voice_enemy_reaction_sec"),
+                len(self._voice_muted),
+                len(self._voice_solo),
+                self._voice_spectating_player,
+            )
+            if force or voice_data_key != self._hud_voice_data_key:
+                self._hud_voice_data_key = voice_data_key
+                self.voice_overlay.active_speakers = self._get_active_speakers(display_tick)
+            has_voice_pulse = (
+                self._is_playing
+                and not self.calib_mode
+                and bool(self.voice_overlay.active_speakers)
+            )
+            voice_sig = (
+                tuple(
+                    (s[0], s[1], s[2], s[3].rgba(), s[4], s[5], round(s[6], 2), s[7], round(s[8], 2), s[9])
+                    for s in self.voice_overlay.active_speakers
+                ),
+                self.cfg.get("hud_alpha"),
+                self.cfg.get("voice_scale"),
+                self.calib_mode,
+                tab_h,
+                anim_bucket if has_voice_pulse else 0,
+            )
+            if force or voice_sig != self._hud_paint_sigs.get("voice_hud_enabled"):
+                self._hud_paint_sigs["voice_hud_enabled"] = voice_sig
+                if self.voice_overlay.isVisible():
+                    self.voice_overlay.update()
         else:
+            self._hud_voice_data_key = None
             self.voice_overlay.active_speakers = []
+            self._hud_paint_sigs.pop("voice_hud_enabled", None)
 
         if self.cfg.get("next_round_enabled", True):
-            self.next_round_overlay.active_skip = (
+            skip_info = (
                 self._get_active_death_skip()
                 or self._get_active_final_pause()
                 or self._get_active_halftime_skip()
                 or self._get_active_save_skip()
             )
-            if self.next_round_overlay.isVisible():
-                self.next_round_overlay.update()
+            self.next_round_overlay.active_skip = skip_info
+            skip_norm = (
+                tuple(round(v, 2) if isinstance(v, float) else v for v in skip_info)
+                if skip_info is not None
+                else None
+            )
+            nr_sig = (
+                skip_norm,
+                self.cfg.get("hud_alpha"),
+                self.cfg.get("next_round_scale"),
+                self.calib_mode,
+                tab_h,
+            )
+            if force or nr_sig != self._hud_paint_sigs.get("next_round_enabled"):
+                self._hud_paint_sigs["next_round_enabled"] = nr_sig
+                if self.next_round_overlay.isVisible():
+                    self.next_round_overlay.update()
         else:
             self.next_round_overlay.active_skip = None
+            self._hud_paint_sigs.pop("next_round_enabled", None)
 
         if self.cfg.get("nade_chat_enabled", True):
-            self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick, render_tick)
-            if self.nade_chat_overlay.isVisible():
-                self.nade_chat_overlay.update()
+            nade_data_key = (display_tick, round(render_tick, 1), self.pov_idx)
+            if force or nade_data_key != self._hud_nade_data_key:
+                self._hud_nade_data_key = nade_data_key
+                self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick, render_tick)
+            nade_sig = (
+                tuple(
+                    (m[0], m[1].rgba(), m[2], m[3], round(m[4], 2), m[5])
+                    for m in self.nade_chat_overlay.active_messages
+                ),
+                self.cfg.get("hud_alpha"),
+                self.cfg.get("nade_chat_scale"),
+                self.calib_mode,
+                tab_h,
+            )
+            if force or nade_sig != self._hud_paint_sigs.get("nade_chat_enabled"):
+                self._hud_paint_sigs["nade_chat_enabled"] = nade_sig
+                if self.nade_chat_overlay.isVisible():
+                    self.nade_chat_overlay.update()
         else:
+            self._hud_nade_data_key = None
             self.nade_chat_overlay.active_messages = []
+            self._hud_paint_sigs.pop("nade_chat_enabled", None)
 
     def _get_player_frame_meta(self, tick: float | None = None) -> dict[int, tuple[int, bool, str]]:
         if not self.frames:
@@ -8944,14 +9186,17 @@ class TruePovOverlay(QWidget):
         if active:
             child.update_placement(cs_rect)
             if should_show_desktop and not child.isVisible():
+                child.overlay._hud_paint_sigs.pop(child.ENABLED_KEY, None)
                 child.show()
                 _apply_win32_overlay_styles(int(child.winId()), click_through=click_through, no_activate=no_activate)
         elif child.isVisible():
             child.hide()
+            child.overlay._hud_paint_sigs.pop(child.ENABLED_KEY, None)
 
     def _on_tick(self):
         now = time.monotonic()
-        self._sync_refresh_rate(now)
+        cs_rect = find_cs2_client_rect()
+        self._sync_refresh_rate(now, cs_rect=cs_rect)
 
         with self.sync_state.lock:
             gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
@@ -8976,7 +9221,6 @@ class TruePovOverlay(QWidget):
         self._last_voice_in_menu = in_menu or not gsi_ok
         self._voice_spectating_player = bool(self._lock_enabled or not gsi_ok or (obs_sid and obs_sid in self.sid_to_idx))
 
-        cs_rect = find_cs2_client_rect()
         self._cs2_foreground = bool(cs_rect and cs_rect[4])
         has_web_clients = bool(self.web_overlay_server is not None and self.web_overlay_server.has_clients())
 
@@ -9086,7 +9330,8 @@ class TruePovOverlay(QWidget):
             self._last_frame_floor = cur_floor
             self._update_last_seen_and_deaths(cur_floor)
 
-        self._refresh_hud_overlays()
+        tab_held = bool(self._cs2_foreground and not self.calib_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+        self._refresh_hud_overlays(force=False, now=now, tab_held=tab_held)
         self._poll_skip_cancel_key(cs_rect)
         self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
         self._update_player_lock(
@@ -9141,7 +9386,32 @@ class TruePovOverlay(QWidget):
             self._radar_web_capture_pending = False
             self._radar_web_captured_rgba = None
         if self.isVisible():
-            self.update()
+            radar_sig = (
+                self.width(),
+                self.height(),
+                round(rt, 4),
+                self.pov_idx,
+                self.pov_mode,
+                self.calib_mode,
+                tab_held,
+                self.cfg.get("rotate"),
+                self.cfg.get("always_centered"),
+                self.cfg.get("square"),
+                self.cfg.get("stretch_43"),
+                self.cfg.get("radar_scale"),
+                self.cfg.get("icon_scale"),
+                self.cfg.get("bg_alpha"),
+                self.cfg.get("hud_color"),
+                self.cfg.get("radar_utility"),
+                self.cfg.get("radar_elev_arrows"),
+                self._noise_circle,
+                round(self._lower_floor_blend, 3),
+            )
+            if self._radar_web_capture_pending or radar_sig != self._desktop_radar_sig:
+                self._desktop_radar_sig = radar_sig
+                self.update()
+        else:
+            self._desktop_radar_sig = None
 
     def _render_widget_rgba(self, layer_id: int, widget: QWidget) -> tuple[int, int, bytes] | None:
         w = widget.width()
@@ -9675,20 +9945,24 @@ class TruePovOverlay(QWidget):
         if sx != 1.0:
             painter.scale(sx, 1.0)
 
-        clip = QPainterPath()
-        if self.cfg["square"]:
-            clip.addRoundedRect(QRectF(W * 0.06, H * 0.06, W * 0.88, H * 0.88), 8, 8)
-        else:
-            clip.addEllipse(QPointF(W / 2, H / 2), radius, radius)
-        painter.setClipPath(clip)
-
         raw_alpha = int(255 * self.cfg["bg_alpha"])
         alpha_val = max(12, raw_alpha) if self.calib_mode else raw_alpha
-        bg_grad = QRadialGradient(W / 2, H / 2, radius * 1.05)
-        bg_grad.setColorAt(0.0, QColor(16, 19, 23, alpha_val))
-        bg_grad.setColorAt(0.70, QColor(11, 14, 18, alpha_val))
-        bg_grad.setColorAt(1.0, QColor(6, 8, 11, min(255, alpha_val + 25)))
-        painter.fillRect(QRectF(0, 0, W, H), bg_grad)
+        bg_key = (int(round(H)), bool(self.cfg["square"]), alpha_val)
+        if bg_key != self._radar_bg_cache_key or self._radar_bg_clip is None or self._radar_bg_brush is None:
+            clip = QPainterPath()
+            if self.cfg["square"]:
+                clip.addRoundedRect(QRectF(W * 0.06, H * 0.06, W * 0.88, H * 0.88), 8, 8)
+            else:
+                clip.addEllipse(QPointF(W / 2, H / 2), radius, radius)
+            bg_grad = QRadialGradient(W / 2, H / 2, radius * 1.05)
+            bg_grad.setColorAt(0.0, QColor(16, 19, 23, alpha_val))
+            bg_grad.setColorAt(0.70, QColor(11, 14, 18, alpha_val))
+            bg_grad.setColorAt(1.0, QColor(6, 8, 11, min(255, alpha_val + 25)))
+            self._radar_bg_cache_key = bg_key
+            self._radar_bg_clip = clip
+            self._radar_bg_brush = bg_grad
+        painter.setClipPath(self._radar_bg_clip)
+        painter.fillRect(QRectF(0, 0, W, H), self._radar_bg_brush)
 
         tick, p_states = self._get_interp_frame()
         if not p_states:
