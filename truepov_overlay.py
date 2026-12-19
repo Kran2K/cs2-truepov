@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -696,6 +696,32 @@ _runtime_stability_configured = False
 def _primary_screen_geom() -> QRect:
     scr = QApplication.primaryScreen()
     return scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+
+
+def _screen_geom_for_rect(rx: int, ry: int, rw: int, rh: int, available: bool = False) -> QRect:
+    scr = QApplication.screenAt(QPoint(rx + rw // 2, ry + rh // 2)) if (rw > 0 and rh > 0) else None
+    if scr is None:
+        scr = QApplication.primaryScreen()
+    if scr is None:
+        return QRect(0, 0, 1920, 1080)
+    return scr.availableGeometry() if available else scr.geometry()
+
+
+def _clamp_window_to_screens(widget: QWidget):
+    fg = widget.frameGeometry()
+    screens = QApplication.screens()
+    if not screens:
+        return
+    if any(s.availableGeometry().intersects(fg) for s in screens):
+        sg = _screen_geom_for_rect(fg.left(), fg.top(), fg.width(), fg.height(), available=True)
+    else:
+        sg = _screen_geom_for_rect(0, 0, 0, 0, available=True)
+    w = max(1, fg.width())
+    h = max(1, fg.height())
+    x = max(sg.left(), min(fg.left(), sg.right() + 1 - w))
+    y = max(sg.top(), min(fg.top(), sg.bottom() + 1 - h))
+    if x != widget.x() or y != widget.y():
+        widget.move(x, y)
 
 
 def _reference_rect() -> tuple[int, int, int, int]:
@@ -1635,9 +1661,12 @@ class _DraggableHudOverlay(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        had_drag = self._drag_mode is not None
         self._drag_mode = None
         self._drag_origin = None
         self._resize_start_pos = None
+        if had_drag:
+            self.overlay._save_cfg_debounced()
         if self.overlay.calib_mode:
             self._update_calib_cursor(event.position())
 
@@ -1646,6 +1675,7 @@ class _DraggableHudOverlay(QWidget):
             return
         delta = 0.08 if event.angleDelta().y() > 0 else -0.08
         self._set_scale(self._scale() + delta)
+        self.overlay._save_cfg_debounced()
 
     def _draw_hud_text(
         self,
@@ -3768,7 +3798,35 @@ class _ToggleSwitch(QCheckBox):
             )
 
 
+class _IgnoreUnfocusedWheelFilter(QObject):
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Wheel and isinstance(watched, QWidget) and not watched.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+
+_unfocused_wheel_filter: _IgnoreUnfocusedWheelFilter | None = None
+
+
+def _install_unfocused_wheel_guard(widget: QWidget):
+    global _unfocused_wheel_filter
+    if _unfocused_wheel_filter is None:
+        _unfocused_wheel_filter = _IgnoreUnfocusedWheelFilter(QApplication.instance())
+    widget.setFocusPolicy(Qt.StrongFocus)
+    widget.installEventFilter(_unfocused_wheel_filter)
+
+
+def _configure_slider_page_step(sld: QSlider):
+    span = max(1, sld.maximum() - sld.minimum())
+    sld.setPageStep(1 if span <= 25 else max(1, span // 10))
+
+
 class _StyledComboBox(QComboBox):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        _install_unfocused_wheel_guard(self)
+
     def paintEvent(self, event):
         super().paintEvent(event)
         p = QPainter(self)
@@ -3876,6 +3934,12 @@ class RadarSettingsWindow(QWidget):
             }
             QPushButton:hover { background: #282d35; border-color: #487bb0; }
             QPushButton:disabled { background: #181b20; color: #5b626e; border-color: #252932; }
+            QPushButton#headerCloseBtn {
+                background: transparent; border: none; border-radius: 4px;
+                color: #8c96a6; font-size: 14px; font-weight: 600; padding: 0px;
+            }
+            QPushButton#headerCloseBtn:hover { background: #3a2326; color: #f4d8da; }
+            QPushButton#headerCloseBtn:pressed { background: #4d2c30; color: #ffffff; }
             QPushButton[class="primary"] {
                 background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
                 padding: 5px 12px; font-weight: 600; color: #f0f4f8;
@@ -3968,11 +4032,18 @@ class RadarSettingsWindow(QWidget):
             "background: #14171c; border: 1px solid #262c35; border-radius: 4px; "
             "padding: 2px 8px; color: #8c96a6; font-size: 10.5px;"
         )
+        self._btn_header_close = QPushButton("×")
+        self._btn_header_close.setObjectName("headerCloseBtn")
+        self._btn_header_close.setFixedSize(22, 22)
+        self._btn_header_close.setCursor(Qt.PointingHandCursor)
+        self._btn_header_close.setToolTip("Close settings")
+        self._btn_header_close.clicked.connect(self.overlay._toggle_calib_mode)
         hdr_l.addWidget(title_lbl)
         hdr_l.addWidget(sub_lbl)
         hdr_l.addWidget(status_pill)
         hdr_l.addStretch(1)
         hdr_l.addWidget(hint_pill)
+        hdr_l.addWidget(self._btn_header_close)
         outer.addWidget(header_bar)
 
         body_wrap = QWidget()
@@ -4018,6 +4089,8 @@ class RadarSettingsWindow(QWidget):
             sld = QSlider(Qt.Horizontal)
             sld.setRange(min_v, max_v)
             sld.setValue(init_v)
+            _configure_slider_page_step(sld)
+            _install_unfocused_wheel_guard(sld)
 
             def _changed(v):
                 val_lbl.setText(fmt(v))
@@ -4262,6 +4335,8 @@ class RadarSettingsWindow(QWidget):
         self.sld_strafe_width = QSlider(Qt.Horizontal)
         self.sld_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
         self.sld_strafe_width.setValue(sw_init)
+        _configure_slider_page_step(self.sld_strafe_width)
+        _install_unfocused_wheel_guard(self.sld_strafe_width)
         self.spn_strafe_width = QSpinBox()
         self.spn_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
         self.spn_strafe_width.setSuffix("px")
@@ -4269,6 +4344,7 @@ class RadarSettingsWindow(QWidget):
         self.spn_strafe_width.setAlignment(Qt.AlignRight)
         self.spn_strafe_width.setFixedWidth(48)
         self.spn_strafe_width.setValue(sw_init)
+        _install_unfocused_wheel_guard(self.spn_strafe_width)
         self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
         self.spn_strafe_width.valueChanged.connect(self._on_strafe_width)
         sw_row.addWidget(self.lbl_sw)
@@ -4398,6 +4474,16 @@ class RadarSettingsWindow(QWidget):
         pk_l.addStretch(1)
         self.left_stack.addWidget(page_keys)
 
+        self._copy_url_timer = QTimer(self)
+        self._copy_url_timer.setSingleShot(True)
+        self._copy_url_timer.setInterval(1500)
+        self._copy_url_timer.timeout.connect(lambda: self.btn_copy_web_overlay_url.setText("Copy URL"))
+
+        self._quit_armed: bool = False
+        self._quit_arm_timer = QTimer(self)
+        self._quit_arm_timer.setSingleShot(True)
+        self._quit_arm_timer.timeout.connect(self._disarm_quit_btn)
+
         footer_bar = QFrame()
         footer_bar.setObjectName("footerBar")
         footer_l = QHBoxLayout(footer_bar)
@@ -4409,15 +4495,13 @@ class RadarSettingsWindow(QWidget):
         self.done_btn.clicked.connect(self.overlay._toggle_calib_mode)
         footer_l.addWidget(self.done_btn, 1)
 
-        quit_btn = QPushButton("Exit")
-        quit_btn.setFixedWidth(72)
-        quit_btn.setCursor(Qt.PointingHandCursor)
-        quit_btn.setStyleSheet(
-            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: 500; padding: 5px 10px; }"
-            "QPushButton:hover { background: #3a2326; border-color: #64383d; color: #f4d8da; }"
-        )
-        quit_btn.clicked.connect(self.overlay.quit_overlay)
-        footer_l.addWidget(quit_btn)
+        self.quit_btn = QPushButton("Quit Overlay")
+        self.quit_btn.setMinimumWidth(92)
+        self.quit_btn.setCursor(Qt.PointingHandCursor)
+        self.quit_btn.setToolTip("Quit TruePOV overlay")
+        self._disarm_quit_btn()
+        self.quit_btn.clicked.connect(self._on_quit_clicked)
+        footer_l.addWidget(self.quit_btn)
         outer.addWidget(footer_bar)
 
         self._set_left_tab(0)
@@ -4457,7 +4541,7 @@ class RadarSettingsWindow(QWidget):
                 "QPushButton:hover { background: #3d6da1; }"
                 "QPushButton:disabled { background: #16181c; color: #5b626e; border-color: #232730; }"
             )
-        self.done_btn.setText(f"Save ({k_settings})")
+        self.done_btn.setText(f"Done ({k_settings})")
         if not self.btn_key_enemies._capturing:
             self.btn_key_enemies.setText(k_enemies)
         if not self.btn_key_settings._capturing:
@@ -4644,6 +4728,7 @@ class RadarSettingsWindow(QWidget):
             self.overlay.set_radar_enabled(val)
             return
         self.overlay.cfg[key] = val
+        self.overlay._save_cfg_debounced()
         if key == "trueview_sync":
             self.overlay._desktop_radar_sig = None
             self.overlay.update()
@@ -4671,18 +4756,21 @@ class RadarSettingsWindow(QWidget):
         cid = self.cmb_hud_color.itemData(idx)
         if cid is not None:
             self.overlay.cfg["hud_color"] = int(cid)
+            self.overlay._save_cfg_debounced()
             self.overlay.update()
 
     def _on_keys_style_changed(self, idx: int):
         style = self.cmb_keys_style.itemData(idx)
         if style in KEYSTROKE_STYLE_KEYS:
             self.overlay.cfg["keys_style"] = str(style)
+            self.overlay._save_cfg_debounced()
             self.overlay.keystroke_overlay.apply_scale()
             self.overlay.keystroke_overlay.update()
 
     def _on_strafe_style_changed(self, style: str):
         if style in STRAFE_STYLES:
             self.overlay.cfg["strafe_style"] = str(style)
+            self.overlay._save_cfg_debounced()
             self.overlay.strafe_overlay.apply_scale()
             self.overlay._refresh_hud_overlays()
             self.overlay.strafe_overlay.update()
@@ -4690,10 +4778,12 @@ class RadarSettingsWindow(QWidget):
 
     def _set_cfg(self, key: str, val):
         self.overlay.cfg[key] = val
+        self.overlay._save_cfg_debounced()
         self.overlay.update()
 
     def _on_hud_scale(self, key: str, pct: int):
         self.overlay.cfg[key] = round(pct / 100.0, 2)
+        self.overlay._save_cfg_debounced()
         if key == "keys_scale":
             self.overlay.keystroke_overlay.apply_scale()
             self.overlay.keystroke_overlay.update()
@@ -4704,6 +4794,7 @@ class RadarSettingsWindow(QWidget):
     def _on_strafe_width(self, px: int):
         clamped = max(STRAFE_WIDTH_MIN, min(STRAFE_WIDTH_MAX, int(px)))
         self.overlay.cfg["strafe_width"] = clamped
+        self.overlay._save_cfg_debounced()
         if self.sld_strafe_width.value() != clamped:
             self.sld_strafe_width.blockSignals(True)
             self.sld_strafe_width.setValue(clamped)
@@ -4717,11 +4808,13 @@ class RadarSettingsWindow(QWidget):
 
     def _set_hud_cfg(self, key: str, val):
         self.overlay.cfg[key] = val
+        self.overlay._save_cfg_debounced()
         self.overlay._refresh_hud_overlays()
 
     def _on_sync_offset(self, ticks: int):
         clamped = max(SYNC_OFFSET_TICKS_MIN, min(SYNC_OFFSET_TICKS_MAX, int(ticks)))
         self.overlay.cfg["sync_offset_ticks"] = clamped
+        self.overlay._save_cfg_debounced()
         self.overlay._last_frame_floor = -1
         self.overlay._refresh_hud_overlays()
         self.overlay.update()
@@ -4748,21 +4841,43 @@ class RadarSettingsWindow(QWidget):
         self._disarm_reset_layout()
         self.overlay.reset_hud_layout()
 
+    def _disarm_quit_btn(self):
+        self._quit_arm_timer.stop()
+        self._quit_armed = False
+        self.quit_btn.setText("Quit Overlay")
+        self.quit_btn.setStyleSheet(
+            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: 500; padding: 5px 10px; }"
+            "QPushButton:hover { background: #3a2326; border-color: #64383d; color: #f4d8da; }"
+        )
+
+    def _on_quit_clicked(self):
+        if not self._quit_armed:
+            self._quit_armed = True
+            self.quit_btn.setText("Click again to quit")
+            self.quit_btn.setStyleSheet(
+                "QPushButton { background: #4a2226; border: 1px solid #8a3a42; color: #ffd6da; font-weight: 600; padding: 5px 10px; }"
+                "QPushButton:hover { background: #5c292e; border-color: #a6464f; color: #ffffff; }"
+            )
+            self._quit_arm_timer.start(3000)
+            return
+        self._disarm_quit_btn()
+        self.overlay.quit_overlay()
+
     def _on_copy_web_overlay_url(self):
-        url = self.overlay.web_overlay_server.url if self.overlay.web_overlay_server is not None else WEB_OVERLAY_URL
+        if self.overlay.web_overlay_server is None:
+            return
+        url = self.overlay.web_overlay_server.url
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(url)
         self.btn_copy_web_overlay_url.setText("Copied")
-        QTimer.singleShot(
-            1500,
-            lambda: self.btn_copy_web_overlay_url.setText("Copy URL") if hasattr(self, "btn_copy_web_overlay_url") else None,
-        )
+        self._copy_url_timer.start()
 
     def _on_size_slider(self, px: int):
         self.overlay._resize_by_height(px)
         _, _, _, ch = self.overlay._ref_rect()
         self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
+        self.overlay._save_cfg_debounced()
         self.overlay.update()
 
     def refresh_connection_status(self):
@@ -4797,6 +4912,7 @@ class RadarSettingsWindow(QWidget):
             self.status_lbl.setStyleSheet(f"font-size: 10.5px; font-weight: 600; color: {txt_col};")
 
         web_srv = self.overlay.web_overlay_server
+        self.btn_copy_web_overlay_url.setEnabled(web_srv is not None)
         if web_srv is None:
             web_txt = "Port unavailable"
             web_col = "#e5a95c"
@@ -4851,9 +4967,10 @@ class RadarSettingsWindow(QWidget):
         self._positioned_once = True
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self._header_bar.rect().contains(
-            self._header_bar.mapFrom(self, event.position().toPoint())
-        ):
+        pt = event.position().toPoint()
+        in_header = self._header_bar.rect().contains(self._header_bar.mapFrom(self, pt))
+        in_close = self._btn_header_close.rect().contains(self._btn_header_close.mapFrom(self, pt))
+        if event.button() == Qt.LeftButton and in_header and not in_close:
             self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
             return
@@ -4862,7 +4979,11 @@ class RadarSettingsWindow(QWidget):
 
     def mouseMoveEvent(self, event):
         if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
-            self.move(event.globalPosition().toPoint() - self._drag_origin)
+            target = event.globalPosition().toPoint() - self._drag_origin
+            sg = _screen_geom_for_rect(target.x(), target.y(), self.width(), self.height(), available=True)
+            tx = max(sg.left() - self.width() + 80, min(target.x(), sg.right() - 79))
+            ty = max(sg.top(), min(target.y(), sg.bottom() - self._header_bar.height() + 1))
+            self.move(tx, ty)
             event.accept()
             return
         if not (event.buttons() & Qt.LeftButton):
@@ -4874,10 +4995,27 @@ class RadarSettingsWindow(QWidget):
             self._drag_origin = None
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            if not (self.btn_key_enemies._capturing or self.btn_key_settings._capturing):
+                self.overlay._toggle_calib_mode()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        if self.overlay.calib_mode and not getattr(self.overlay, "_quitting", False):
+            self.overlay._toggle_calib_mode()
+            event.ignore()
+            return
+        super().closeEvent(event)
+
     def hideEvent(self, event):
         self._drag_origin = None
         if getattr(self, "_reset_armed", False):
             self._disarm_reset_layout()
+        if getattr(self, "_quit_armed", False):
+            self._disarm_quit_btn()
         super().hideEvent(event)
 
 
@@ -4989,6 +5127,8 @@ class DemoRemotePanel(QWidget):
         self.sld_round_lead = QSlider(Qt.Horizontal)
         self.sld_round_lead.setRange(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX)
         self.sld_round_lead.setValue(self._last_manual_round_lead)
+        _configure_slider_page_step(self.sld_round_lead)
+        _install_unfocused_wheel_guard(self.sld_round_lead)
         self.sld_round_lead.valueChanged.connect(self._on_round_lead_slider)
         cnav_l.addWidget(self.sld_round_lead)
 
@@ -5039,6 +5179,8 @@ class DemoRemotePanel(QWidget):
         self.sld_lock_delay = QSlider(Qt.Horizontal)
         self.sld_lock_delay.setRange(PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX)
         self.sld_lock_delay.setValue(init_delay)
+        _configure_slider_page_step(self.sld_lock_delay)
+        _install_unfocused_wheel_guard(self.sld_lock_delay)
         self.sld_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
         self.sld_lock_delay.valueChanged.connect(self._on_player_lock_changed)
         self.lbl_lock_delay_val = QLabel("")
@@ -5167,6 +5309,11 @@ class DemoRemotePanel(QWidget):
     def _sync_player_lock(self):
         enabled = self.chk_player_lock.isChecked()
         sid = str(self.cmb_lock_player.currentData() or "")
+        if enabled and not sid:
+            self.chk_player_lock.blockSignals(True)
+            self.chk_player_lock.setChecked(False)
+            self.chk_player_lock.blockSignals(False)
+            enabled = False
         delay_sec = int(self.sld_lock_delay.value())
         round_lead = _normalize_round_lead(self._current_round_lead_value())
         save_skip = bool(self.chk_save_skip.isChecked())
@@ -5220,13 +5367,31 @@ class DemoRemotePanel(QWidget):
         self._sync_player_lock()
 
     def _update_buttons(self):
+        with self.overlay.sync_state.lock:
+            netcon_ok = bool(self.overlay.sync_state.netcon_connected)
+        self._last_netcon_ok = netcon_ok
         has_rounds = bool(self.overlay.rounds)
-        self.btn_prev_round.setEnabled(has_rounds)
-        self.btn_next_round.setEnabled(has_rounds)
+        rounds_ok = has_rounds and netcon_ok
+        self.btn_prev_round.setEnabled(rounds_ok)
+        self.btn_next_round.setEnabled(rounds_ok)
+        self.btn_prev_round.setToolTip("Jump to previous round" if rounds_ok else ("Connect to CS2 to jump" if has_rounds else "No rounds loaded"))
+        self.btn_next_round.setToolTip("Jump to next round" if rounds_ok else ("Connect to CS2 to jump" if has_rounds else "No rounds loaded"))
         lock_active = bool(self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
         has_kills = lock_active and self.overlay.locked_kill_count() > 0
-        self.btn_prev_kill.setEnabled(has_kills)
-        self.btn_next_kill.setEnabled(has_kills)
+        kills_ok = has_kills and netcon_ok
+        self.btn_prev_kill.setEnabled(kills_ok)
+        self.btn_next_kill.setEnabled(kills_ok)
+        if not lock_active:
+            k_tip_prev = k_tip_next = "Enable Player Lock to jump between kills"
+        elif not has_kills:
+            k_tip_prev = k_tip_next = "No kills recorded for this player"
+        elif not netcon_ok:
+            k_tip_prev = k_tip_next = "Connect to CS2 to jump"
+        else:
+            k_tip_prev = "Jump to previous kill of locked player"
+            k_tip_next = "Jump to next kill of locked player"
+        self.btn_prev_kill.setToolTip(k_tip_prev)
+        self.btn_next_kill.setToolTip(k_tip_next)
         for w in (
             self.lbl_lock_delay,
             self.sld_lock_delay,
@@ -5243,6 +5408,10 @@ class DemoRemotePanel(QWidget):
         self.refresh_info()
 
     def refresh_info(self):
+        with self.overlay.sync_state.lock:
+            netcon_ok = bool(self.overlay.sync_state.netcon_connected)
+        if getattr(self, "_last_netcon_ok", None) != netcon_ok:
+            self._update_buttons()
         now = time.monotonic()
         if self._feedback_text and now < self._feedback_until:
             text = self._feedback_text
@@ -5347,10 +5516,21 @@ class DemoRemotePanel(QWidget):
         self.refresh_info()
 
     def _on_remote_round(self, delta: int):
-        self._feedback_text = ""
-        self._feedback_until = 0.0
-        self.overlay.jump_locked_round(delta)
-        self.refresh_info()
+        res = self.overlay.jump_locked_round(delta)
+        if res is not None:
+            self._feedback_text = ""
+            self._feedback_until = 0.0
+            self.refresh_info()
+        else:
+            st = getattr(self.overlay, "_last_jump_status", "")
+            if st == "disconnected":
+                self._set_feedback("CS2 not connected")
+            elif st == "at_first":
+                self._set_feedback("Already at first round")
+            elif st == "at_last":
+                self._set_feedback("Already at last round")
+            else:
+                self._set_feedback("No rounds loaded")
 
     def _on_remote_kill(self, delta: int):
         res = self.overlay.jump_locked_kill(delta)
@@ -5359,7 +5539,11 @@ class DemoRemotePanel(QWidget):
             self._feedback_until = 0.0
             self.refresh_info()
         else:
-            self._set_feedback("No next kill" if delta > 0 else "No previous kill")
+            st = getattr(self.overlay, "_last_jump_status", "")
+            if st == "disconnected":
+                self._set_feedback("CS2 not connected")
+            else:
+                self._set_feedback("No next kill" if delta > 0 else "No previous kill")
 
 
 class VoicePanel(QWidget):
@@ -5472,6 +5656,7 @@ class VoicePanel(QWidget):
         self.spn_voice_reaction_sec.setValue(
             int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))
         )
+        _install_unfocused_wheel_guard(self.spn_voice_reaction_sec)
         self.spn_voice_reaction_sec.valueChanged.connect(self._on_voice_reaction_sec_changed)
 
         self.btn_reaction_plus = QPushButton("+")
@@ -5756,10 +5941,15 @@ class TruePovOverlay(QWidget):
         sync_state: SyncState,
         netcon: NetconWorker,
         web_overlay_server: WebOverlayServer | None = None,
+        on_quit_callback=None,
     ):
         super().__init__()
         self.sync_state = sync_state
         self.netcon = netcon
+        self._on_quit_callback = on_quit_callback
+        self._quitting = False
+        self._cfg_dirty = False
+        self._last_jump_status = ""
         if web_overlay_server is None:
             self._owns_web_overlay_server = True
             self.web_overlay_server: WebOverlayServer | None = start_web_overlay_server()
@@ -5894,6 +6084,9 @@ class TruePovOverlay(QWidget):
         self._cfg_save_timer.setSingleShot(True)
         self._cfg_save_timer.setInterval(250)
         self._cfg_save_timer.timeout.connect(self._save_cfg)
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.aboutToQuit.connect(self._flush_cfg_if_dirty)
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -6438,7 +6631,7 @@ class TruePovOverlay(QWidget):
         now: float | None = None,
         obs_slots: dict[str, int] | None = None,
         p_names: dict[str, str] | None = None,
-    ):
+    ) -> bool:
         if now is None:
             now = time.monotonic()
         cmds = [f"demo_gototick {target_tick}", "demo_resume"]
@@ -6456,7 +6649,11 @@ class TruePovOverlay(QWidget):
             if spec_cmd:
                 cmds.append(spec_cmd)
             cmds.append("spec_mode 2")
-        self.netcon.send_cmd("; ".join(cmds))
+        sent = bool(self.netcon.send_cmd("; ".join(cmds)))
+        if not sent:
+            self._last_jump_status = "disconnected"
+            return False
+        self._last_jump_status = "ok"
         self._lock_pending_target_tick = target_tick
         self._lock_jump_sent_ts = now
         self._lock_jump_cooldown_until = now + 3.0
@@ -6466,6 +6663,7 @@ class TruePovOverlay(QWidget):
         self._lock_final_pause_cancelled = False
         self._lock_final_paused = False
         self._final_pause_shown_key = None
+        return True
 
     def locked_kill_count(self) -> int:
         return len(self._lock_kills) if (self._lock_enabled and self._lock_target_idx is not None) else 0
@@ -6528,6 +6726,7 @@ class TruePovOverlay(QWidget):
 
     def jump_locked_round(self, delta: int) -> tuple[int, int] | None:
         if not self.rounds:
+            self._last_jump_status = "no_rounds"
             return None
         n_rounds = len(self.rounds)
         now = time.monotonic()
@@ -6544,15 +6743,23 @@ class TruePovOverlay(QWidget):
                     cur_ri = i
                 else:
                     break
+        if delta > 0 and cur_ri >= n_rounds - 1:
+            self._last_jump_status = "at_last"
+            return None
+        if delta < 0 and cur_ri <= 0:
+            self._last_jump_status = "at_first"
+            return None
         target_ri = min(n_rounds - 1, cur_ri + 1) if delta > 0 else max(0, cur_ri - 1)
         target_tick = self._round_entry_tick(target_ri)
+        if not self._jump_locked_to(target_tick, now):
+            return None
         self._lock_last_kill_idx = None
         self._on_manual_seek(target_tick)
-        self._jump_locked_to(target_tick, now)
         return (target_ri + 1, n_rounds)
 
     def jump_locked_kill(self, delta: int) -> tuple[int, int] | None:
         if not self._lock_enabled or self._lock_target_idx is None or not self._lock_kills:
+            self._last_jump_status = "no_kill"
             return None
         now = time.monotonic()
         kills = self._lock_kills
@@ -6570,15 +6777,18 @@ class TruePovOverlay(QWidget):
         if ki_active:
             target_ki = ki + (1 if delta > 0 else -1)
             if target_ki < 0 or target_ki >= len(kills):
+                self._last_jump_status = "no_kill"
                 return None
         elif delta > 0:
             pos = bisect.bisect_right(kills, cur_tick + 32)
             if pos >= len(kills):
+                self._last_jump_status = "no_kill"
                 return None
             target_ki = pos
         else:
             pos = bisect.bisect_left(kills, cur_tick - 32) - 1
             if pos < 0:
+                self._last_jump_status = "no_kill"
                 return None
             target_ki = pos
 
@@ -6591,9 +6801,10 @@ class TruePovOverlay(QWidget):
                 if ri > 0:
                     target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
                 break
+        if not self._jump_locked_to(target_tick, now):
+            return None
         self._lock_last_kill_idx = target_ki
         self._on_manual_seek(target_tick)
-        self._jump_locked_to(target_tick, now)
         return (target_ki + 1, len(kills))
 
     def set_player_lock(
@@ -7701,20 +7912,35 @@ class TruePovOverlay(QWidget):
         self.settings_win.refresh_labels()
 
     def quit_overlay(self):
+        if self._quitting:
+            return
+        self._quitting = True
+        if hasattr(self, "timer"):
+            self.timer.stop()
         if self._lock_enabled:
             self.netcon.send_cmd("spec_lock_to_accountid 0")
-        self._save_cfg()
+        self._flush_cfg_if_dirty()
         self._unregister_hotkeys()
         if self.web_overlay_server is not None:
             self.web_overlay_server.clear()
             if self._owns_web_overlay_server:
                 self.web_overlay_server.stop()
         self.netcon.stop_and_restore()
+        if self._on_quit_callback is not None:
+            try:
+                self._on_quit_callback()
+            except Exception:
+                pass
         self.settings_win.close()
         for child in self._hud_overlays():
             child.close()
         self.close()
         QApplication.quit()
+
+    def closeEvent(self, event):
+        if not self._quitting:
+            self.quit_overlay()
+        event.accept()
 
     def _position_calib_windows(self):
         self.settings_win.position_center()
@@ -7760,12 +7986,11 @@ class TruePovOverlay(QWidget):
             self.settings_win.refresh_state()
             if not self.settings_win._positioned_once:
                 self._position_calib_windows()
+            else:
+                _clamp_window_to_screens(self.settings_win)
             self.settings_win.show()
             self.settings_win.raise_()
-            if radar_on:
-                self.activateWindow()
-            else:
-                self.settings_win.activateWindow()
+            self.settings_win.activateWindow()
         else:
             self.settings_win.hide()
             self._save_cfg()
@@ -7801,12 +8026,21 @@ class TruePovOverlay(QWidget):
     def _save_cfg(self):
         if hasattr(self, "_cfg_save_timer") and self._cfg_save_timer.isActive():
             self._cfg_save_timer.stop()
-        CONFIG_PATH.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+        self._cfg_dirty = False
+        try:
+            CONFIG_PATH.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     def _save_cfg_debounced(self):
+        self._cfg_dirty = True
         if hasattr(self, "_cfg_save_timer"):
             self._cfg_save_timer.start()
         else:
+            self._save_cfg()
+
+    def _flush_cfg_if_dirty(self):
+        if self._cfg_dirty or (hasattr(self, "_cfg_save_timer") and self._cfg_save_timer.isActive()):
             self._save_cfg()
 
     def reload_demo(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
@@ -7815,6 +8049,7 @@ class TruePovOverlay(QWidget):
         self.settings_win.refresh_state()
         if self.settings_win.isVisible():
             self.settings_win.adjustSize()
+            _clamp_window_to_screens(self.settings_win)
         self.settings_win.refresh_labels()
         self.update()
 
@@ -8843,14 +9078,16 @@ class TruePovOverlay(QWidget):
 
     def jump_to_round(self, round_num_1based: int) -> tuple[int, int] | None:
         if not self.rounds:
+            self._last_jump_status = "no_rounds"
             return None
         n_rounds = len(self.rounds)
         target_ri = max(0, min(n_rounds - 1, int(round_num_1based) - 1))
         target_tick = self._round_entry_tick(target_ri)
         now = time.monotonic()
+        if not self._jump_locked_to(target_tick, now):
+            return None
         self._lock_last_kill_idx = None
         self._on_manual_seek(target_tick)
-        self._jump_locked_to(target_tick, now)
         return (target_ri + 1, n_rounds)
 
     def set_voice_player_state(
@@ -9853,9 +10090,12 @@ class TruePovOverlay(QWidget):
             self._update_calib_cursor(event.position())
 
     def mouseReleaseEvent(self, event):
+        had_drag = self.drag_mode is not None
         self.drag_mode = None
         self.drag_origin = None
         self.resize_start_pos = None
+        if had_drag:
+            self._save_cfg_debounced()
         if self.calib_mode:
             self._update_calib_cursor(event.position())
 
@@ -9868,6 +10108,7 @@ class TruePovOverlay(QWidget):
         self.settings_win.refresh_labels()
         _, _, _, ch = self._ref_rect()
         self.cfg["rel_size"] = new_h / max(1, ch)
+        self._save_cfg_debounced()
         self.update()
 
     def _trueview_pov_lead_ticks(self) -> tuple[float, float | None]:
