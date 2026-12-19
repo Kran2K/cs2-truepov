@@ -50,93 +50,97 @@ The launcher sets `cl_drawhud_force_radar -1` while watching a demo and restores
 
 ## Local HTTP API
 
-While the launcher is running in your desktop session, it exposes a local HTTP/JSON control and settings API on `http://127.0.0.1:8766` (alongside CS2 GSI on `POST /`). You can use this from local scripts or over SSH.
+While the launcher is running in an interactive Windows desktop session, it exposes a local HTTP/JSON control, settings, telemetry, and SSE API on `http://127.0.0.1:8766` (alongside CS2 GSI on `POST /`).
 
-> **Note:** Run `TruePOV` in an interactive Windows desktop session (not from a headless SSH shell) so CS2 and overlays can render.
+For full request/response schemas, all settings keys, SSE event types, `/control` actions, and error codes, see the **[Interactive API Docs](https://truepov.app/api/)** or **[openapi.yaml](openapi.yaml)** (auto-generated from source via `tools/generate_openapi.py`).
 
 ### Authentication & Security
 
-- **Loopback & headers:** The server binds to `127.0.0.1:8766` only, rejects non-loopback `Host` headers (DNS rebinding protection), rejects browser requests containing `Origin` or `Sec-Fetch-Site` headers (CSRF protection), and requires `Content-Type: application/json` for non-empty request bodies.
-- **Session token:** On startup, the launcher generates a random token and writes it to `api_token` in the TruePOV folder (deleted automatically on clean exit). Pass it on every `/status`, `/settings`, and `/control` request using `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>`. (`POST /` for CS2 GSI does not use this token.)
-- **Raw console gate:** The `netcon` action is disabled by default (`403`). To enable it, manually add `"allow_raw_netcon": true` to `launcher_config.json` and restart TruePOV (it cannot be enabled through the API).
+- **Loopback only:** binds to `127.0.0.1:8766`, rejects non-loopback `Host` headers, browser `Origin`/`Sec-Fetch-Site` requests, and `OPTIONS` preflights (`403`), and requires `Content-Type: application/json` for non-empty request bodies (`415`).
+- **Session token:** written to `api_token` in the TruePOV folder on startup (removed on clean exit). Pass via `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>` on every endpoint except `POST /`.
+- **Raw console gate:** the `netcon` action is disabled by default (`403`). Set `"allow_raw_netcon": true` manually in `launcher_config.json` and restart TruePOV to enable it.
 
 ### Endpoints
 
 | Method & Path | Description |
 | --- | --- |
-| `GET /status` | Live state snapshot (`launcher` incl. `overlay_visible` & `cache_json_path`, `cs2` incl. `window` geometry/focus, `demo`, `playback`, `player_lock`, `voice`) |
+| `GET /status` | Live state snapshot (`launcher`, `cs2`, `demo`, `playback`, `player_lock`, `voice`, `web_overlay`) |
+| `GET /events` | Server-Sent Events (SSE) stream for live state transitions (`?filter=...`, `Last-Event-ID`) |
 | `GET /settings` | Read all `launcher` and `overlay` settings |
-| `POST\|PATCH\|PUT /settings` | Update any subset of `launcher` / `overlay` settings (accepts `{"launcher": {...}, "overlay": {...}}` or flat top-level keys) |
-| `POST /settings/reset_layout` | Reset all HUD positions and scale/width layout keys to defaults |
+| `POST\|PATCH\|PUT /settings` | Update any subset of `launcher` / `overlay` settings (nested or flat keys) |
+| `POST /settings/reset_layout` | Reset all HUD positions, scales, and widths to defaults |
+| `POST /settings/reset` | Reset all overlay settings (and optionally launcher settings) to defaults |
 | `POST /control` | Execute a launcher, demo playback, player-lock, voice, or CS2 action |
-
-### Settings Reference
-
-**Launcher (`launcher_config.json`)**
-- `insecure` (`bool`) — pass `-insecure` when launching CS2
-- `extra_args` (`string`) — extra CS2 launch arguments
-
-**Radar & Theme (`overlay_config.json`)**
-- `radar_enabled` (`bool`), `trueview_sync` (`bool`), `rotate` (`bool`), `always_centered` (`bool`), `square` (`bool`), `stretch_43` (`bool`), `radar_utility` (`bool`), `radar_elev_arrows` (`bool`)
-- `radar_scale` (`float`, `0.25`–`1.00`), `icon_scale` (`float`, `0.40`–`1.40`), `bg_alpha` (`float`, `0.10`–`0.95`), `sync_offset_ticks` (`int`, `-8`–`8`)
-- `hud_color` (`int` preset ID: `0` Team Color, `12` Player Color, `1` White, `2` Bright White, `3` Light Blue, `4` Blue, `5` Purple, `6` Red, `7` Orange, `8` Yellow, `9` Green, `10` Aqua, `11` Pink)
-- `rel_x`, `rel_y` (`float`, `-0.5`–`1.5`), `rel_size` (`float`, `0.10`–`0.90`)
-
-**HUD & Hotkeys (`overlay_config.json`)**
-- `hud_alpha` (`float`, `0.15`–`0.95`)
-- `key_enemies` (`string`, e.g. `"F7"`), `key_settings` (`string`, e.g. `"F8"`)
-- `keys_enabled` (`bool`), `keys_style` (`"classic" \| "mouse" \| "wide" \| "compact" \| "stacked" \| "minimal"`), `keys_scale` (`float`, `0.50`–`1.80`), `keys_rel_x`, `keys_rel_y` (`float`, `-0.5`–`1.5`)
-- `strafe_enabled` (`bool`), `strafe_style` (`"gauge" \| "graph"`), `strafe_scale` (`float`, `0.50`–`1.80`), `strafe_width` (`int`, `200`–`800`), `strafe_window_sec` (`float`, `0.5`–`10.0`), `strafe_rel_x`, `strafe_rel_y` (`float`, `-0.5`–`1.5`)
-- `flash_enabled` (`bool`), `flash_scale` (`float`, `0.50`–`1.80`), `flash_rel_x`, `flash_rel_y` (`float`, `-0.5`–`1.5`)
-- `next_round_enabled` (`bool`), `next_round_scale` (`float`, `0.50`–`1.80`), `next_round_rel_x`, `next_round_rel_y` (`float`, `-0.5`–`1.5`)
-- `nade_chat_enabled` (`bool`), `nade_chat_scale` (`float`, `0.50`–`1.80`), `nade_chat_rel_x`, `nade_chat_rel_y` (`float`, `-0.5`–`1.5`)
-
-**Voice & Player Lock (`overlay_config.json`)**
-- `voice_mode` (`"off" \| "team" \| "all"`), `voice_hud_enabled` (`bool`), `voice_enemy_reaction` (`bool`), `voice_enemy_reaction_sec` (`int`, `1`–`15`)
-- `voice_scale` (`float`, `0.50`–`1.80`), `voice_rel_x`, `voice_rel_y` (`float`, `-0.5`–`1.5`)
-- `player_lock_delay` (`int`, `0`–`10`), `player_lock_round_lead` (`"auto"` or `int` `0`–`20`)
-- `player_lock_save_skip` (`bool`), `player_lock_enemy_save_skip` (`bool`), `halftime_skip` (`bool`)
-
-### `/control` Actions
-
-| Action | Parameters | Description |
-| --- | --- | --- |
-| `load` | `demo` (path), `watch` (`bool`), `lock_player` (name/SteamID), `minimize` (`bool`), `focus` (`bool`) | Load and parse a `.dem`/`.dem.zst`/`.zip` file (optionally lock player and auto-launch CS2 when ready) |
-| `watch` | `lock_player` (optional), `minimize` (`bool`) | Launch CS2 or switch demo over existing netcon |
-| `lock_player` | `enabled` (`bool`), `player` / `steamid`, `death_delay`, `round_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | Enable/disable Player Lock and optionally update lock rules |
-| `jump_round` | `round` (1-based `int`) or `delta` (`int`) | Jump to a specific round or relative round |
-| `jump_kill` | `delta` (`int`, default `1`) | Jump to next/previous kill of locked player |
-| `jump_tick` | `tick` (`int`) | Jump to a specific demo tick |
-| `pause` / `resume` | — | Pause or resume demo playback (returns current `tick` and `round`) |
-| `timescale` | `value` (`float`, `0.1`–`10.0`) | Set `demo_timescale` |
-| `set_enemies` / `toggle_enemies` | `visible` (`bool` for `set_enemies`) | Show/hide enemies on radar |
-| `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` (`bool`) | Configure voice mode and per-player mute/solo (name or SteamID, string or list) |
-| `cancel_skip` / `skip_now` | — | Cancel active skip countdown or skip death-wait immediately |
-| `reset_layout` | — | Reset HUD layout positions and scales |
-| `netcon` | `cmd` (`string`) | Send raw console command to CS2 `-netconport` (disabled by default; requires `"allow_raw_netcon": true` in `launcher_config.json`) |
-| `disconnect` / `quit_cs2` | — | Restore cvars and disconnect from demo or quit CS2 |
-| `focus` / `minimize` / `quit` | — | Focus, minimize, or close the TruePOV launcher |
 
 ### Example
 
 ```bash
 TOKEN=$(cat api_token)
 
-# 1. Configure settings
+# Update settings
 curl -X POST http://127.0.0.1:8766/settings \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"hud_color": 12, "voice_mode": "team", "player_lock_delay": 3, "halftime_skip": true}'
+  -d '{"radar_scale": 0.55, "hud_color": 12, "voice_mode": "team"}'
 
-# 2. Load a demo, lock onto a player, and launch CS2
+# Load a demo, lock onto a player, and launch CS2
 curl -X POST http://127.0.0.1:8766/control \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"action": "load", "demo": "C:\\demos\\match.dem", "lock_player": "PlayerName", "watch": true, "minimize": true}'
 
-# 3. Poll playback and match status
+# Poll status or stream events
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8766/status
+curl -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8766/events?filter=round_changed,match_ended"
 ```
+
+<details>
+<summary>PowerShell Example (Windows)</summary>
+
+```powershell
+$token = (Get-Content api_token -Raw).Trim()
+$headers = @{ Authorization = "Bearer $token" }
+
+$settings = @{ radar_scale = 0.55; hud_color = 12; voice_mode = "team" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8766/settings" -Headers $headers -ContentType "application/json" -Body $settings
+
+$control = @{
+  action      = "load"
+  demo        = "C:\demos\match.dem"
+  lock_player = "PlayerName"
+  watch       = $true
+  minimize    = $true
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8766/control" -Headers $headers -ContentType "application/json" -Body $control
+
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8766/status" -Headers $headers
+```
+
+</details>
+
+## Web Overlay (Browser Source)
+
+While TruePOV is running, it serves a local transparent browser overlay at `http://127.0.0.1:8767` (loopback only, no API token required, up to `60` FPS). Copy the URL from the `F8` settings window under **Browser Source**.
+
+- **OBS Studio:** add a **Browser** source matching your CS2 resolution with URL `http://127.0.0.1:8767`, and leave **Custom CSS** empty.
+- **Layer filtering:** append `?layers=...` to isolate specific HUD elements across separate Browser Sources (e.g. `?layers=radar` or `?layers=keys,strafe`).
+
+<details>
+<summary>Binary WebSocket Protocol &amp; Layer Aliases</summary>
+
+| ID | Layer | `?layers=` Aliases |
+| --- | --- | --- |
+| `0` | POV Radar | `0`, `radar` |
+| `1` | Keystrokes | `1`, `keys`, `keystrokes` |
+| `2` | Velocity / Strafe | `2`, `strafe`, `velocity` |
+| `3` | Utility Hit (Flash / HE / Molotov) | `3`, `flash`, `utility_hit` |
+| `4` | Voice Comms HUD | `4`, `voice` |
+| `5` | Next Round / Auto-Skip banner | `5`, `next_round`, `skip` |
+| `6` | Utility Chat | `6`, `nade_chat`, `utility_chat` |
+
+WebSocket endpoint `GET /ws` forwards `?layers=...` and sends little-endian binary frames (`opcode 0x2`): a 6-byte header `<HHBB` (`canvas_w`, `canvas_h`, `visible_mask`, `updated_count`) followed by `updated_count` records `<BBhhHH` (`lid`, `has_pixels`, `x`, `y`, `w`, `h`) plus `w * h * 4` raw RGBA bytes when `has_pixels == 1`.
+
+</details>
 
 ## Build
 
