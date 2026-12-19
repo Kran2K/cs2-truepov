@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import ctypes
 import ctypes.wintypes as wintypes
 import json
+import os
 import re
 import secrets
 import shlex
@@ -76,6 +78,7 @@ MAPS_DIR = APP_DIR / "maps"
 LAUNCHER_CFG_PATH = APP_DIR / "launcher_config.json"
 PRESETS_PATH = APP_DIR / "presets.json"
 API_TOKEN_PATH = APP_DIR / "api_token"
+API_INFO_PATH = APP_DIR / "api_info.json"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Kran2K/cs2-truepov/releases/latest"
 UPDATE_DOWNLOAD_URL = "https://truepov.app/"
 _VERSION_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$")
@@ -672,7 +675,15 @@ class LauncherWindow(QWidget):
     update_available = Signal(str)
     _api_request = Signal(object)
 
-    def __init__(self, initial_demo: Path | None = None):
+    def __init__(
+        self,
+        initial_demo: Path | None = None,
+        *,
+        auto_watch: bool = False,
+        lock_player: str | None = None,
+        start_minimized: bool = False,
+        initial_preset: str | None = None,
+    ):
         super().__init__()
         self._closing = False
         self._cleaned_up = False
@@ -761,6 +772,7 @@ class LauncherWindow(QWidget):
             self.gsi_server = None
             startup_warning = f"Port {GSI_PORT} in use — GSI disabled"
         self.web_overlay_server = start_web_overlay_server()
+        self._write_api_info()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
         self.overlay: TruePovOverlay | None = None
@@ -903,8 +915,31 @@ class LauncherWindow(QWidget):
         elif not getattr(sys, "frozen", False):
             self._start_git_version_load()
         self._sync_fixed_height()
+        if initial_preset:
+            self._apply_named_preset(initial_preset)
         if initial_demo is not None:
-            self.load_demo(initial_demo)
+            if auto_watch:
+                self._pending_remote_watch = self._make_pending_watch(lock_player, start_minimized)
+            self.load_demo(initial_demo, from_remote=auto_watch)
+        if start_minimized:
+            self.showMinimized()
+
+    def _write_api_info(self):
+        api_port = int(self.gsi_server.server_port) if self.gsi_server is not None else None
+        web_url = self.web_overlay_server.url if self.web_overlay_server is not None else WEB_OVERLAY_URL
+        info = {
+            "pid": os.getpid(),
+            "version": self._app_version or "dev",
+            "api_url": f"http://127.0.0.1:{api_port}" if api_port is not None else None,
+            "api_port": api_port,
+            "web_overlay_url": web_url,
+            "web_overlay_setup_url": f"{web_url}/setup",
+            "token_path": str(API_TOKEN_PATH),
+        }
+        try:
+            API_INFO_PATH.write_text(json.dumps(info, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     def _sync_fixed_height(self):
         lay = self.layout()
@@ -2338,6 +2373,13 @@ class LauncherWindow(QWidget):
                 API_TOKEN_PATH.unlink()
         except OSError:
             pass
+        try:
+            if API_INFO_PATH.is_file():
+                existing = json.loads(API_INFO_PATH.read_text(encoding="utf-8"))
+                if isinstance(existing, dict) and existing.get("pid") == os.getpid():
+                    API_INFO_PATH.unlink()
+        except Exception:
+            pass
 
     def closeEvent(self, event):
         self._cleanup_resources()
@@ -2347,35 +2389,98 @@ class LauncherWindow(QWidget):
         super().closeEvent(event)
 
 
-def _forward_to_running_instance(init_demo: Path | None) -> bool:
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="TruePOV", add_help=True)
+    parser.add_argument("demo", nargs="?", default=None, help="Optional demo file (.dem, .dem.zst, .zip)")
+    parser.add_argument("--watch", action="store_true", help="Automatically launch CS2 once demo is ready")
+    parser.add_argument("--lock-player", dest="lock_player", default=None, help="Lock onto player name or SteamID")
+    parser.add_argument("--minimize", action="store_true", help="Minimize the launcher window")
+    parser.add_argument("--preset", default=None, help="Apply a saved settings preset by name")
+    return parser.parse_args(argv)
+
+
+def _send_control_request(api_url: str, token: str, payload: dict) -> bool:
+    req = urllib.request.Request(
+        f"{api_url.rstrip('/')}/control",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=0.8) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _forward_to_running_instance(
+    init_demo: Path | None,
+    *,
+    auto_watch: bool = False,
+    lock_player: str | None = None,
+    minimize: bool = False,
+    preset: str | None = None,
+) -> bool:
     try:
         token = API_TOKEN_PATH.read_text(encoding="utf-8").strip() if API_TOKEN_PATH.is_file() else ""
     except OSError:
         token = ""
     if not token:
         return False
-    payload = {"action": "load", "demo": str(init_demo.resolve())} if init_demo else {"action": "focus"}
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{GSI_PORT}/control",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
-        method="POST",
-    )
+
+    api_url = f"http://127.0.0.1:{GSI_PORT}"
     try:
-        with urllib.request.urlopen(req, timeout=0.6) as resp:
-            return resp.status == 200
+        if API_INFO_PATH.is_file():
+            info = json.loads(API_INFO_PATH.read_text(encoding="utf-8"))
+            if isinstance(info, dict) and info.get("api_url"):
+                api_url = str(info["api_url"])
     except Exception:
-        return False
+        pass
+
+    if init_demo is not None:
+        payload: dict = {"action": "load", "demo": str(init_demo.resolve())}
+        if auto_watch:
+            payload["watch"] = True
+        if lock_player:
+            payload["lock_player"] = lock_player
+        if minimize:
+            payload["minimize"] = True
+    elif auto_watch:
+        payload = {"action": "watch"}
+        if lock_player:
+            payload["lock_player"] = lock_player
+        if minimize:
+            payload["minimize"] = True
+    elif minimize:
+        payload = {"action": "minimize"}
+    elif preset:
+        payload = {"action": "apply_preset", "name": preset}
+        return _send_control_request(api_url, token, payload)
+    else:
+        payload = {"action": "focus"}
+
+    if preset:
+        if not _send_control_request(api_url, token, {"action": "apply_preset", "name": preset}):
+            return False
+    return _send_control_request(api_url, token, payload)
 
 
 def main():
     configure_runtime_stability()
+    cli = _parse_cli_args(sys.argv[1:])
+    demo_path = Path(cli.demo) if cli.demo else None
     init_demo = (
-        Path(sys.argv[1])
-        if len(sys.argv) > 1 and Path(sys.argv[1]).is_file() and _is_demo_filename(Path(sys.argv[1]).name)
+        demo_path
+        if demo_path is not None and demo_path.is_file() and _is_demo_filename(demo_path.name)
         else None
     )
-    if _forward_to_running_instance(init_demo):
+    if _forward_to_running_instance(
+        init_demo,
+        auto_watch=bool(cli.watch),
+        lock_player=cli.lock_player,
+        minimize=bool(cli.minimize),
+        preset=cli.preset,
+    ):
         return
     _set_windows_app_id()
     app = QApplication(sys.argv)
@@ -2383,8 +2488,17 @@ def main():
     if not app_icon.isNull():
         app.setWindowIcon(app_icon)
     app.setStyle(_FastTooltipStyle(app.style()))
-    win = LauncherWindow(init_demo)
-    win.show()
+    win = LauncherWindow(
+        init_demo,
+        auto_watch=bool(cli.watch),
+        lock_player=cli.lock_player,
+        start_minimized=bool(cli.minimize),
+        initial_preset=cli.preset,
+    )
+    if cli.minimize:
+        win.showMinimized()
+    else:
+        win.show()
     sys.exit(app.exec())
 
 

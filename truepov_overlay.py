@@ -1267,12 +1267,40 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         finally:
             self.event_broadcaster.remove_subscriber()
 
+    def _handle_openapi(self):
+        sec_err = self._check_api_security()
+        if sec_err is not None:
+            self._send_json(sec_err[0], sec_err[1])
+            return
+        spec_path = BASE_DIR / "openapi.yaml"
+        if not spec_path.is_file():
+            self._send_json(404, {"ok": False, "error": "openapi.yaml not found"})
+            return
+        try:
+            body = spec_path.read_bytes()
+        except OSError as e:
+            self._send_json(500, {"ok": False, "error": str(e)})
+            return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/yaml; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+
     def do_OPTIONS(self):
         self._send_json(403, {"ok": False, "error": "Preflight not allowed"})
 
     def do_GET(self):
-        if urllib.parse.urlsplit(self.path).path == "/events":
+        req_path = urllib.parse.urlsplit(self.path).path
+        if req_path == "/events":
             self._handle_sse()
+            return
+        if req_path == "/openapi.yaml":
+            self._handle_openapi()
             return
         self._handle_api("GET")
 
