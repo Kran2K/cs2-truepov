@@ -496,8 +496,8 @@ def build_openapi_spec() -> dict[str, object]:
 
 ### Web Overlay (Browser Source)
 Transparent Browser Source server on `http://127.0.0.1:{web_port}` (also `/overlay`, WebSocket `/ws`, no API token required, streams up to 60 FPS).
-Open `http://127.0.0.1:{web_port}/setup` in a browser for an interactive layer picker, live preview, and OBS URL generator.
-Append `?layers=...` (comma-separated) to filter HUD elements across multiple OBS Browser Sources:
+Open `http://127.0.0.1:{web_port}/setup` in a browser for an interactive layer picker, live preview, and filtered URL generator.
+Append `?layers=...` (comma-separated) to filter HUD elements across separate Browser Sources:
 
 | ID | Layer | `?layers=` Aliases |
 | --- | --- | --- |

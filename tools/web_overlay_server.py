@@ -362,7 +362,7 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
 <div class="wrap">
   <header>
     <h1>TruePOV Web Overlay Setup</h1>
-    <span class="sub">Pick layers to generate an OBS Browser Source URL</span>
+    <span class="sub">Pick layers to generate a Browser Source URL</span>
   </header>
 
   <section class="card">
@@ -384,7 +384,7 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
       <input id="url-out" class="url-input" type="text" readonly>
       <button id="copy-btn" class="btn btn-primary" type="button">Copy URL</button>
     </div>
-    <p class="hint">Add as a Browser Source in OBS Studio matching your CS2 resolution. Leave Custom CSS empty.</p>
+    <p class="hint">Add as a Browser Source matching your CS2 resolution. Background is already transparent.</p>
   </section>
 
   <section class="card">
