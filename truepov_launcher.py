@@ -50,11 +50,13 @@ from tools.demo_extractor import (
     parse_demo,
     resolve_demo_file,
 )
-from tools.web_overlay_server import start_web_overlay_server
+from tools.web_overlay_server import WEB_OVERLAY_URL, start_web_overlay_server
 from truepov_overlay import (
     DEFAULT_HUD_LAYOUT_CFG,
+    DEFAULT_OVERLAY_CFG,
     GSI_PORT,
     NETCON_PORT,
+    EventBroadcaster,
     NetconWorker,
     SyncState,
     TruePovOverlay,
@@ -108,6 +110,10 @@ _REMOTE_VOICE_SETTING_KEYS = (
 
 def _api_error(status: int, message: str) -> tuple[int, dict]:
     return (status, {"ok": False, "error": message})
+
+
+def _api_validation_error(errors: list[str]) -> tuple[int, dict]:
+    return (400, {"ok": False, "error": "; ".join(errors), "errors": errors})
 
 
 def _as_str_list(value) -> list[str]:
@@ -683,6 +689,8 @@ class LauncherWindow(QWidget):
             pass
 
         self.sync_state = SyncState()
+        self.event_bus = EventBroadcaster()
+        self._event_prev: dict[str, object] = {}
         self.remote_control.connect(self._on_remote_control)
         self._api_request.connect(self._on_api_request, Qt.QueuedConnection)
         startup_warning: str | None = None
@@ -692,6 +700,7 @@ class LauncherWindow(QWidget):
                 control_callback=self.remote_control.emit,
                 api_handler=self._handle_http_api,
                 api_token=self._api_token,
+                event_broadcaster=self.event_bus,
             )
         except OSError:
             self.gsi_server = None
@@ -825,6 +834,7 @@ class LauncherWindow(QWidget):
 
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._poll_cs2_status)
+        self._status_timer.timeout.connect(self._emit_telemetry_events)
         self._status_timer.start(250)
 
         try:
@@ -966,6 +976,7 @@ class LauncherWindow(QWidget):
         self.calib_btn.setEnabled(False)
         self.drop_banner.set_parsing(dem_input.name, 0)
         self._set_status("Parsing... 0%")
+        self._emit_parse_event(parsing=True, progress=0)
 
         max_pct = [0]
 
@@ -990,6 +1001,7 @@ class LauncherWindow(QWidget):
             return
         self.drop_banner.set_progress(pct)
         self._set_status(f"Parsing... {pct}%")
+        self._emit_parse_event(parsing=True, progress=pct)
 
     def _on_parse_error(self, gen: int, err: str):
         if gen != self._load_gen:
@@ -1001,6 +1013,7 @@ class LauncherWindow(QWidget):
         self.calib_btn.setEnabled(True)
         self.drop_banner.set_state(f"Error: {err}", "", None, is_error=True)
         self._set_status("Parse failed", _ERROR_COLOR)
+        self._emit_parse_event(parsing=False, progress=0, error=err)
 
     def _on_demo_ready(self, gen: int, parsed_data: object, raw_dem_str: str, cache_json_str: str = ""):
         if gen != self._load_gen:
@@ -1039,6 +1052,7 @@ class LauncherWindow(QWidget):
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
             self._overlay_loaded_gen = gen
         self._set_status("Ready — click Watch or Settings")
+        self._emit_parse_event(parsing=False, progress=100)
 
         pending = self._pending_remote_watch
         self._pending_remote_watch = None
@@ -1360,7 +1374,7 @@ class LauncherWindow(QWidget):
         clean_overlay, ov_errors = validate_overlay_cfg_updates(overlay_updates)
         errors.extend(ov_errors)
         if errors:
-            return (400, {"ok": False, "errors": errors})
+            return _api_validation_error(errors)
 
         if "insecure" in clean_launcher:
             val_b = bool(clean_launcher["insecure"])
@@ -1379,7 +1393,7 @@ class LauncherWindow(QWidget):
             if self.overlay is not None:
                 _, apply_errs = self.overlay.apply_settings(clean_overlay)
                 if apply_errs:
-                    return (400, {"ok": False, "errors": apply_errs})
+                    return _api_validation_error(apply_errs)
             else:
                 ov_cfg = load_overlay_cfg_file()
                 ov_cfg.update(clean_overlay)
@@ -1387,6 +1401,8 @@ class LauncherWindow(QWidget):
                 if "radar_enabled" in clean_overlay:
                     self.netcon.set_auto_hide_radar(bool(clean_overlay["radar_enabled"]))
 
+        if clean_launcher or clean_overlay:
+            self._emit_settings_changed()
         return (200, self._current_settings_payload())
 
     def _apply_remote_lock(self, opts: dict) -> tuple[bool, str]:
@@ -1518,7 +1534,129 @@ class LauncherWindow(QWidget):
         if self.overlay is None:
             for key in ("playback", "player_lock", "voice"):
                 status[key] = None
+        web_srv = self.web_overlay_server
+        status["web_overlay"] = {
+            "running": web_srv is not None,
+            "url": web_srv.url if web_srv is not None else WEB_OVERLAY_URL,
+            "clients": web_srv.client_count() if web_srv is not None else 0,
+        }
         return status
+
+    def _emit_parse_event(self, parsing: bool, progress: int, error: str | None = None):
+        if not hasattr(self, "event_bus"):
+            return
+        self.event_bus.publish(
+            "parse_progress",
+            {
+                "parsing": bool(parsing),
+                "progress": int(progress),
+                "demo_path": str(self._ready_input_path) if self._ready_input_path else None,
+                "demo_ready": self._ready_assets is not None,
+                "error": error,
+            },
+        )
+
+    def _emit_settings_changed(self):
+        if not hasattr(self, "event_bus") or not self.event_bus.has_subscribers():
+            return
+        payload = self._current_settings_payload()
+        self.event_bus.publish(
+            "settings_changed",
+            {"launcher": payload["launcher"], "overlay": payload["overlay"]},
+        )
+
+    def _emit_telemetry_events(self):
+        if not hasattr(self, "event_bus") or not self.event_bus.has_subscribers():
+            self._event_prev.clear()
+            return
+        status = self._build_status_payload()
+        cs2 = status["cs2"]
+        launcher = status["launcher"]
+        pb = status["playback"]
+        wo = status["web_overlay"]
+
+        cs2_state = {
+            "watch_state": launcher["watch_state"],
+            "running": cs2["running"],
+            "gsi_connected": cs2["gsi_connected"],
+            "netcon_connected": cs2["netcon_connected"],
+            "activity": cs2["activity"],
+            "gsi_phase": cs2["gsi_phase"],
+            "returned_to_menu_after_watch": launcher["returned_to_menu_after_watch"],
+        }
+        cur_round = pb["round"] if pb is not None else None
+        cur_pov = pb["pov_steamid"] if pb is not None else None
+        cur_skip = pb["active_skip"] if pb is not None else None
+        cur_skip_key = (cur_skip["mode"], cur_skip["target_tick"]) if cur_skip is not None else None
+        cur_match_ended = bool(pb["match_ended"]) if pb is not None else bool(launcher["returned_to_menu_after_watch"])
+        cur_wo_clients = int(wo["clients"])
+
+        if not self._event_prev:
+            self._event_prev = {
+                "cs2_state": cs2_state,
+                "round": cur_round,
+                "pov": cur_pov,
+                "skip_key": cur_skip_key,
+                "match_ended": cur_match_ended,
+                "wo_clients": cur_wo_clients,
+            }
+            return
+
+        if cs2_state != self._event_prev.get("cs2_state"):
+            self._event_prev["cs2_state"] = cs2_state
+            self.event_bus.publish("cs2_state", cs2_state)
+
+        if pb is not None and cur_round != self._event_prev.get("round"):
+            self._event_prev["round"] = cur_round
+            self.event_bus.publish(
+                "round_changed",
+                {
+                    "round": cur_round,
+                    "total_rounds": pb["total_rounds"],
+                    "tick": pb["tick"],
+                    "round_start_tick": pb["round_start_tick"],
+                    "round_end_tick": pb["round_end_tick"],
+                },
+            )
+
+        if pb is not None and cur_pov != self._event_prev.get("pov"):
+            self._event_prev["pov"] = cur_pov
+            self.event_bus.publish(
+                "pov_changed",
+                {
+                    "pov_idx": pb["pov_idx"],
+                    "pov_steamid": pb["pov_steamid"],
+                    "pov_name": pb["pov_name"],
+                    "pov_team": pb["pov_team"],
+                    "pov_alive": pb["pov_alive"],
+                },
+            )
+
+        prev_skip_key = self._event_prev.get("skip_key")
+        if cur_skip_key != prev_skip_key:
+            self._event_prev["skip_key"] = cur_skip_key
+            if cur_skip is not None:
+                self.event_bus.publish("skip_started", {"active_skip": cur_skip})
+            elif prev_skip_key is not None:
+                self.event_bus.publish("skip_ended", {"previous_mode": prev_skip_key[0]})
+
+        prev_ended = bool(self._event_prev.get("match_ended"))
+        if cur_match_ended != prev_ended:
+            self._event_prev["match_ended"] = cur_match_ended
+            if cur_match_ended:
+                self.event_bus.publish(
+                    "match_ended",
+                    {
+                        "tick": pb["tick"] if pb is not None else None,
+                        "round": pb["round"] if pb is not None else None,
+                        "total_rounds": pb["total_rounds"] if pb is not None else None,
+                        "returned_to_menu_after_watch": launcher["returned_to_menu_after_watch"],
+                    },
+                )
+
+        if cur_wo_clients != self._event_prev.get("wo_clients"):
+            self._event_prev["wo_clients"] = cur_wo_clients
+            self.event_bus.publish("web_overlay_clients", wo)
 
     def _reset_hud_layout(self):
         if self.overlay is not None:
@@ -1527,6 +1665,24 @@ class LauncherWindow(QWidget):
             ov_cfg = load_overlay_cfg_file()
             ov_cfg.update(DEFAULT_HUD_LAYOUT_CFG)
             save_overlay_cfg_file(ov_cfg)
+        self._emit_settings_changed()
+
+    def _reset_all_settings(self, include_launcher: bool = False):
+        if self.overlay is not None:
+            self.overlay.reset_all_settings()
+        else:
+            save_overlay_cfg_file(dict(DEFAULT_OVERLAY_CFG))
+            self.netcon.set_auto_hide_radar(bool(DEFAULT_OVERLAY_CFG["radar_enabled"]))
+        if include_launcher:
+            self.chk_insecure.blockSignals(True)
+            self.chk_insecure.setChecked(True)
+            self.chk_insecure.blockSignals(False)
+            self._save_launcher_cfg("insecure", True)
+            self.args_edit.blockSignals(True)
+            self.args_edit.setText("")
+            self.args_edit.blockSignals(False)
+            self._save_launcher_cfg("extra_args", "")
+        self._emit_settings_changed()
 
     def _dispatch_api_request(self, method: str, path: str, query: dict, payload: dict) -> tuple[int, dict]:
         if path == "/status" and method == "GET":
@@ -1543,6 +1699,12 @@ class LauncherWindow(QWidget):
             self._reset_hud_layout()
             return (200, self._current_settings_payload())
 
+        if path == "/settings/reset" and method == "POST":
+            if "launcher" in payload and not isinstance(payload["launcher"], bool):
+                return _api_error(400, "'launcher' must be a boolean")
+            self._reset_all_settings(include_launcher=bool(payload.get("launcher", False)))
+            return (200, self._current_settings_payload())
+
         if path == "/control" and method == "POST":
             return self._handle_control_action(payload)
 
@@ -1557,6 +1719,7 @@ class LauncherWindow(QWidget):
             "load": self._ctl_load,
             "watch": self._ctl_watch,
             "lock_player": self._ctl_lock_player,
+            "spec_player": self._ctl_spec_player,
             "jump_round": self._ctl_jump_round,
             "jump_kill": self._ctl_jump_kill,
             "jump_tick": self._ctl_jump_tick,
@@ -1565,10 +1728,13 @@ class LauncherWindow(QWidget):
             "timescale": self._ctl_timescale,
             "set_enemies": self._ctl_enemies,
             "toggle_enemies": self._ctl_enemies,
+            "set_calib": self._ctl_calib,
+            "toggle_calib": self._ctl_calib,
             "voice": self._ctl_voice,
             "cancel_skip": self._ctl_cancel_skip,
             "skip_now": self._ctl_skip_now,
             "reset_layout": self._ctl_reset_layout,
+            "reset_settings": self._ctl_reset_settings,
             "netcon": self._ctl_netcon,
             "disconnect": self._ctl_exit_cs2,
             "quit_cs2": self._ctl_exit_cs2,
@@ -1676,15 +1842,48 @@ class LauncherWindow(QWidget):
         self.overlay.settings_win.refresh_info()
         return (200, {"ok": True, "round": res[0], "total_rounds": res[1]})
 
+    def _ctl_spec_player(self, action: str, payload: dict) -> tuple[int, dict]:
+        err = self._require_demo_overlay()
+        if err is not None:
+            return err
+        query = str(payload.get("player") or payload.get("steamid") or "").strip()
+        if not query:
+            return _api_error(400, "Missing 'player' or 'steamid'")
+        pl, err_code = self.overlay.spectate_player(query)
+        if pl is None:
+            if err_code == "not_found":
+                return _api_error(404, f"Player not found: {query}")
+            return _api_error(409, _NETCON_DISCONNECTED_MSG)
+        return (
+            200,
+            {
+                "ok": True,
+                "action": "spec_player",
+                "player": {
+                    "idx": int(pl["idx"]),
+                    "name": str(pl["name"]),
+                    "steamid": str(pl["steamid"]),
+                    "init_team": int(pl.get("init_team", 0)),
+                },
+            },
+        )
+
     def _ctl_jump_kill(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_demo_overlay()
         if err is not None:
             return err
-        try:
-            delta = int(payload.get("delta", 1))
-        except (TypeError, ValueError):
-            return _api_error(400, "'delta' must be an integer")
-        res = self.overlay.jump_locked_kill(delta)
+        if "kill" in payload:
+            try:
+                k_num = int(payload["kill"])
+            except (TypeError, ValueError):
+                return _api_error(400, "'kill' must be an integer")
+            res = self.overlay.jump_to_locked_kill(k_num)
+        else:
+            try:
+                delta = int(payload.get("delta", 1))
+            except (TypeError, ValueError):
+                return _api_error(400, "'delta' must be an integer")
+            res = self.overlay.jump_locked_kill(delta)
         if res is None:
             return _api_error(409, "No matching kill available (check player lock)")
         self.overlay.settings_win.refresh_info()
@@ -1743,6 +1942,20 @@ class LauncherWindow(QWidget):
         self.overlay.update()
         return (200, {"ok": True, "enemies_visible": not self.overlay.pov_mode})
 
+    def _ctl_calib(self, action: str, payload: dict) -> tuple[int, dict]:
+        err = self._require_settings_overlay()
+        if err is not None:
+            return err
+        if action == "set_calib":
+            if "enabled" not in payload or not isinstance(payload["enabled"], bool):
+                return _api_error(400, "'enabled' must be a boolean")
+            if bool(payload["enabled"]) != bool(self.overlay.calib_mode):
+                self.overlay._toggle_calib_mode()
+        else:
+            self.overlay._toggle_calib_mode()
+        self._sync_calib_btn_state()
+        return (200, {"ok": True, "calib_mode": bool(self.overlay.calib_mode)})
+
     def _ctl_voice(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_settings_overlay()
         if err is not None:
@@ -1751,7 +1964,7 @@ class LauncherWindow(QWidget):
         if cfg_updates:
             _, errs = self.overlay.apply_settings(cfg_updates)
             if errs:
-                return (400, {"ok": False, "errors": errs})
+                return _api_validation_error(errs)
 
         player_ops: list[tuple[str, bool | None, bool | None]] = []
         for key, mute, solo in (
@@ -1794,6 +2007,12 @@ class LauncherWindow(QWidget):
 
     def _ctl_reset_layout(self, action: str, payload: dict) -> tuple[int, dict]:
         self._reset_hud_layout()
+        return (200, self._current_settings_payload())
+
+    def _ctl_reset_settings(self, action: str, payload: dict) -> tuple[int, dict]:
+        if "launcher" in payload and not isinstance(payload["launcher"], bool):
+            return _api_error(400, "'launcher' must be a boolean")
+        self._reset_all_settings(include_launcher=bool(payload.get("launcher", False)))
         return (200, self._current_settings_payload())
 
     def _ctl_netcon(self, action: str, payload: dict) -> tuple[int, dict]:
@@ -1862,6 +2081,8 @@ class LauncherWindow(QWidget):
         self._status_timer.stop()
         self._release_spec_lock()
         self.netcon.stop_and_restore()
+        if hasattr(self, "event_bus"):
+            self.event_bus.close()
         if self.gsi_server is not None:
             threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
         if self.web_overlay_server is not None:

@@ -897,6 +897,64 @@ class SyncState:
     gsi_player_names: dict[str, str] = field(default_factory=dict)
 
 
+class EventBroadcaster:
+    def __init__(self, maxlen: int = 64):
+        self._cond = threading.Condition()
+        self._closed = False
+        self._seq = 0
+        self._subscribers = 0
+        self._history: deque[tuple[int, str, bytes]] = deque(maxlen=maxlen)
+
+    def publish(self, event_name: str, data: dict) -> int:
+        payload = json.dumps(data, ensure_ascii=False)
+        with self._cond:
+            if self._closed:
+                return self._seq
+            self._seq += 1
+            seq = self._seq
+            raw = f"id: {seq}\nevent: {event_name}\ndata: {payload}\n\n".encode("utf-8")
+            self._history.append((seq, event_name, raw))
+            self._cond.notify_all()
+            return seq
+
+    def close(self) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = True
+            self._cond.notify_all()
+
+    def current_seq(self) -> int:
+        with self._cond:
+            return self._seq
+
+    def has_subscribers(self) -> bool:
+        with self._cond:
+            return self._subscribers > 0
+
+    def add_subscriber(self) -> None:
+        with self._cond:
+            self._subscribers += 1
+
+    def remove_subscriber(self) -> None:
+        with self._cond:
+            self._subscribers = max(0, self._subscribers - 1)
+
+    def wait_next(self, last_seq: int, timeout: float = 15.0) -> tuple[list[tuple[int, str, bytes]], bool]:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                pending = [item for item in self._history if item[0] > last_seq]
+                if pending:
+                    return (pending, self._closed)
+                if self._closed:
+                    return ([], True)
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    return ([], False)
+                self._cond.wait(timeout=rem)
+
+
 _cached_cs2_hwnd: int | None = None
 _last_hwnd_enum_ts: float = 0.0
 _MIN_CS2_CLIENT_W = 320
@@ -1035,6 +1093,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
     control_callback = None
     api_handler = None
     api_token: str | None = None
+    event_broadcaster: EventBroadcaster | None = None
 
     def setup(self):
         try:
@@ -1124,10 +1183,97 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             return
         self._send_json(status, body)
 
+    def _handle_sse(self):
+        if self.event_broadcaster is None:
+            self._send_json(404, {"ok": False, "error": "Events not enabled"})
+            return
+        sec_err = self._check_api_security()
+        if sec_err is not None:
+            self._send_json(sec_err[0], sec_err[1])
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        raw_filters = query.get("filter")
+        event_filter: set[str] | None = None
+        if raw_filters:
+            names = {part.strip() for v in raw_filters for part in v.split(",") if part.strip()}
+            if names:
+                event_filter = names
+
+        replay_from: int | None = None
+        last_id_hdr = (self.headers.get("Last-Event-ID") or "").strip()
+        if last_id_hdr:
+            try:
+                replay_from = int(last_id_hdr)
+            except ValueError:
+                replay_from = None
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.wfile.flush()
+        except OSError:
+            return
+
+        try:
+            self.request.settimeout(5.0)
+        except OSError:
+            pass
+
+        self.event_broadcaster.add_subscriber()
+        try:
+            if replay_from is not None:
+                last_seq = replay_from
+            else:
+                last_seq = self.event_broadcaster.current_seq()
+                if self.api_handler is not None and (event_filter is None or "status" in event_filter):
+                    try:
+                        status_code, status_body = self.api_handler("GET", "/status", {}, {})
+                        if status_code == 200:
+                            init_raw = (
+                                f"id: {last_seq}\nevent: status\n"
+                                f"data: {json.dumps(status_body, ensure_ascii=False)}\n\n"
+                            ).encode("utf-8")
+                            self.wfile.write(init_raw)
+                            self.wfile.flush()
+                    except OSError:
+                        return
+                    except Exception:
+                        pass
+
+            while True:
+                events, closed = self.event_broadcaster.wait_next(last_seq, timeout=15.0)
+                if events:
+                    try:
+                        for seq, ev_name, raw in events:
+                            last_seq = seq
+                            if event_filter is None or ev_name in event_filter:
+                                self.wfile.write(raw)
+                        self.wfile.flush()
+                    except OSError:
+                        break
+                elif not closed:
+                    try:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                    except OSError:
+                        break
+                if closed:
+                    break
+        finally:
+            self.event_broadcaster.remove_subscriber()
+
     def do_OPTIONS(self):
         self._send_json(403, {"ok": False, "error": "Preflight not allowed"})
 
     def do_GET(self):
+        if urllib.parse.urlsplit(self.path).path == "/events":
+            self._handle_sse()
+            return
         self._handle_api("GET")
 
     def do_PATCH(self):
@@ -1351,6 +1497,7 @@ def start_gsi_server(
     control_callback=None,
     api_handler=None,
     api_token: str | None = None,
+    event_broadcaster: EventBroadcaster | None = None,
     port: int = GSI_PORT,
 ):
     class BoundHandler(GSIHandler):
@@ -1365,6 +1512,7 @@ def start_gsi_server(
     BoundHandler.control_callback = staticmethod(control_callback) if control_callback else None
     BoundHandler.api_handler = staticmethod(api_handler) if api_handler else None
     BoundHandler.api_token = api_token
+    BoundHandler.event_broadcaster = event_broadcaster
     server = ExclusiveHTTPServer(("127.0.0.1", port), BoundHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
@@ -6509,6 +6657,9 @@ class TruePovOverlay(QWidget):
         self.settings_win.refresh_labels()
         self.update()
 
+    def reset_all_settings(self):
+        self.apply_settings(dict(DEFAULT_OVERLAY_CFG))
+
     @staticmethod
     def _sanitize_spec_name(name: str) -> str:
         return name.replace('"', "").replace(";", "").replace("\r", "").replace("\n", "").strip()
@@ -7079,6 +7230,31 @@ class TruePovOverlay(QWidget):
         self._on_manual_seek(target_tick)
         return (target_ri + 1, n_rounds)
 
+    def _jump_to_locked_kill_index(self, target_ki: int, now: float) -> tuple[int, int] | None:
+        kills = self._lock_kills
+        lead_ticks = int(round(PLAYER_LOCK_KILL_LEAD_SEC * self.tickrate))
+        k_tick = kills[target_ki]
+        target_tick = max(1, k_tick - lead_ticks)
+        for ri, r in enumerate(self.rounds):
+            nrs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
+            upper = max(int(r["end_tick"]) + 192, nrs - 1) if nrs is not None else int(r["end_tick"]) + 192
+            if int(r["start_tick"]) - 320 <= k_tick <= upper:
+                if ri > 0:
+                    target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
+                break
+        if not self._jump_locked_to(target_tick, now):
+            return None
+        self._lock_last_kill_idx = target_ki
+        self._on_manual_seek(target_tick)
+        return (target_ki + 1, len(kills))
+
+    def jump_to_locked_kill(self, kill_num_1based: int) -> tuple[int, int] | None:
+        if not self._lock_enabled or self._lock_target_idx is None or not self._lock_kills:
+            self._last_jump_status = "no_kill"
+            return None
+        target_ki = max(0, min(len(self._lock_kills) - 1, int(kill_num_1based) - 1))
+        return self._jump_to_locked_kill_index(target_ki, time.monotonic())
+
     def jump_locked_kill(self, delta: int) -> tuple[int, int] | None:
         if not self._lock_enabled or self._lock_target_idx is None or not self._lock_kills:
             self._last_jump_status = "no_kill"
@@ -7114,20 +7290,7 @@ class TruePovOverlay(QWidget):
                 return None
             target_ki = pos
 
-        k_tick = kills[target_ki]
-        target_tick = max(1, k_tick - lead_ticks)
-        for ri, r in enumerate(self.rounds):
-            nrs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
-            upper = max(int(r["end_tick"]) + 192, nrs - 1) if nrs is not None else int(r["end_tick"]) + 192
-            if int(r["start_tick"]) - 320 <= k_tick <= upper:
-                if ri > 0:
-                    target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
-                break
-        if not self._jump_locked_to(target_tick, now):
-            return None
-        self._lock_last_kill_idx = target_ki
-        self._on_manual_seek(target_tick)
-        return (target_ki + 1, len(kills))
+        return self._jump_to_locked_kill_index(target_ki, now)
 
     def set_player_lock(
         self,
@@ -9529,6 +9692,31 @@ class TruePovOverlay(QWidget):
             return partial[0]
         return None
 
+    def spectate_player(self, player_query: str) -> tuple[dict | None, str]:
+        pl = self.resolve_player(player_query)
+        if pl is None:
+            return (None, "not_found")
+        if self._lock_enabled:
+            self.set_player_lock(False)
+            if hasattr(self, "settings_win"):
+                self.settings_win.refresh_state()
+        with self.sync_state.lock:
+            obs_slots = dict(self.sync_state.gsi_observer_slots)
+            p_names = dict(self.sync_state.gsi_player_names)
+        cmd = self._build_spec_cmd_for(
+            str(pl.get("steamid", "")),
+            str(pl.get("name", "")),
+            obs_slots,
+            p_names,
+            0,
+        )
+        if not cmd or not self.netcon.send_cmd(cmd):
+            return (None, "disconnected")
+        self.pov_idx = int(pl["idx"])
+        self._refresh_hud_overlays(force=True)
+        self.update()
+        return (pl, "")
+
     def jump_to_round(self, round_num_1based: int) -> tuple[int, int] | None:
         if not self.rounds:
             self._last_jump_status = "no_rounds"
@@ -9680,6 +9868,31 @@ class TruePovOverlay(QWidget):
         kill_info = self.current_locked_kill_info()
         pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
         cur_tick = int(round(self._exact_tick))
+        start_tick = int(self._frame_ticks[0]) if self._frame_ticks else 0
+        total_ticks = (
+            int(self._frame_ticks[-1])
+            if self._frame_ticks
+            else (int(self.rounds[-1]["end_tick"]) if self.rounds else 0)
+        )
+        progress = (
+            round(max(0.0, min(1.0, (cur_tick - start_tick) / float(total_ticks - start_tick))), 4)
+            if total_ticks > start_tick
+            else 0.0
+        )
+        if round_info is not None and 0 <= (round_info[0] - 1) < len(self.rounds):
+            cur_round_obj = self.rounds[round_info[0] - 1]
+            round_start_tick: int | None = int(cur_round_obj.get("start_tick", 0))
+            round_end_tick: int | None = int(cur_round_obj.get("end_tick", 0))
+        else:
+            round_start_tick = None
+            round_end_tick = None
+        meta = self._get_player_frame_meta(float(cur_tick))
+        if self.pov_idx in meta:
+            pov_team = int(meta[self.pov_idx][0])
+            pov_alive: bool | None = bool(meta[self.pov_idx][1])
+        else:
+            pov_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
+            pov_alive = None
         match_ended = bool(
             self._lock_final_paused
             or (self.rounds and cur_tick >= int(self.rounds[-1]["end_tick"]) - 32)
@@ -9697,6 +9910,22 @@ class TruePovOverlay(QWidget):
             else None
         )
         sid_by_idx = {int(p["idx"]): str(p.get("steamid", "")) for p in self.players}
+        if self.has_voice and str(self.cfg.get("voice_mode", "team")) != "off":
+            active_speakers = [
+                {
+                    "idx": int(s[0]),
+                    "name": str(s[1]),
+                    "steamid": sid_by_idx.get(int(s[0]), ""),
+                    "team": int(s[2]),
+                    "alive": bool(s[4]),
+                    "is_pov": bool(s[5]),
+                    "is_enemy_reaction": bool(s[7]),
+                    "place": str(s[9]),
+                }
+                for s in self._get_active_speakers(cur_tick)
+            ]
+        else:
+            active_speakers = []
         return {
             "demo": {
                 "is_preview": bool(self._is_preview),
@@ -9717,13 +9946,19 @@ class TruePovOverlay(QWidget):
             },
             "playback": {
                 "tick": cur_tick,
+                "total_ticks": total_ticks,
+                "progress": progress,
                 "round": round_info[0] if round_info else None,
                 "total_rounds": round_info[1] if round_info else len(self.rounds),
+                "round_start_tick": round_start_tick,
+                "round_end_tick": round_end_tick,
                 "is_playing": bool(self._is_playing),
                 "playback_rate": round(float(self._playback_rate), 3),
                 "pov_idx": int(self.pov_idx),
                 "pov_steamid": str(pov_pl.get("steamid", "")) if pov_pl else "",
                 "pov_name": str(pov_pl.get("name", "")) if pov_pl else "",
+                "pov_team": pov_team,
+                "pov_alive": pov_alive,
                 "enemies_visible": not bool(self.pov_mode),
                 "calib_mode": bool(self.calib_mode),
                 "active_skip": active_skip,
@@ -9749,6 +9984,7 @@ class TruePovOverlay(QWidget):
                 "enemy_reaction_sec": int(self.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT)),
                 "muted_steamids": [sid_by_idx[i] for i in sorted(self._voice_muted) if i in sid_by_idx],
                 "solo_steamids": [sid_by_idx[i] for i in sorted(self._voice_solo) if i in sid_by_idx],
+                "active_speakers": active_speakers,
             },
         }
 
