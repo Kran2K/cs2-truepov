@@ -77,8 +77,8 @@ While the launcher is running in your desktop session, it exposes a local HTTP/J
 - `extra_args` (`string`) — extra CS2 launch arguments
 
 **Radar & Theme (`overlay_config.json`)**
-- `radar_enabled` (`bool`), `rotate` (`bool`), `always_centered` (`bool`), `square` (`bool`), `stretch_43` (`bool`), `radar_utility` (`bool`), `radar_elev_arrows` (`bool`)
-- `radar_scale` (`float`, `0.25`–`1.00`), `icon_scale` (`float`, `0.40`–`1.40`), `bg_alpha` (`float`, `0.10`–`0.95`)
+- `radar_enabled` (`bool`), `trueview_sync` (`bool`), `rotate` (`bool`), `always_centered` (`bool`), `square` (`bool`), `stretch_43` (`bool`), `radar_utility` (`bool`), `radar_elev_arrows` (`bool`)
+- `radar_scale` (`float`, `0.25`–`1.00`), `icon_scale` (`float`, `0.40`–`1.40`), `bg_alpha` (`float`, `0.10`–`0.95`), `sync_offset_ticks` (`int`, `-8`–`8`)
 - `hud_color` (`int` preset ID: `0` Team Color, `12` Player Color, `1` White, `2` Bright White, `3` Light Blue, `4` Blue, `5` Purple, `6` Red, `7` Orange, `8` Yellow, `9` Green, `10` Aqua, `11` Pink)
 - `rel_x`, `rel_y` (`float`, `-0.5`–`1.5`), `rel_size` (`float`, `0.10`–`0.90`)
 
