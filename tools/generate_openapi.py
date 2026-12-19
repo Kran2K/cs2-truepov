@@ -92,11 +92,48 @@ _SCALAR_HTML = """<!doctype html>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TruePOV Local HTTP API</title>
+    <link rel="icon" href="../assets/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
     <style>
       body { margin: 0; padding: 0; background: #0f0f0f; }
+      .tp-bar {
+        position: sticky;
+        top: 0;
+        z-index: 1000;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        height: 44px;
+        padding: 0 18px;
+        background: #14161a;
+        border-bottom: 1px solid #262a33;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 13px;
+      }
+      .tp-bar a {
+        color: #c8d1dc;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .tp-bar a:hover { color: #ffffff; }
+      .tp-brand { font-weight: 600; color: #f0f4f8 !important; }
+      .tp-links { display: flex; align-items: center; gap: 16px; }
     </style>
   </head>
   <body>
+    <nav class="tp-bar" aria-label="TruePOV Docs">
+      <a class="tp-brand" href="../">
+        <img src="../assets/icon.png" alt="" width="18" height="18" />
+        <span>&larr; truepov.app</span>
+      </a>
+      <div class="tp-links">
+        <a href="./openapi.yaml">openapi.yaml</a>
+        <a href="https://github.com/Kran2K/cs2-truepov">GitHub</a>
+      </div>
+    </nav>
     <script
       id="api-reference"
       data-url="./openapi.yaml"
@@ -459,11 +496,17 @@ def build_openapi_spec() -> dict[str, object]:
 
 ### Web Overlay (Browser Source)
 Transparent Browser Source server on `http://127.0.0.1:{web_port}` (also `/overlay`, WebSocket `/ws`, no API token required, streams up to 60 FPS).
+Open `http://127.0.0.1:{web_port}/setup` in a browser for an interactive layer picker, live preview, and OBS URL generator.
 Append `?layers=...` (comma-separated) to filter HUD elements across multiple OBS Browser Sources:
 
 | ID | Layer | `?layers=` Aliases |
 | --- | --- | --- |
 {layer_table}
+
+### Discovery, Python Client & CLI Flags
+- **`api_info.json`:** written next to `api_token` on startup with `pid`, `version`, `api_url`, `api_port`, `web_overlay_url`, `web_overlay_setup_url`, and `token_path` (removed on clean exit).
+- **Python client / CLI:** `tools/truepov_client.py` provides a zero-dependency `TruePOVClient` class and CLI (`python -m tools.truepov_client status`).
+- **CLI launch flags:** `TruePOV.exe [demo] [--watch] [--lock-player NAME] [--minimize] [--preset NAME]` (automatically forwarded to a running instance).
 
 Binary frames (little-endian): 6-byte header `<HHBB` (`canvas_w`, `canvas_h`, `visible_mask`, `updated_count`), followed by `updated_count` records `<BBhhHH` (`lid`, `has_pixels`, `x`, `y`, `w`, `h`) plus `w * h * 4` RGBA bytes when `has_pixels == 1`."""
 
@@ -509,6 +552,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
 | `skip_now` | — | `{ok}` |
 | `reset_layout` | — | `SettingsResponse` |
 | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
+| `apply_preset` | `name` (`string`, required) | `{ok, name, launcher, overlay}` |
 | `netcon` | `cmd` (requires `"allow_raw_netcon": true` in `launcher_config.json`) | `{ok, cmd}` |
 | `disconnect` / `quit_cs2` | — | `{ok, action}` |
 | `focus` / `restore` | — | `{ok, action}` |
@@ -653,6 +697,174 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     "415": err_responses["415"],
                     "503": err_responses["503"],
                     "504": err_responses["504"],
+                },
+            }
+        },
+        "/demo/rounds": {
+            "get": {
+                "summary": "List loaded demo rounds metadata",
+                "operationId": "getDemoRounds",
+                "responses": {
+                    "200": {
+                        "description": "Round boundaries and outcomes for the loaded demo",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DemoRoundsResponse"}}},
+                    },
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                    "409": err_responses["409"],
+                    "503": err_responses["503"],
+                    "504": err_responses["504"],
+                },
+            }
+        },
+        "/demo/kills": {
+            "get": {
+                "summary": "List loaded demo kills metadata",
+                "operationId": "getDemoKills",
+                "parameters": [
+                    {
+                        "name": "player",
+                        "in": "query",
+                        "required": False,
+                        "description": "Filter by attacker player name or SteamID64.",
+                        "schema": {"type": "string"},
+                    },
+                    {
+                        "name": "round",
+                        "in": "query",
+                        "required": False,
+                        "description": "Filter by 1-based round number.",
+                        "schema": {"type": "integer", "minimum": 1},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Kill events and per-round counts for the loaded demo",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DemoKillsResponse"}}},
+                    },
+                    "400": err_responses["400"],
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                    "404": err_responses["404"],
+                    "409": err_responses["409"],
+                    "503": err_responses["503"],
+                    "504": err_responses["504"],
+                },
+            }
+        },
+        "/presets": {
+            "get": {
+                "summary": "List saved settings presets",
+                "operationId": "listPresets",
+                "responses": {
+                    "200": {
+                        "description": "Saved presets map",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PresetsResponse"}}},
+                    },
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                },
+            },
+            "post": {
+                "summary": "Save or overwrite a named settings preset",
+                "operationId": "savePreset",
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PresetSaveRequest"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "Saved preset",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["ok", "name", "preset"],
+                                    "properties": {
+                                        "ok": {"type": "boolean", "enum": [True]},
+                                        "name": {"type": "string"},
+                                        "preset": {"$ref": "#/components/schemas/PresetEntry"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "400": err_responses["400"],
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                    "415": err_responses["415"],
+                },
+            },
+        },
+        "/presets/{name}/apply": {
+            "post": {
+                "summary": "Apply a saved settings preset",
+                "operationId": "applyPreset",
+                "parameters": [
+                    {
+                        "name": "name",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Applied settings",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SettingsResponse"}}},
+                    },
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                    "404": err_responses["404"],
+                },
+            }
+        },
+        "/presets/{name}": {
+            "delete": {
+                "summary": "Delete a saved settings preset",
+                "operationId": "deletePreset",
+                "parameters": [
+                    {
+                        "name": "name",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Deleted preset confirmation",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["ok", "deleted"],
+                                    "properties": {
+                                        "ok": {"type": "boolean", "enum": [True]},
+                                        "deleted": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                    "404": err_responses["404"],
+                },
+            }
+        },
+        "/openapi.yaml": {
+            "get": {
+                "summary": "Serve this OpenAPI specification",
+                "operationId": "getOpenApiSpec",
+                "responses": {
+                    "200": {
+                        "description": "OpenAPI YAML document",
+                        "content": {"application/yaml": {"schema": {"type": "string"}}},
+                    },
+                    "401": err_responses["401"],
+                    "403": err_responses["403"],
+                    "404": err_responses["404"],
                 },
             }
         },
@@ -987,6 +1199,85 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     },
                     "additionalProperties": True,
                 },
+                "DemoRoundItem": {
+                    "type": "object",
+                    "properties": {
+                        "round": {"type": "integer"},
+                        "start_tick": {"type": "integer"},
+                        "freeze_end_tick": {"type": "integer"},
+                        "end_tick": {"type": "integer"},
+                        "next_round_start_tick": {"type": "integer", "nullable": True},
+                        "winner": {"type": "integer"},
+                        "reason": {"type": "string"},
+                        "plant_tick": {"type": "integer", "nullable": True},
+                        "ct_alive_end": {"type": "integer"},
+                        "t_alive_end": {"type": "integer"},
+                    },
+                },
+                "DemoRoundsResponse": {
+                    "type": "object",
+                    "required": ["ok", "map_name", "tickrate", "total_rounds", "rounds"],
+                    "properties": {
+                        "ok": {"type": "boolean", "enum": [True]},
+                        "map_name": {"type": "string"},
+                        "tickrate": {"type": "number"},
+                        "total_rounds": {"type": "integer"},
+                        "rounds": {"type": "array", "items": {"$ref": "#/components/schemas/DemoRoundItem"}},
+                    },
+                },
+                "DemoKillItem": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer"},
+                        "tick": {"type": "integer"},
+                        "round": {"type": "integer", "nullable": True},
+                        "attacker_idx": {"type": "integer"},
+                        "attacker_name": {"type": "string"},
+                        "attacker_steamid": {"type": "string"},
+                        "victim_idx": {"type": "integer", "nullable": True},
+                        "victim_name": {"type": "string", "nullable": True},
+                        "victim_steamid": {"type": "string", "nullable": True},
+                    },
+                },
+                "DemoKillsResponse": {
+                    "type": "object",
+                    "required": ["ok", "total_kills", "by_round", "kills"],
+                    "properties": {
+                        "ok": {"type": "boolean", "enum": [True]},
+                        "total_kills": {"type": "integer"},
+                        "by_round": {"type": "object", "additionalProperties": {"type": "integer"}},
+                        "kills": {"type": "array", "items": {"$ref": "#/components/schemas/DemoKillItem"}},
+                    },
+                },
+                "PresetEntry": {
+                    "type": "object",
+                    "properties": {
+                        "launcher": {
+                            "type": "object",
+                            "properties": {
+                                "insecure": {"type": "boolean"},
+                                "extra_args": {"type": "string"},
+                            },
+                        },
+                        "overlay": {"$ref": "#/components/schemas/OverlaySettings"},
+                    },
+                },
+                "PresetsResponse": {
+                    "type": "object",
+                    "required": ["ok", "presets"],
+                    "properties": {
+                        "ok": {"type": "boolean", "enum": [True]},
+                        "presets": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/PresetEntry"}},
+                    },
+                },
+                "PresetSaveRequest": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                        "name": {"type": "string"},
+                        "settings": {"$ref": "#/components/schemas/SettingsUpdateRequest"},
+                    },
+                },
                 "ControlRequest": {
                     "type": "object",
                     "required": ["action"],
@@ -1007,6 +1298,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                         "value": {"type": "number", "minimum": 0.1, "maximum": 10.0},
                         "visible": {"type": "boolean"},
                         "launcher": {"type": "boolean"},
+                        "name": {"type": "string"},
                         "cmd": {"type": "string"},
                     },
                     "additionalProperties": True,

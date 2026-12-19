@@ -66,11 +66,20 @@ For full request/response schemas, all settings keys, SSE event types, `/control
 | --- | --- |
 | `GET /status` | Live state snapshot (`launcher`, `cs2`, `demo`, `playback`, `player_lock`, `voice`, `web_overlay`) |
 | `GET /events` | Server-Sent Events (SSE) stream for live state transitions (`?filter=...`, `Last-Event-ID`) |
+| `GET /demo/rounds` | Loaded demo round tick boundaries and outcomes |
+| `GET /demo/kills` | Loaded demo kill events (`?player=...`, `?round=...`) |
 | `GET /settings` | Read all `launcher` and `overlay` settings |
 | `POST\|PATCH\|PUT /settings` | Update any subset of `launcher` / `overlay` settings (nested or flat keys) |
 | `POST /settings/reset_layout` | Reset all HUD positions, scales, and widths to defaults |
 | `POST /settings/reset` | Reset all overlay settings (and optionally launcher settings) to defaults |
-| `POST /control` | Execute a launcher, demo playback, player-lock, voice, or CS2 action |
+| `GET\|POST /presets` | List saved settings presets or save/overwrite a named preset |
+| `POST /presets/<name>/apply` | Apply a saved settings preset |
+| `DELETE /presets/<name>` | Delete a saved settings preset |
+| `POST /control` | Execute a launcher, demo playback, player-lock, voice, preset, or CS2 action |
+| `GET /openapi.yaml` | Serve the OpenAPI specification generated from source |
+
+- **Discovery & CLI:** On startup, TruePOV also writes `api_info.json` (`pid`, `api_url`, `web_overlay_url`, `web_overlay_setup_url`, `token_path`). Launch flags `TruePOV.exe [demo] [--watch] [--lock-player NAME] [--minimize] [--preset NAME]` forward automatically to a running instance.
+- **Python client:** [tools/truepov_client.py](tools/truepov_client.py) provides a zero-dependency `TruePOVClient` class and CLI (`python -m tools.truepov_client status`).
 
 ### Example
 
@@ -123,7 +132,7 @@ Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8766/status" -Headers $head
 While TruePOV is running, it serves a local transparent browser overlay at `http://127.0.0.1:8767` (loopback only, no API token required, up to `60` FPS). Copy the URL from the `F8` settings window under **Browser Source**.
 
 - **OBS Studio:** add a **Browser** source matching your CS2 resolution with URL `http://127.0.0.1:8767`, and leave **Custom CSS** empty.
-- **Layer filtering:** append `?layers=...` to isolate specific HUD elements across separate Browser Sources (e.g. `?layers=radar` or `?layers=keys,strafe`).
+- **Layer picker & live preview:** open `http://127.0.0.1:8767/setup` in your browser to toggle layers, preview them live, and copy a filtered `?layers=...` URL (e.g. `?layers=radar` or `?layers=keys,strafe`).
 
 <details>
 <summary>Binary WebSocket Protocol &amp; Layer Aliases</summary>
