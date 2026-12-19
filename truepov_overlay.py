@@ -4262,6 +4262,7 @@ class RadarSettingsWindow(QWidget):
         outer.addWidget(header_bar)
 
         body_wrap = QWidget()
+        self._body_wrap = body_wrap
         panes = QHBoxLayout(body_wrap)
         panes.setContentsMargins(12, 8, 12, 8)
         panes.setSpacing(10)
@@ -4269,8 +4270,8 @@ class RadarSettingsWindow(QWidget):
         self._body_scroll.setObjectName("settingsBodyScroll")
         self._body_scroll.setWidgetResizable(True)
         self._body_scroll.setFrameShape(QFrame.NoFrame)
-        self._body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._body_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._body_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._body_scroll.setWidget(body_wrap)
         outer.addWidget(self._body_scroll, 1)
 
@@ -4713,6 +4714,7 @@ class RadarSettingsWindow(QWidget):
         self._quit_arm_timer.timeout.connect(self._disarm_quit_btn)
 
         footer_bar = QFrame()
+        self._footer_bar = footer_bar
         footer_bar.setObjectName("footerBar")
         footer_l = QHBoxLayout(footer_bar)
         footer_l.setContentsMargins(12, 8, 12, 8)
@@ -4733,9 +4735,9 @@ class RadarSettingsWindow(QWidget):
         outer.addWidget(footer_bar)
 
         self._set_left_tab(0)
-        self.setFixedWidth(962)
         self.refresh_labels()
         self.refresh_connection_status()
+        self._sync_window_size()
 
     def _set_left_tab(self, idx: int):
         idx = max(0, min(len(self._left_tab_btns) - 1, idx))
@@ -5205,6 +5207,28 @@ class RadarSettingsWindow(QWidget):
     def refresh_voice_ui(self):
         self.voice_panel.refresh_voice_ui()
 
+    def _sync_window_size(self, screen: QRect | None = None):
+        if self._body_wrap.layout() is not None:
+            self._body_wrap.layout().activate()
+        body_sh = self._body_wrap.sizeHint()
+        hdr_h = self._header_bar.height() or self._header_bar.sizeHint().height()
+        ftr_h = self._footer_bar.sizeHint().height()
+        natural_w = max(962, body_sh.width() + 2)
+        natural_h = body_sh.height() + hdr_h + ftr_h + 2
+        if screen is None:
+            screen = _screen_geom_for_rect(
+                self.x(), self.y(), max(1, self.width()), max(1, self.height()), available=True
+            )
+        max_w = max(480, screen.width() - 16)
+        max_h = max(360, screen.height() - 16)
+        need_v = natural_h > max_h
+        need_h = (natural_w + (14 if need_v else 0)) > max_w
+        self._body_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if need_v else Qt.ScrollBarAlwaysOff)
+        self._body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded if need_h else Qt.ScrollBarAlwaysOff)
+        target_w = min(natural_w + (14 if need_v else 0), max_w)
+        target_h = min(natural_h + (14 if need_h else 0), max_h)
+        self.setFixedSize(target_w, target_h)
+
     def position_center(self):
         cs_rect = find_cs2_client_rect()
         if cs_rect:
@@ -5213,16 +5237,7 @@ class RadarSettingsWindow(QWidget):
             sg = _primary_screen_geom()
             rx, ry, rw, rh = sg.left(), sg.top(), sg.width(), sg.height()
         screen = _screen_geom_for_rect(rx, ry, rw, rh, available=True)
-        self.adjustSize()
-        max_w = max(480, screen.width() - 16)
-        max_h = max(360, screen.height() - 16)
-        pref_w = min(962, max_w)
-        pref_h = min(self.sizeHint().height(), max_h)
-        if self.maximumWidth() != max_w or self.maximumHeight() != max_h:
-            self.setMaximumSize(max_w, max_h)
-        if self.minimumWidth() > pref_w:
-            self.setMinimumWidth(pref_w)
-        self.resize(pref_w, pref_h)
+        self._sync_window_size(screen)
         x = rx + max(0, (rw - self.width()) // 2)
         y = ry + max(0, (rh - self.height()) // 2)
         x = max(screen.left(), min(x, screen.right() + 1 - self.width()))
@@ -8376,7 +8391,7 @@ class TruePovOverlay(QWidget):
         self.settings_win.populate_players(self.players)
         self.settings_win.refresh_state()
         if self.settings_win.isVisible():
-            self.settings_win.adjustSize()
+            self.settings_win._sync_window_size()
             _clamp_window_to_screens(self.settings_win)
         self.settings_win.refresh_labels()
         self.update()
