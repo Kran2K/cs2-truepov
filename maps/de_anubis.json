@@ -6,5 +6,14 @@
   "image": "maps/de_anubis_radar.png",
   "lower_image": null,
   "lower_max_z": null,
-  "bombs": {}
+  "bombs": {
+    "A": [
+      0.754,
+      0.255
+    ],
+    "B": [
+      0.328,
+      0.492
+    ]
+  }
 }
