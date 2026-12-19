@@ -1282,6 +1282,9 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
     def do_PUT(self):
         self._handle_api("PUT")
 
+    def do_DELETE(self):
+        self._handle_api("DELETE")
+
     @staticmethod
     def _parse_vec3(raw) -> tuple[float, float, float] | None:
         parts = raw.split(",")

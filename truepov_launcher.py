@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -73,10 +74,12 @@ from truepov_overlay import (
 APP_DIR = get_app_dir()
 MAPS_DIR = APP_DIR / "maps"
 LAUNCHER_CFG_PATH = APP_DIR / "launcher_config.json"
+PRESETS_PATH = APP_DIR / "presets.json"
 API_TOKEN_PATH = APP_DIR / "api_token"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Kran2K/cs2-truepov/releases/latest"
 UPDATE_DOWNLOAD_URL = "https://truepov.app/"
 _VERSION_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$")
+_PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,64}$")
 _DEMO_SUFFIXES = (".dem", ".dem.zst", ".zip")
 _resolve_lock = threading.Lock()
 _GSI_STALE_SEC = 5.0
@@ -126,6 +129,29 @@ def _as_str_list(value) -> list[str]:
 
 def _is_demo_filename(name: str) -> bool:
     return name.lower().endswith(_DEMO_SUFFIXES)
+
+
+def _validate_preset_name(raw) -> str | None:
+    name = str(raw or "").strip()
+    if not name or not _PRESET_NAME_RE.match(name) or name in (".", ".."):
+        return None
+    return name
+
+
+def _load_presets() -> dict[str, dict]:
+    if not PRESETS_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_presets(presets: dict[str, dict]) -> None:
+    PRESETS_PATH.write_text(json.dumps(presets, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def _resolve_demo_player(data: dict, query: str) -> dict | None:
@@ -1358,20 +1384,21 @@ class LauncherWindow(QWidget):
             "overlay": ov_cfg,
         }
 
-    def _apply_settings_payload(self, payload: dict) -> tuple[int, dict]:
+    @staticmethod
+    def _validate_settings_payload(payload: dict) -> tuple[dict, dict, tuple[int, dict] | None]:
         if not isinstance(payload, dict):
-            return (400, {"ok": False, "error": "Settings payload must be a JSON object"})
+            return ({}, {}, (400, {"ok": False, "error": "Settings payload must be a JSON object"}))
 
         launcher_updates: dict = {}
         overlay_updates: dict = {}
 
         if "launcher" in payload:
             if not isinstance(payload["launcher"], dict):
-                return (400, {"ok": False, "error": "'launcher' must be a JSON object"})
+                return ({}, {}, (400, {"ok": False, "error": "'launcher' must be a JSON object"}))
             launcher_updates.update(payload["launcher"])
         if "overlay" in payload:
             if not isinstance(payload["overlay"], dict):
-                return (400, {"ok": False, "error": "'overlay' must be a JSON object"})
+                return ({}, {}, (400, {"ok": False, "error": "'overlay' must be a JSON object"}))
             overlay_updates.update(payload["overlay"])
 
         for k, v in payload.items():
@@ -1403,7 +1430,13 @@ class LauncherWindow(QWidget):
         clean_overlay, ov_errors = validate_overlay_cfg_updates(overlay_updates)
         errors.extend(ov_errors)
         if errors:
-            return _api_validation_error(errors)
+            return ({}, {}, _api_validation_error(errors))
+        return (clean_launcher, clean_overlay, None)
+
+    def _apply_settings_payload(self, payload: dict) -> tuple[int, dict]:
+        clean_launcher, clean_overlay, err = self._validate_settings_payload(payload)
+        if err is not None:
+            return err
 
         if "insecure" in clean_launcher:
             val_b = bool(clean_launcher["insecure"])
@@ -1852,10 +1885,72 @@ class LauncherWindow(QWidget):
             self._reset_all_settings(include_launcher=bool(payload.get("launcher", False)))
             return (200, self._current_settings_payload())
 
+        if path == "/presets":
+            if method == "GET":
+                return (200, {"ok": True, "presets": _load_presets()})
+            if method == "POST":
+                name = _validate_preset_name(payload.get("name"))
+                if name is None:
+                    return _api_error(
+                        400,
+                        "Invalid 'name' (1-64 chars: letters, digits, space, '_', '.', '-')",
+                    )
+                raw_settings = payload.get("settings")
+                if raw_settings is None:
+                    cur = self._current_settings_payload()
+                    entry = {
+                        "launcher": {
+                            "insecure": bool(cur["launcher"].get("insecure", True)),
+                            "extra_args": str(cur["launcher"].get("extra_args", "")),
+                        },
+                        "overlay": dict(cur["overlay"]),
+                    }
+                else:
+                    clean_launcher, clean_overlay, err = self._validate_settings_payload(raw_settings)
+                    if err is not None:
+                        return err
+                    entry = {}
+                    if clean_launcher:
+                        entry["launcher"] = clean_launcher
+                    if clean_overlay:
+                        entry["overlay"] = clean_overlay
+                presets = _load_presets()
+                presets[name] = entry
+                _save_presets(presets)
+                return (200, {"ok": True, "name": name, "preset": entry})
+            return _api_error(405, f"Method {method} not allowed on /presets")
+
+        if path.startswith("/presets/"):
+            rest = path[len("/presets/") :]
+            if rest.endswith("/apply") and method == "POST":
+                raw_name = urllib.parse.unquote(rest[: -len("/apply")])
+                return self._apply_named_preset(raw_name)
+            if "/" not in rest and method == "DELETE":
+                name = urllib.parse.unquote(rest)
+                presets = _load_presets()
+                if name not in presets:
+                    return _api_error(404, f"Preset not found: {name}")
+                del presets[name]
+                _save_presets(presets)
+                return (200, {"ok": True, "deleted": name})
+            return _api_error(405, f"Method {method} not allowed on {path}")
+
         if path == "/control" and method == "POST":
             return self._handle_control_action(payload)
 
         return _api_error(404, f"Unknown endpoint: {method} {path}")
+
+    def _apply_named_preset(self, raw_name: str) -> tuple[int, dict]:
+        name = str(raw_name or "").strip()
+        if not name:
+            return _api_error(400, "Missing preset 'name'")
+        presets = _load_presets()
+        if name not in presets:
+            return _api_error(404, f"Preset not found: {name}")
+        code, body = self._apply_settings_payload(presets[name])
+        if code != 200:
+            return (code, body)
+        return (200, {"ok": True, "name": name, **body})
 
     def _handle_control_action(self, payload: dict) -> tuple[int, dict]:
         action = str(payload.get("action") or "").strip()
@@ -1882,6 +1977,7 @@ class LauncherWindow(QWidget):
             "skip_now": self._ctl_skip_now,
             "reset_layout": self._ctl_reset_layout,
             "reset_settings": self._ctl_reset_settings,
+            "apply_preset": self._ctl_apply_preset,
             "netcon": self._ctl_netcon,
             "disconnect": self._ctl_exit_cs2,
             "quit_cs2": self._ctl_exit_cs2,
@@ -2161,6 +2257,9 @@ class LauncherWindow(QWidget):
             return _api_error(400, "'launcher' must be a boolean")
         self._reset_all_settings(include_launcher=bool(payload.get("launcher", False)))
         return (200, self._current_settings_payload())
+
+    def _ctl_apply_preset(self, action: str, payload: dict) -> tuple[int, dict]:
+        return self._apply_named_preset(str(payload.get("name") or ""))
 
     def _ctl_netcon(self, action: str, payload: dict) -> tuple[int, dict]:
         if not self._allow_raw_netcon:
