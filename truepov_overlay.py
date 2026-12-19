@@ -9,6 +9,7 @@ import hmac
 import http.server
 import json
 import math
+import os
 import socket
 import sys
 import threading
@@ -145,24 +146,24 @@ DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
     "rel_x": 0.022,
     "rel_y": 0.030,
     "rel_size": 350.0 / 1080.0,
-    "keys_rel_x": 0.77,
-    "keys_rel_y": 0.76,
+    "keys_rel_x": 0.770,
+    "keys_rel_y": 0.745,
     "keys_scale": 1.00,
-    "strafe_rel_x": 0.43,
-    "strafe_rel_y": 0.81,
+    "strafe_rel_x": 0.435,
+    "strafe_rel_y": 0.855,
     "strafe_scale": 1.00,
     "strafe_width": STRAFE_WIDTH_DEFAULT,
-    "flash_rel_x": 0.45,
-    "flash_rel_y": 0.74,
+    "flash_rel_x": 0.450,
+    "flash_rel_y": 0.695,
     "flash_scale": 1.00,
-    "next_round_rel_x": 0.83,
-    "next_round_rel_y": 0.84,
+    "next_round_rel_x": 0.830,
+    "next_round_rel_y": 0.875,
     "next_round_scale": 1.00,
     "nade_chat_rel_x": 0.014,
-    "nade_chat_rel_y": 0.825,
+    "nade_chat_rel_y": 0.835,
     "nade_chat_scale": 1.00,
     "voice_rel_x": 0.014,
-    "voice_rel_y": 0.70,
+    "voice_rel_y": 0.690,
     "voice_scale": 1.00,
 }
 VOICE_HOLD_SEC = 0.25
@@ -695,7 +696,7 @@ _runtime_stability_configured = False
 
 def _primary_screen_geom() -> QRect:
     scr = QApplication.primaryScreen()
-    return scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+    return scr.geometry() if scr is not None else QRect(0, 0, 1920, 1080)
 
 
 def _screen_geom_for_rect(rx: int, ry: int, rw: int, rh: int, available: bool = False) -> QRect:
@@ -873,6 +874,77 @@ _MIN_CS2_CLIENT_W = 320
 _MIN_CS2_CLIENT_H = 240
 
 
+MONITOR_DEFAULTTONEAREST = 2
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def _win32_rect_to_qt_logical(hwnd: int, px: int, py: int, pw: int, ph: int) -> tuple[int, int, int, int]:
+    screens = QApplication.screens()
+    if not screens:
+        return (px, py, pw, ph)
+    ml = mt = mr = mb = 0
+    have_mon = False
+    try:
+        hmon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        if hmon:
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                ml, mt, mr, mb = mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom
+                have_mon = True
+    except Exception:
+        pass
+    if have_mon:
+        mon_w = mr - ml
+        mon_h = mb - mt
+        best_scr = None
+        best_dist = None
+        for scr in screens:
+            g = scr.geometry()
+            dpr = max(0.5, float(scr.devicePixelRatio()))
+            sw_p = int(round(g.width() * dpr))
+            sh_p = int(round(g.height() * dpr))
+            if abs(sw_p - mon_w) <= 2 and abs(sh_p - mon_h) <= 2:
+                dist = abs(g.left() - ml) + abs(g.top() - mt)
+                if best_dist is None or dist < best_dist:
+                    best_dist = dist
+                    best_scr = scr
+        if best_scr is not None:
+            g = best_scr.geometry()
+            dpr = max(0.5, float(best_scr.devicePixelRatio()))
+            lx = g.left() + int(round((px - ml) / dpr))
+            ly = g.top() + int(round((py - mt) / dpr))
+            lw = max(1, int(round(pw / dpr)))
+            lh = max(1, int(round(ph / dpr)))
+            return (lx, ly, lw, lh)
+    scr = QApplication.primaryScreen()
+    dpr = max(0.5, float(scr.devicePixelRatio())) if scr is not None else 1.0
+    if dpr != 1.0:
+        return (int(round(px / dpr)), int(round(py / dpr)), max(1, int(round(pw / dpr))), max(1, int(round(ph / dpr))))
+    return (px, py, pw, ph)
+
+
+def _is_cs2_or_self_foreground() -> bool:
+    fg = user32.GetForegroundWindow()
+    if not fg:
+        return False
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    if not pid.value:
+        return False
+    if pid.value == os.getpid():
+        return True
+    return _is_cs2_pid(pid.value)
+
+
 def _client_rect_on_screen(hwnd: int, min_w: int = 0, min_h: int = 0) -> tuple[int, int, int, int, bool] | None:
     rect = wintypes.RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
@@ -883,7 +955,8 @@ def _client_rect_on_screen(hwnd: int, min_w: int = 0, min_h: int = 0) -> tuple[i
         return None
     pt = wintypes.POINT(rect.left, rect.top)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
-    return (pt.x, pt.y, w, h, user32.GetForegroundWindow() == hwnd)
+    lx, ly, lw, lh = _win32_rect_to_qt_logical(hwnd, pt.x, pt.y, w, h)
+    return (lx, ly, lw, lh, user32.GetForegroundWindow() == hwnd)
 
 
 def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
@@ -916,11 +989,6 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(cur_hwnd, ctypes.byref(pid))
         if _is_cs2_pid(pid.value):
-            target_hwnd = cur_hwnd
-            return False
-        buf = ctypes.create_unicode_buffer(256)
-        user32.GetWindowTextW(cur_hwnd, buf, 256)
-        if "Counter-Strike 2" in buf.value:
             target_hwnd = cur_hwnd
             return False
         return True
@@ -1559,11 +1627,20 @@ class _DraggableHudOverlay(QWidget):
         self.overlay = overlay
         self._drag_mode: str | None = None
         self._drag_origin = None
+        self._drag_ref_rect: tuple[int, int, int, int] | None = None
         self._resize_start_pos = None
         self._resize_start_w = self.BASE_W
+        self._resize_start_scale = 1.0
+        self._wheel_accum: float = 0.0
 
         _configure_overlay_window(self)
         self.apply_scale()
+
+    def _clear_drag_state(self):
+        self._drag_mode = None
+        self._drag_origin = None
+        self._drag_ref_rect = None
+        self._resize_start_pos = None
 
     def is_enabled(self) -> bool:
         return bool(self.overlay.cfg.get(self.ENABLED_KEY, True))
@@ -1578,9 +1655,11 @@ class _DraggableHudOverlay(QWidget):
         return max(0.50, min(1.80, float(self.overlay.cfg.get(self.SCALE_KEY, 1.0))))
 
     def apply_scale(self):
-        s = self._scale()
-        w = max(80, int(round(self._logical_width() * s)))
-        h = max(40, int(round(self._logical_height() * s)))
+        lw = max(1.0, self._logical_width())
+        lh = max(1.0, self._logical_height())
+        eff_s = max(self._scale(), 80.0 / lw, 40.0 / lh)
+        w = int(round(lw * eff_s))
+        h = int(round(lh * eff_s))
         if self.width() != w or self.height() != h:
             self.resize(w, h)
 
@@ -1592,10 +1671,15 @@ class _DraggableHudOverlay(QWidget):
         self.apply_scale()
         px = int(round(cx + cw * float(self.overlay.cfg[self.REL_X_KEY])))
         py = int(round(cy + ch * float(self.overlay.cfg[self.REL_Y_KEY])))
+        px = max(cx, min(px, cx + max(0, cw - self.width())))
+        py = max(cy, min(py, cy + max(0, ch - self.height())))
         if self.x() != px or self.y() != py:
             self.move(px, py)
 
     def sync_calib_mode(self, calib: bool):
+        was_visible = self.isVisible()
+        if not calib:
+            self._clear_drag_state()
         self.setWindowFlag(Qt.WindowTransparentForInput, not calib)
         if calib:
             self.setCursor(Qt.SizeAllCursor)
@@ -1609,10 +1693,12 @@ class _DraggableHudOverlay(QWidget):
             self.show()
             _apply_win32_overlay_styles(int(self.winId()), click_through=False)
             self.update()
-        elif self.isVisible():
+        elif was_visible and not self.overlay._is_preview and self.overlay._cs2_foreground:
             self.show()
             _apply_win32_overlay_styles(int(self.winId()), click_through=True)
             self.update()
+        else:
+            self.hide()
 
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
         margin = max(20.0, 20.0 * self._scale())
@@ -1630,27 +1716,38 @@ class _DraggableHudOverlay(QWidget):
 
     def mousePressEvent(self, event):
         if self.overlay.calib_mode and event.button() == Qt.LeftButton:
+            self._drag_ref_rect = self._ref_rect()
             if self._is_in_resize_zone(event.position()):
                 self._drag_mode = "resize"
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_w = self.width()
+                self._resize_start_scale = self._scale()
             else:
                 self._drag_mode = "move"
                 self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, event):
         if not self.overlay.calib_mode:
+            self._clear_drag_state()
+            return
+        if self._drag_mode is not None and not (event.buttons() & Qt.LeftButton):
+            self._clear_drag_state()
+            self._update_calib_cursor(event.position())
             return
         if self._drag_mode == "move" and self._drag_origin is not None:
-            new_pos = event.globalPosition().toPoint() - self._drag_origin
-            self.move(new_pos)
-            cx, cy, cw, ch = self._ref_rect()
-            self.overlay.cfg[self.REL_X_KEY] = (new_pos.x() - cx) / max(1, cw)
-            self.overlay.cfg[self.REL_Y_KEY] = (new_pos.y() - cy) / max(1, ch)
+            cx, cy, cw, ch = self._drag_ref_rect or self._ref_rect()
+            raw_pos = event.globalPosition().toPoint() - self._drag_origin
+            nx = max(cx, min(raw_pos.x(), cx + max(0, cw - self.width())))
+            ny = max(cy, min(raw_pos.y(), cy + max(0, ch - self.height())))
+            self.move(nx, ny)
+            self.overlay.cfg[self.REL_X_KEY] = (nx - cx) / max(1, cw)
+            self.overlay.cfg[self.REL_Y_KEY] = (ny - cy) / max(1, ch)
         elif self._drag_mode == "resize" and self._resize_start_pos is not None:
             gp = event.globalPosition().toPoint()
-            delta = max(gp.x() - self._resize_start_pos.x(), gp.y() - self._resize_start_pos.y())
-            self._set_scale((self._resize_start_w + delta) / max(1.0, self._logical_width()))
+            dx_s = (gp.x() - self._resize_start_pos.x()) / max(1.0, self._logical_width())
+            dy_s = (gp.y() - self._resize_start_pos.y()) / max(1.0, self._logical_height())
+            ds = dx_s if abs(dx_s) >= abs(dy_s) else dy_s
+            self._set_scale(self._resize_start_scale + ds)
         else:
             self._update_calib_cursor(event.position())
 
@@ -1661,20 +1758,34 @@ class _DraggableHudOverlay(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
-        had_drag = self._drag_mode is not None
-        self._drag_mode = None
-        self._drag_origin = None
-        self._resize_start_pos = None
-        if had_drag:
-            self.overlay._save_cfg_debounced()
+        if event.button() == Qt.LeftButton:
+            had_drag = self._drag_mode is not None
+            self._clear_drag_state()
+            if had_drag:
+                self.overlay._save_cfg_debounced()
         if self.overlay.calib_mode:
             self._update_calib_cursor(event.position())
+
+    def focusOutEvent(self, event):
+        self._clear_drag_state()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event):
+        self._clear_drag_state()
+        super().hideEvent(event)
 
     def wheelEvent(self, event):
         if not self.overlay.calib_mode:
             return
-        delta = 0.08 if event.angleDelta().y() > 0 else -0.08
-        self._set_scale(self._scale() + delta)
+        dy = event.angleDelta().y()
+        if dy == 0:
+            return
+        self._wheel_accum += dy / 120.0
+        step = self._wheel_accum * 0.08
+        if abs(step) < 0.01:
+            return
+        self._wheel_accum = 0.0
+        self._set_scale(self._scale() + step)
         self.overlay._save_cfg_debounced()
 
     def _draw_hud_text(
@@ -1695,7 +1806,7 @@ class _DraggableHudOverlay(QWidget):
         f = QFont()
         f.setFamilies(HUD_FONT_FAMILIES)
         f.setWeight(weight)
-        f.setPixelSize(max(7, int(round(px * s))))
+        f.setPixelSize(max(5, int(round(px * s))))
         f.setStyleStrategy(QFont.PreferAntialias)
         s_rect = QRectF(rect.x() * s, rect.y() * s, rect.width() * s, rect.height() * s)
         if tight_vcenter:
@@ -1987,25 +2098,11 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             )
 
         if self.overlay.calib_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
-            if style in ("classic", "mouse"):
-                nk_y = 14.0 if style == "mouse" else 22.0
-                nk_rect = QRectF(168.0, nk_y, w_log - 172.0, 12.0)
-                self._draw_hud_text(
-                    painter,
-                    nk_rect,
-                    Qt.AlignRight | Qt.AlignVCenter,
-                    "No key data",
-                    8.5,
-                    QFont.Normal,
-                    QColor("#e5a95c"),
-                    s,
-                )
-            else:
-                pill = QRectF(4.0, 4.0, 62.0, 14.0)
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor(18, 20, 24, 215))
-                painter.drawRoundedRect(pill, 3.0, 3.0)
-                self._draw_hud_text(painter, pill, Qt.AlignCenter, "No key data", 8.0, QFont.Normal, QColor("#e5a95c"), s)
+            pill = QRectF(4.0, self._logical_height() - 14.0, 58.0, 12.0)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(18, 20, 24, 215))
+            painter.drawRoundedRect(pill, 3.0, 3.0)
+            self._draw_hud_text(painter, pill, Qt.AlignCenter, "No key data", 7.5, QFont.Normal, QColor("#e5a95c"), s)
 
         if style in ("classic", "mouse"):
             title_rect = QRectF(168.0, 3.0, w_log - 172.0, 12.0)
@@ -2084,6 +2181,7 @@ class StrafeOverlay(_DraggableHudOverlay):
     def mousePressEvent(self, event):
         if self.overlay.calib_mode and event.button() == Qt.LeftButton:
             pos = event.position()
+            self._drag_ref_rect = self._ref_rect()
             if self._is_in_resize_zone(pos):
                 super().mousePressEvent(event)
             elif self._is_in_right_width_zone(pos):
@@ -2104,6 +2202,11 @@ class StrafeOverlay(_DraggableHudOverlay):
 
     def mouseMoveEvent(self, event):
         if not self.overlay.calib_mode:
+            self._clear_drag_state()
+            return
+        if self._drag_mode is not None and not (event.buttons() & Qt.LeftButton):
+            self._clear_drag_state()
+            self._update_calib_cursor(event.position())
             return
         if self._drag_mode == "resize_w_right" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
@@ -2113,9 +2216,9 @@ class StrafeOverlay(_DraggableHudOverlay):
         elif self._drag_mode == "resize_w_left" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
             self._set_strafe_width(self._resize_start_w_log - dx / max(0.01, self._scale()))
-            new_x = self._resize_start_right - self.width()
+            cx, _, cw, _ = self._drag_ref_rect or self._ref_rect()
+            new_x = max(cx, min(self._resize_start_right - self.width(), cx + max(0, cw - self.width())))
             self.move(new_x, self.y())
-            cx, _, cw, _ = self._ref_rect()
             self.overlay.cfg[self.REL_X_KEY] = (new_x - cx) / max(1, cw)
             self.overlay.settings_win.refresh_labels()
             self.update()
@@ -2689,13 +2792,13 @@ class StrafeOverlay(_DraggableHudOverlay):
         speed_int = max(0, int(round(self.display_speed)))
         spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
 
-        self._draw_hud_text(painter, QRectF(8.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 15.0, QFont.DemiBold, spd_col, s)
-        self._draw_hud_text(painter, QRectF(37.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s", 10.0, QFont.Normal, QColor("#9aa4b2"), s)
+        self._draw_hud_text(painter, QRectF(6.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 14.5, QFont.DemiBold, spd_col, s)
+        self._draw_hud_text(painter, QRectF(41.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
 
         if not self.overlay.calib_mode:
             self._draw_hud_text(
                 painter,
-                QRectF(66.0, 7.0, 52.0, 16.0),
+                QRectF(68.0, 7.0, 52.0, 16.0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 f"≤{int(round(thresh_spd))}",
                 10.0,
@@ -2727,9 +2830,9 @@ class StrafeOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(QRectF(1.8, pill_y, 2.4, 16.0), 1.2, 1.2)
             painter.drawRoundedRect(QRectF(w_log - 4.2, pill_y, 2.4, 16.0), 1.2, 1.2)
 
-        title_rect = QRectF(max(0.0, (w_log - 96.0) * 0.5), 2.0, 96.0, 12.0)
-        if self.overlay.calib_mode and legend_left is not None and (w_log * 0.5 + 36.0) > legend_left:
-            title_rect = QRectF(56.0, 2.0, max(68.0, (legend_left - 4.0) - 56.0), 12.0)
+        title_rect = QRectF(68.0, 2.0, max(60.0, w_log - 122.0), 12.0)
+        if self.overlay.calib_mode and legend_left is not None and (title_rect.right() + 4.0) > legend_left:
+            title_rect = QRectF(64.0, 2.0, max(54.0, (legend_left - 4.0) - 64.0), 12.0)
 
         self._draw_calib_chrome(
             painter,
@@ -2966,9 +3069,13 @@ class NextRoundOverlay(_DraggableHudOverlay):
         self.active_skip: tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None = None
         self._hovered: bool = False
         super().__init__(overlay)
+        self.setWindowFlag(Qt.WindowTransparentForInput, False)
         self.setCursor(Qt.PointingHandCursor)
 
     def sync_calib_mode(self, calib: bool):
+        if not calib:
+            self._clear_drag_state()
+        self._hovered = False
         self.setWindowFlag(Qt.WindowTransparentForInput, False)
         self.setCursor(Qt.SizeAllCursor if calib else Qt.PointingHandCursor)
         if not self.is_enabled():
@@ -2979,12 +3086,16 @@ class NextRoundOverlay(_DraggableHudOverlay):
             self.show()
             _apply_win32_overlay_styles(int(self.winId()), click_through=False, no_activate=False)
             self.update()
-        elif self.active_skip is not None:
+        elif self.active_skip is not None and not self.overlay._is_preview and self.overlay._cs2_foreground:
             self.show()
             _apply_win32_overlay_styles(int(self.winId()), click_through=False, no_activate=True)
             self.update()
         else:
             self.hide()
+
+    def hideEvent(self, event):
+        self._hovered = False
+        super().hideEvent(event)
 
     def enterEvent(self, event):
         self._hovered = True
@@ -3113,6 +3224,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             painter.drawPolygon(QPolygonF([QPointF(12.0, 21.2), QPointF(20.5, 26.0), QPointF(12.0, 30.8)]))
             disp_label = "Cancel Skip" if hovered else label
 
+        sub_max_w = (self.BASE_W - 50.0) if self.overlay.calib_mode else (self.BASE_W - 36.0)
         if eyebrow is not None:
             self._draw_hud_text(
                 painter,
@@ -3125,11 +3237,11 @@ class NextRoundOverlay(_DraggableHudOverlay):
                 s,
             )
             label_rect = QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0)
-            sub_rect = QRectF(28.0, 35.0, self.BASE_W - 36.0, 13.0)
+            sub_rect = QRectF(28.0, 35.0, sub_max_w, 13.0)
             timer_rect = QRectF(self.BASE_W - 50.0, 6.0, 40.0, 28.0)
         else:
             label_rect = QRectF(28.0, 9.0, self.BASE_W - 78.0, 20.0)
-            sub_rect = QRectF(28.0, 32.0, self.BASE_W - 36.0, 14.0)
+            sub_rect = QRectF(28.0, 32.0, sub_max_w, 14.0)
             timer_rect = QRectF(self.BASE_W - 50.0, 9.0, 40.0, 20.0)
 
         self._draw_hud_text(
@@ -3478,13 +3590,15 @@ class VoiceOverlay(_DraggableHudOverlay):
             )
 
             if place_txt:
-                place_rect = QRectF(61.0 + text_w + place_gap, ry + 1.5, place_w + 6.0, 21.0)
+                max_place_w = max(18.0, self.BASE_W - (61.0 + text_w + place_gap) - 6.0)
+                elided_place = fm.elidedText(place_txt, Qt.ElideRight, max_place_w * s)
+                place_rect = QRectF(61.0 + text_w + place_gap, ry + 1.5, max_place_w + 4.0, 21.0)
                 place_col = QColor(118, 224, 104, max(20, int(252 * alpha)))
                 self._draw_hud_text(
                     painter,
                     place_rect.translated(1.2, 1.2),
                     Qt.AlignLeft | Qt.AlignVCenter,
-                    place_txt,
+                    elided_place,
                     14.0,
                     QFont.Bold,
                     QColor(0, 0, 0, max(15, int(210 * alpha))),
@@ -3578,13 +3692,13 @@ class NadeChatOverlay(_DraggableHudOverlay):
         font = QFont()
         font.setFamilies(HUD_FONT_FAMILIES)
         font.setWeight(QFont.Bold)
-        font.setPixelSize(max(7, int(round(12.5 * s))))
+        font.setPixelSize(max(5, int(round(12.5 * s))))
         font.setStyleStrategy(QFont.PreferAntialias)
         fm = QFontMetricsF(font)
         painter.setFont(font)
 
-        row_h = float(max(10, int(17.5 * s)))
-        base_y = float(int(round((self.BASE_H - 4.0) * s)))
+        row_h = 17.5 * s
+        base_y = (self.BASE_H - 4.0) * s
         sh_off = float(max(1, int(s)))
         max_right = (self.BASE_W - 4.0) * s
         dot_pad = 4.0 * s
@@ -3619,10 +3733,17 @@ class NadeChatOverlay(_DraggableHudOverlay):
             colon_col = QColor(238, 242, 246, a255)
 
             tag_w = fm.horizontalAdvance(team_tag)
-            place_w = fm.horizontalAdvance(place_txt) if place_txt else 0.0
             nade_w = fm.horizontalAdvance(nade_txt)
             x = 4.0 * s
-            avail_name_w = max(20.0 * s, max_right - (x + tag_w + dot_pad + dot_d + dot_pad + place_w + colon_w + nade_w))
+            max_suffix_w = max(24.0 * s, max_right - (x + tag_w + dot_pad + dot_d + dot_pad + colon_w + nade_w))
+            if place_txt:
+                raw_place_w = fm.horizontalAdvance(place_txt)
+                if raw_place_w > max_suffix_w * 0.45:
+                    place_txt = fm.elidedText(place_txt, Qt.ElideRight, max(20.0 * s, max_suffix_w * 0.45))
+                place_w = fm.horizontalAdvance(place_txt)
+            else:
+                place_w = 0.0
+            avail_name_w = max(16.0 * s, max_suffix_w - place_w)
             elided_name = fm.elidedText(name, Qt.ElideRight, avail_name_w)
             name_w = fm.horizontalAdvance(elided_name)
 
@@ -4960,7 +5081,7 @@ class RadarSettingsWindow(QWidget):
         self.adjustSize()
         x = rx + max(0, (rw - self.width()) // 2)
         y = ry + max(0, (rh - self.height()) // 2)
-        screen = _primary_screen_geom()
+        screen = _screen_geom_for_rect(rx, ry, rw, rh, available=True)
         x = max(screen.left(), min(x, screen.right() + 1 - self.width()))
         y = max(screen.top(), min(y, screen.bottom() + 1 - self.height()))
         self.move(x, y)
@@ -6163,11 +6284,13 @@ class TruePovOverlay(QWidget):
 
     def _apply_saved_placement(self, cs_rect: tuple[int, int, int, int, bool] | None = None):
         cx, cy, cw, ch = cs_rect[:4] if cs_rect else self._ref_rect()
-        px = int(cx + cw * float(self.cfg["rel_x"]))
-        py = int(cy + ch * float(self.cfg["rel_y"]))
-        psize = max(160, int(round(ch * float(self.cfg["rel_size"]))))
+        psize = max(160, min(720, int(round(ch * float(self.cfg["rel_size"])))))
         pw = int(round(psize * self._x_stretch()))
         ph = psize + self._radar_extra_h(psize)
+        px = int(cx + cw * float(self.cfg["rel_x"]))
+        py = int(cy + ch * float(self.cfg["rel_y"]))
+        px = max(cx, min(px, cx + max(0, cw - pw)))
+        py = max(cy, min(py, cy + max(0, ch - ph)))
         self._radar_size = psize
         if self.x() != px or self.y() != py or self.width() != pw or self.height() != ph:
             self.setGeometry(px, py, pw, ph)
@@ -7572,12 +7695,12 @@ class TruePovOverlay(QWidget):
         self._death_skip_shown_key = None
         self._clear_skip_banner()
 
-    def _excluded_hotkey_vks(self) -> set[int]:
-        excluded: set[int] = set()
+    def _excluded_hotkey_specs(self) -> list[tuple[int, int]]:
+        specs: list[tuple[int, int]] = []
         for cfg_key, fallback_vk in (("key_enemies", VK_F7), ("key_settings", VK_F8)):
             parsed = parse_hotkey(str(self.cfg.get(cfg_key, "")))
-            excluded.add(parsed[1] if parsed is not None else fallback_vk)
-        return excluded
+            specs.append(parsed if parsed is not None else (0, fallback_vk))
+        return specs
 
     def _poll_skip_cancel_key(self, cs_rect):
         info = self.next_round_overlay.active_skip
@@ -7586,11 +7709,15 @@ class TruePovOverlay(QWidget):
             self._skip_cancel_prev_down.clear()
             return
         cur_id = (info[5], info[0], info[1], info[7])
-        excluded = self._excluded_hotkey_vks()
+        ctrl_dn = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
+        alt_dn = bool(user32.GetAsyncKeyState(0x12) & 0x8000)
+        shift_dn = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
+        cur_mods = (MOD_CONTROL if ctrl_dn else 0) | (MOD_ALT if alt_dn else 0) | (MOD_SHIFT if shift_dn else 0)
+        excluded_vks = {vk for mods, vk in self._excluded_hotkey_specs() if mods == cur_mods}
         down_now = {
             vk
             for vk in _SKIP_CANCEL_BASE_VKS
-            if vk not in excluded and (user32.GetAsyncKeyState(vk) & 0x8000)
+            if vk not in excluded_vks and (user32.GetAsyncKeyState(vk) & 0x8000)
         }
         if cur_id != self._skip_cancel_active_id:
             self._skip_cancel_active_id = cur_id
@@ -7598,7 +7725,9 @@ class TruePovOverlay(QWidget):
             return
         newly_pressed = down_now - self._skip_cancel_prev_down
         self._skip_cancel_prev_down = down_now
-        focused = bool(cs_rect and cs_rect[4]) or (QApplication.activeWindow() is not None)
+        active_win = QApplication.activeWindow()
+        overlay_focused = active_win is not None and active_win in (self, self.settings_win, *self._hud_overlays())
+        focused = bool(cs_rect and cs_rect[4]) or overlay_focused
         if newly_pressed and focused:
             mode = info[5]
             if mode in ("save_skip", "enemy_save_skip"):
@@ -7953,6 +8082,7 @@ class TruePovOverlay(QWidget):
             self.netcon.sync_radar_cvar(enabled, in_menu=self._last_voice_in_menu)
         if enabled:
             if self.calib_mode:
+                self._apply_saved_placement(find_cs2_client_rect())
                 self.setWindowFlag(Qt.WindowTransparentForInput, False)
                 self.show()
                 self._apply_win32_styles(click_through=False)
@@ -7970,7 +8100,7 @@ class TruePovOverlay(QWidget):
         else:
             self.unsetCursor()
         radar_on = bool(self.cfg.get("radar_enabled", True))
-        if radar_on:
+        if radar_on and (self.calib_mode or (not self._is_preview and self._cs2_foreground)):
             self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
             if self.calib_mode:
                 self._apply_saved_placement(find_cs2_client_rect())
@@ -9381,6 +9511,8 @@ class TruePovOverlay(QWidget):
         return out
 
     def _update_last_seen_and_deaths(self, f_idx: int):
+        if not self.frames:
+            return
         cur_tick = self.frames[f_idx][0]
         round_start_tick = self._current_round_start_tick(cur_tick)
         max_win = int(max(Q_DECAY_SEC, DEATH_X_DECAY_SEC) * self.tickrate)
@@ -9693,15 +9825,24 @@ class TruePovOverlay(QWidget):
                 should_show_desktop,
             )
         else:
-            should_show_desktop = True
+            fg_ok = _is_cs2_or_self_foreground()
+            should_show_desktop = fg_ok
             should_show_web = has_web_clients
-            if not self.cfg.get("radar_enabled", True) and self.isVisible():
-                self.hide()
-            for child in self._hud_overlays():
-                if child.is_enabled() and not child.isVisible():
-                    child.sync_calib_mode(True)
-                elif not child.is_enabled() and child.isVisible():
-                    child.hide()
+            if not fg_ok:
+                self._hide_all_overlays()
+            else:
+                if self.cfg.get("radar_enabled", True):
+                    if not self.isVisible():
+                        self._apply_saved_placement(cs_rect)
+                        self.show()
+                        self._apply_win32_styles(click_through=False)
+                elif self.isVisible():
+                    self.hide()
+                for child in self._hud_overlays():
+                    if child.is_enabled() and not child.isVisible():
+                        child.sync_calib_mode(True)
+                    elif not child.is_enabled() and child.isVisible():
+                        child.hide()
 
         self._update_pov_from_lock_or_obs(obs_sid)
 
@@ -10026,27 +10167,15 @@ class TruePovOverlay(QWidget):
             self._web_overlay_last_vmask = vmask
             self.web_overlay_server.publish_frame(cw, ch, vmask, updated)
 
+    def _clear_drag_state(self):
+        self.drag_mode = None
+        self.drag_origin = None
+        self._drag_ref_rect = None
+        self.resize_start_pos = None
+
     def _is_in_resize_zone(self, pos: QPointF) -> bool:
         w, h = float(self.width()), float(self.height())
-        rh = float(self.radar_size())
-        if pos.x() >= w - 34 and pos.y() >= h - 34:
-            return True
-        if self.cfg.get("square", False):
-            sx = self._x_stretch()
-            x0, x1 = rh * 0.06 * sx, rh * 0.94 * sx
-            y0, y1 = rh * 0.06, rh * 0.94
-            in_band = (x0 - 12.0 <= pos.x() <= x1 + 12.0) and (y0 - 12.0 <= pos.y() <= y1 + 12.0)
-            near_edge = (
-                abs(pos.x() - x0) <= 12.0
-                or abs(pos.x() - x1) <= 12.0
-                or abs(pos.y() - y0) <= 12.0
-                or abs(pos.y() - y1) <= 12.0
-            )
-            return in_band and near_edge
-        dx = (pos.x() - w / 2.0) / self._x_stretch()
-        dy = pos.y() - rh / 2.0
-        dist_center = math.hypot(dx, dy)
-        return abs(dist_center - rh * 0.44) <= 14
+        return pos.x() >= w - 34 and pos.y() >= h - 34
 
     def _update_calib_cursor(self, pos: QPointF):
         if not self.calib_mode:
@@ -10061,6 +10190,7 @@ class TruePovOverlay(QWidget):
     def mousePressEvent(self, event):
         if self.calib_mode and event.button() == Qt.LeftButton:
             pos = event.position()
+            self._drag_ref_rect = self._ref_rect()
             if self._is_in_resize_zone(pos):
                 self.drag_mode = "resize"
                 self.resize_start_pos = event.globalPosition().toPoint()
@@ -10071,38 +10201,62 @@ class TruePovOverlay(QWidget):
 
     def mouseMoveEvent(self, event):
         if not self.calib_mode:
+            self._clear_drag_state()
+            return
+        if self.drag_mode is not None and not (event.buttons() & Qt.LeftButton):
+            self._clear_drag_state()
+            self._update_calib_cursor(event.position())
             return
         if self.drag_mode == "move" and self.drag_origin is not None:
-            new_pos = event.globalPosition().toPoint() - self.drag_origin
-            self.move(new_pos)
-            cx, cy, cw, ch = self._ref_rect()
-            self.cfg["rel_x"] = (new_pos.x() - cx) / max(1, cw)
-            self.cfg["rel_y"] = (new_pos.y() - cy) / max(1, ch)
+            cx, cy, cw, ch = self._drag_ref_rect or self._ref_rect()
+            raw_pos = event.globalPosition().toPoint() - self.drag_origin
+            nx = max(cx, min(raw_pos.x(), cx + max(0, cw - self.width())))
+            ny = max(cy, min(raw_pos.y(), cy + max(0, ch - self.height())))
+            self.move(nx, ny)
+            self.cfg["rel_x"] = (nx - cx) / max(1, cw)
+            self.cfg["rel_y"] = (ny - cy) / max(1, ch)
         elif self.drag_mode == "resize" and self.resize_start_pos is not None:
             gp = event.globalPosition().toPoint()
-            delta = max(gp.x() - self.resize_start_pos.x(), gp.y() - self.resize_start_pos.y())
+            dx_s = (gp.x() - self.resize_start_pos.x()) / max(0.01, self._x_stretch())
+            dy_s = gp.y() - self.resize_start_pos.y()
+            delta = int(round(dx_s if abs(dx_s) >= abs(dy_s) else dy_s))
             new_h = max(160, min(720, self.resize_start_size + delta))
             self._resize_by_height(new_h)
             self.settings_win.refresh_labels()
-            _, _, _, ch = self._ref_rect()
+            _, _, _, ch = self._drag_ref_rect or self._ref_rect()
             self.cfg["rel_size"] = new_h / max(1, ch)
         else:
             self._update_calib_cursor(event.position())
 
     def mouseReleaseEvent(self, event):
-        had_drag = self.drag_mode is not None
-        self.drag_mode = None
-        self.drag_origin = None
-        self.resize_start_pos = None
-        if had_drag:
-            self._save_cfg_debounced()
+        if event.button() == Qt.LeftButton:
+            had_drag = self.drag_mode is not None
+            self._clear_drag_state()
+            if had_drag:
+                self._save_cfg_debounced()
         if self.calib_mode:
             self._update_calib_cursor(event.position())
+
+    def focusOutEvent(self, event):
+        self._clear_drag_state()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event):
+        self._clear_drag_state()
+        super().hideEvent(event)
 
     def wheelEvent(self, event):
         if not self.calib_mode:
             return
-        delta = 16 if event.angleDelta().y() > 0 else -16
+        dy = event.angleDelta().y()
+        if dy == 0:
+            return
+        accum = getattr(self, "_wheel_accum", 0.0) + dy / 120.0
+        delta = int(round(accum * 16.0))
+        if delta == 0:
+            self._wheel_accum = accum
+            return
+        self._wheel_accum = 0.0
         new_h = max(160, min(720, self.radar_size() + delta))
         self._resize_by_height(new_h)
         self.settings_win.refresh_labels()
@@ -10444,6 +10598,16 @@ class TruePovOverlay(QWidget):
         tick, p_states = self._get_interp_frame()
         if not p_states:
             painter.restore()
+            if self.calib_mode:
+                painter.setPen(QPen(QColor(72, 123, 176, 200), 1.2))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRoundedRect(QRectF(0.5, 0.5, float(self.width()) - 1.0, float(self.height()) - 1.0), 6, 6)
+                grip = QRectF(float(self.width()) - 26, float(self.height()) - 26, 22, 22)
+                painter.setBrush(QColor(30, 34, 40, 220))
+                painter.setPen(QPen(QColor(220, 226, 234, 210), 1.2))
+                painter.drawRoundedRect(grip, 4, 4)
+                painter.setFont(QFont("Segoe UI", 10, QFont.Bold))
+                painter.drawText(grip, Qt.AlignCenter, "↘")
             return
         pov_st = next((p for p in p_states if p[0] == self.pov_idx), p_states[0])
         pov_id, pov_x, pov_y, pov_z, pov_yaw, pov_team = pov_st[:6]
@@ -10977,19 +11141,24 @@ class TruePovOverlay(QWidget):
         if place_txt:
             lbl_top = H * 0.995
             lbl_h = max(20.0, float(self.height()) - lbl_top - 1.0)
-            lbl_rect = QRectF(4.0, lbl_top, max(10.0, float(self.width()) - 8.0), lbl_h)
+            lbl_max_w = max(10.0, float(self.width()) - (34.0 if self.calib_mode else 8.0))
+            lbl_rect = QRectF(4.0, lbl_top, lbl_max_w, lbl_h)
             pf = QFont()
             pf.setFamilies(HUD_FONT_FAMILIES)
             pf.setWeight(QFont.Bold)
             pf.setPixelSize(max(14, int(round(H * 0.068))))
             pf.setStyleStrategy(QFont.PreferAntialias)
             painter.setFont(pf)
+            elided_place = QFontMetricsF(pf).elidedText(place_txt, Qt.ElideRight, lbl_max_w)
             painter.setPen(QColor(0, 0, 0, 65))
-            painter.drawText(lbl_rect.translated(1.2, 1.2), Qt.AlignHCenter | Qt.AlignVCenter, place_txt)
+            painter.drawText(lbl_rect.translated(1.2, 1.2), Qt.AlignHCenter | Qt.AlignVCenter, elided_place)
             painter.setPen(QColor(hud_col.red(), hud_col.green(), hud_col.blue(), 180))
-            painter.drawText(lbl_rect, Qt.AlignHCenter | Qt.AlignVCenter, place_txt)
+            painter.drawText(lbl_rect, Qt.AlignHCenter | Qt.AlignVCenter, elided_place)
 
         if self.calib_mode:
+            painter.setPen(QPen(QColor(72, 123, 176, 175), 1.2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(QRectF(0.5, 0.5, float(self.width()) - 1.0, float(self.height()) - 1.0), 6, 6)
             grip = QRectF(float(self.width()) - 26, float(self.height()) - 26, 22, 22)
             painter.setBrush(QColor(30, 34, 40, 220))
             painter.setPen(QPen(QColor(220, 226, 234, 210), 1.2))
