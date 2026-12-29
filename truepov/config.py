@@ -24,6 +24,17 @@ NETCON_HOST = "127.0.0.1"
 NETCON_PORT = 2121
 CONFIG_PATH = BASE_DIR / "overlay_config.json"
 
+KEY_W = 1 << 0
+KEY_A = 1 << 1
+KEY_S = 1 << 2
+KEY_D = 1 << 3
+KEY_SHIFT = 1 << 4
+KEY_CTRL = 1 << 5
+KEY_SPACE = 1 << 6
+KEY_LMB = 1 << 7
+KEY_RMB = 1 << 8
+ACCURATE_SPEED_RATIO = 0.34
+
 Q_DECAY_SEC = 5.0
 C4_DECAY_SEC = 8.0
 DEATH_X_DECAY_SEC = 3.0

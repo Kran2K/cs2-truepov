@@ -19,8 +19,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPushButton, QWidget
 
-from tools.demo_extractor import (
+from truepov.config import (
     ACCURATE_SPEED_RATIO,
+    CS_COLOR_RGB,
+    HUD_COLOR_PRESET_SPECS,
+    HUD_FONT_FAMILIES,
+    HUD_PLAYER_RGB,
+    HUD_TEAM_RGB,
     KEY_A,
     KEY_CTRL,
     KEY_D,
@@ -30,13 +35,6 @@ from tools.demo_extractor import (
     KEY_SHIFT,
     KEY_SPACE,
     KEY_W,
-)
-from truepov.config import (
-    CS_COLOR_RGB,
-    HUD_COLOR_PRESET_SPECS,
-    HUD_FONT_FAMILIES,
-    HUD_PLAYER_RGB,
-    HUD_TEAM_RGB,
     KEYSTROKE_STYLE_DEFAULT,
     MA_NOACTIVATE,
     MOD_ALT,
