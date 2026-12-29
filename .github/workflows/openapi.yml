@@ -31,7 +31,30 @@ jobs:
       - name: Validate openapi.yaml syntax
         run: |
           pip install --quiet pyyaml
-          python -c "import yaml; d = yaml.safe_load(open('openapi.yaml', encoding='utf-8')); assert d['openapi'] == '3.0.3'"
+          python - <<'EOF'
+          import yaml
+          d = yaml.safe_load(open("openapi.yaml", encoding="utf-8"))
+          assert d["openapi"] == "3.0.3"
+          assert isinstance(d.get("security"), list) and d["security"]
+          for item in d["security"]:
+              assert isinstance(item, dict)
+              for k, v in item.items():
+                  assert isinstance(v, list), f"security[{k}] must be a list, got {type(v).__name__}"
+          def check_refs(obj):
+              if isinstance(obj, dict):
+                  ref = obj.get("$ref")
+                  if isinstance(ref, str) and ref.startswith("#/"):
+                      cur = d
+                      for part in ref[2:].split("/"):
+                          assert part in cur, f"Broken ref: {ref}"
+                          cur = cur[part]
+                  for val in obj.values():
+                      check_refs(val)
+              elif isinstance(obj, list):
+                  for val in obj:
+                      check_refs(val)
+          check_refs(d)
+          EOF
 
   deploy-pages:
     needs: verify

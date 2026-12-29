@@ -643,8 +643,19 @@ def load_overlay_cfg_file() -> dict[str, object]:
     return normalize_overlay_cfg(raw)
 
 
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(text, encoding=encoding)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def save_overlay_cfg_file(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    atomic_write_text(CONFIG_PATH, json.dumps(cfg, indent=2))
 
 
 def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list[str]]:
@@ -953,6 +964,7 @@ class EventBroadcaster:
         self._closed = False
         self._seq = 0
         self._subscribers = 0
+        self._ever_subscribed = False
         self._history: deque[tuple[int, str, bytes]] = deque(maxlen=maxlen)
 
     def publish(self, event_name: str, data: dict) -> int:
@@ -982,9 +994,14 @@ class EventBroadcaster:
         with self._cond:
             return self._subscribers > 0
 
+    def has_ever_subscribed(self) -> bool:
+        with self._cond:
+            return self._ever_subscribed
+
     def add_subscriber(self) -> None:
         with self._cond:
             self._subscribers += 1
+            self._ever_subscribed = True
 
     def remove_subscriber(self) -> None:
         with self._cond:
@@ -1021,6 +1038,12 @@ class _MONITORINFO(ctypes.Structure):
         ("rcWork", wintypes.RECT),
         ("dwFlags", wintypes.DWORD),
     ]
+
+
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
 
 
 def _win32_rect_to_qt_logical(hwnd: int, px: int, py: int, pw: int, ph: int) -> tuple[int, int, int, int]:
@@ -3914,7 +3937,7 @@ class VoiceOverlay(_DraggableHudOverlay):
                     painter,
                     place_rect,
                     Qt.AlignLeft | Qt.AlignVCenter,
-                    place_txt,
+                    elided_place,
                     14.0,
                     QFont.Bold,
                     place_col,
@@ -5239,6 +5262,9 @@ class RadarSettingsWindow(QWidget):
         if key == "trueview_sync":
             self.overlay._desktop_radar_sig = None
             self.overlay._refresh_hud_overlays(force=True)
+            self.overlay.update()
+            self.refresh_labels()
+        elif key == "square":
             self.overlay.update()
             self.refresh_labels()
         elif key == "stretch_43":
@@ -8664,6 +8690,8 @@ class TruePovOverlay(QWidget):
             self.settings_win.hide()
             self._save_cfg()
         self._refresh_hud_overlays()
+        if not self.calib_mode and not self.has_keystrokes and self.keystroke_overlay.isVisible():
+            self.keystroke_overlay.hide()
         if not self.calib_mode and not self.flash_overlay.active_hits and self.flash_overlay.isVisible():
             self.flash_overlay.hide()
         if not self.calib_mode and (not self.voice_overlay.is_enabled() or not self.voice_overlay.active_speakers) and self.voice_overlay.isVisible():
@@ -8699,7 +8727,7 @@ class TruePovOverlay(QWidget):
             self._cfg_save_timer.stop()
         self._cfg_dirty = False
         try:
-            CONFIG_PATH.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+            save_overlay_cfg_file(self.cfg)
         except OSError:
             pass
 
@@ -11310,12 +11338,13 @@ class TruePovOverlay(QWidget):
                 bp = QPainter(buf)
                 self._paint_radar(bp)
                 bp.end()
-                sp = QPainter(self)
-                sp.drawImage(0, 0, buf)
-                sp.end()
                 rgba = buf.convertToFormat(QImage.Format_RGBA8888)
                 self._radar_web_captured_rgba = (w, h, bytes(rgba.constBits())[: w * h * 4])
-                return
+                if self.devicePixelRatioF() <= 1.01:
+                    sp = QPainter(self)
+                    sp.drawImage(0, 0, buf)
+                    sp.end()
+                    return
         painter = QPainter(self)
         self._paint_radar(painter)
         painter.end()

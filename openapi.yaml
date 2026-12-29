@@ -38,8 +38,8 @@ servers:
   - url: "http://127.0.0.1:8766"
     description: "Local TruePOV launcher loopback server"
 security:
-  - BearerAuth: "[]"
-  - TokenHeaderAuth: "[]"
+  - BearerAuth: []
+  - TokenHeaderAuth: []
 paths:
   /status:
     get:
@@ -173,6 +173,8 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
@@ -220,6 +222,8 @@ paths:
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
           "$ref": "#/components/responses/ErrorResponse"
@@ -269,6 +273,8 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
@@ -310,7 +316,7 @@ paths:
                 launcher:
                   type: boolean
                   default: false
-                  description: "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir` and `allow_raw_netcon` are preserved)."
+                  description: "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved)."
       responses:
         "200":
           description: "Settings after reset"
@@ -323,6 +329,8 @@ paths:
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
           "$ref": "#/components/responses/ErrorResponse"
@@ -405,6 +413,10 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
     post:
       summary: "Save or overwrite a named settings preset"
       operationId: savePreset
@@ -440,7 +452,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
           "$ref": "#/components/responses/ErrorResponse"
   "/presets/{name}/apply":
     post:
@@ -458,12 +476,18 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/SettingsResponse"
+                "$ref": "#/components/schemas/PresetApplyResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
         "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
           "$ref": "#/components/responses/ErrorResponse"
   "/presets/{name}":
     delete:
@@ -498,6 +522,10 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "404":
           "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
   /openapi.yaml:
     get:
       summary: "Serve this OpenAPI specification"
@@ -523,7 +551,7 @@ paths:
         Execute a launcher, demo playback, player-lock, voice, or CS2 action.
 
         Player queries (`lock_player`, `spec_player`, `voice`) resolve in order: exact SteamID64, exact case-insensitive name, or unique case-insensitive substring (`404` if unmatched or ambiguous).
-        Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, and `netcon` require an active CS2 `-netconport` connection (`409` if disconnected).
+        Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
 
         | Action | Parameters | Response (`200 OK`) |
         | --- | --- | --- |
@@ -540,7 +568,7 @@ paths:
         | `set_calib` / `toggle_calib` | `enabled` (`bool`, for `set_calib`) | `{ok, calib_mode}` |
         | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
         | `cancel_skip` | — | `{ok, cancelled}` |
-        | `skip_now` | — | `{ok}` |
+        | `skip_now` | — | `{ok, skipped}` |
         | `reset_layout` | — | `SettingsResponse` |
         | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
         | `apply_preset` | `name` (`string`, required) | `{ok, name, launcher, overlay}` |
@@ -606,6 +634,8 @@ paths:
         "404":
           "$ref": "#/components/responses/ErrorResponse"
         "409":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
           "$ref": "#/components/responses/ErrorResponse"
@@ -962,7 +992,7 @@ components:
         extra_args:
           type: string
           default: ""
-          description: "Extra CS2 launch arguments."
+          description: "Extra CS2 launch arguments (modifying via API requires `\"allow_extra_args\": true` in `launcher_config.json`)."
         last_demo_dir:
           type: string
           readOnly: true
@@ -1444,6 +1474,24 @@ components:
           type: string
         settings:
           "$ref": "#/components/schemas/SettingsUpdateRequest"
+    PresetApplyResponse:
+      type: object
+      required:
+        - ok
+        - name
+        - launcher
+        - overlay
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        name:
+          type: string
+        launcher:
+          "$ref": "#/components/schemas/LauncherSettings"
+        overlay:
+          "$ref": "#/components/schemas/OverlaySettings"
     ControlRequest:
       type: object
       required:
@@ -1495,6 +1543,24 @@ components:
           type: string
         steamid:
           type: string
+        death_delay:
+          type: integer
+          minimum: 0
+          maximum: 10
+        round_lead:
+          oneOf:
+            - type: string
+              enum:
+                - auto
+            - type: integer
+              minimum: 0
+              maximum: 20
+        save_skip:
+          type: boolean
+        enemy_save_skip:
+          type: boolean
+        halftime_skip:
+          type: boolean
         round:
           type: integer
         kill:
@@ -1509,6 +1575,46 @@ components:
           minimum: 0.1
           maximum: 10.0
         visible:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - "off"
+            - team
+            - all
+        hud_enabled:
+          type: boolean
+        enemy_reaction:
+          type: boolean
+        enemy_reaction_sec:
+          type: integer
+          minimum: 1
+          maximum: 15
+        mute:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        unmute:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        solo:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        unsolo:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        clear_mixer:
           type: boolean
         launcher:
           type: boolean

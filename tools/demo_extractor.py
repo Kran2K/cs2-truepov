@@ -287,7 +287,6 @@ SUPPORTED_MAPS = [
     "de_overpass",
     "de_train",
     "de_vertigo",
-    "cs_italy",
     "cs_office",
 ]
 
@@ -442,7 +441,13 @@ def extract_map_overview(map_name: str, pak=None) -> dict:
 
         _ensure_bg()
 
-    meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    tmp_meta = meta_file.with_name(f".{meta_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        os.replace(tmp_meta, meta_file)
+    except Exception:
+        tmp_meta.unlink(missing_ok=True)
+        raise
     return meta
 
 
@@ -479,41 +484,56 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
     if lower.endswith(".zst"):
         import zstandard as zstd
 
-        out_dem = CACHE_DIR / input_path.name[:-4]
+        out_dem = CACHE_DIR / Path(input_path.name[:-4]).name
         if not out_dem.exists() or out_dem.stat().st_mtime < input_path.stat().st_mtime:
             _report_progress(progress_cb, 2, last)
             total_sz = max(1, input_path.stat().st_size)
             dctx = zstd.ZstdDecompressor()
-            with input_path.open("rb") as fin, out_dem.open("wb") as fout:
-                with dctx.stream_reader(fin) as reader:
-                    while True:
-                        chunk = reader.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        fout.write(chunk)
-                        _report_progress(progress_cb, 2 + int(10 * min(1.0, fin.tell() / total_sz)), last)
+            tmp_dem = CACHE_DIR / f".{out_dem.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                with input_path.open("rb") as fin, tmp_dem.open("wb") as fout:
+                    with dctx.stream_reader(fin) as reader:
+                        while True:
+                            chunk = reader.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            fout.write(chunk)
+                            _report_progress(progress_cb, 2 + int(10 * min(1.0, fin.tell() / total_sz)), last)
+                os.replace(tmp_dem, out_dem)
+            except Exception:
+                tmp_dem.unlink(missing_ok=True)
+                raise
         _report_progress(progress_cb, 12, last)
         return out_dem
 
     if lower.endswith(".zip"):
+        st = input_path.stat()
+        zip_key = hashlib.md5(f"{input_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:8]
         with zipfile.ZipFile(input_path, "r") as zf:
             dem_members = [n for n in zf.namelist() if n.lower().endswith(".dem")]
             if not dem_members:
                 raise ValueError(f"No .dem found inside zip: {input_path}")
             target_name = dem_members[0]
-            out_dem = CACHE_DIR / Path(target_name).name
-            if not out_dem.exists():
+            raw_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(target_name).stem).strip(" .") or "demo"
+            out_dem = CACHE_DIR / f"{raw_stem}_{zip_key}.dem"
+            if not out_dem.exists() or out_dem.stat().st_mtime < st.st_mtime:
                 _report_progress(progress_cb, 2, last)
                 total_sz = max(1, zf.getinfo(target_name).file_size)
                 done = 0
-                with zf.open(target_name) as src, out_dem.open("wb") as dst:
-                    while True:
-                        chunk = src.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        dst.write(chunk)
-                        done += len(chunk)
-                        _report_progress(progress_cb, 2 + int(10 * min(1.0, done / total_sz)), last)
+                tmp_dem = CACHE_DIR / f".{out_dem.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+                try:
+                    with zf.open(target_name) as src, tmp_dem.open("wb") as dst:
+                        while True:
+                            chunk = src.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                            done += len(chunk)
+                            _report_progress(progress_cb, 2 + int(10 * min(1.0, done / total_sz)), last)
+                    os.replace(tmp_dem, out_dem)
+                except Exception:
+                    tmp_dem.unlink(missing_ok=True)
+                    raise
             _report_progress(progress_cb, 12, last)
             return out_dem
 
@@ -564,7 +584,8 @@ def _collect_c4_timeline(proc: subprocess.Popen | None, sid_to_idx: dict) -> lis
     except Exception:
         try:
             proc.kill()
-        except OSError:
+            proc.wait(timeout=5)
+        except Exception:
             pass
         return []
     if proc.returncode != 0 or not out_bytes:
@@ -906,12 +927,45 @@ def parse_demo(
     if out_json is None:
         out_json = get_cache_path(dem_path)
         if out_json.exists():
-            payload = json.loads(out_json.read_text(encoding="utf-8"))
-            _report_progress(progress_cb, 100, last_pct)
-            return payload, out_json
+            try:
+                payload = json.loads(out_json.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and "frames" in payload and "overview" in payload:
+                    _report_progress(progress_cb, 100, last_pct)
+                    return payload, out_json
+            except (OSError, ValueError):
+                pass
+            out_json.unlink(missing_ok=True)
 
     c4_proc = _start_c4_extractor(dem_path)
+    try:
+        return _parse_demo_uncached(
+            dem_path,
+            out_json,
+            c4_proc,
+            tick_step=tick_step,
+            progress_cb=progress_cb,
+            last_pct=last_pct,
+            async_cache=async_cache,
+        )
+    finally:
+        if c4_proc is not None and c4_proc.poll() is None:
+            try:
+                c4_proc.kill()
+                c4_proc.wait(timeout=5)
+            except Exception:
+                pass
 
+
+def _parse_demo_uncached(
+    dem_path: Path,
+    out_json: Path,
+    c4_proc: subprocess.Popen | None,
+    *,
+    tick_step: int,
+    progress_cb: Callable[[int], None] | None,
+    last_pct: list[int],
+    async_cache: bool,
+) -> tuple[dict, Path]:
     parser = DemoParser(str(dem_path))
     header = parser.parse_header()
     map_name = header.get("map_name", "de_cache")

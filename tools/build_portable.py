@@ -192,6 +192,13 @@ def copy_maps():
     print(f"Copied {copied} map assets to {dst_maps}")
 
 
+def copy_openapi_spec():
+    src = ROOT / "openapi.yaml"
+    if src.is_file():
+        shutil.copy2(src, APP_OUT / "openapi.yaml")
+        print(f"Copied openapi.yaml -> {APP_OUT / 'openapi.yaml'}")
+
+
 def ensure_and_copy_c4_extractor():
     src_dir = ROOT / "tools" / "c4_extractor"
     csproj = src_dir / "c4_extractor.csproj"
@@ -368,6 +375,7 @@ def main():
     prune_pyarrow(APP_OUT / "_internal")
     write_version_file(resolved_tag)
     copy_maps()
+    copy_openapi_spec()
     ensure_and_copy_c4_extractor()
     clean_personal_state()
     make_zip(zip_out)

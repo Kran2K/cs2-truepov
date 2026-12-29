@@ -422,6 +422,7 @@ def build_openapi_spec() -> dict[str, object]:
         "404": {"$ref": "#/components/responses/ErrorResponse"},
         "405": {"$ref": "#/components/responses/ErrorResponse"},
         "409": {"$ref": "#/components/responses/ErrorResponse"},
+        "413": {"$ref": "#/components/responses/ErrorResponse"},
         "415": {"$ref": "#/components/responses/ErrorResponse"},
         "500": {"$ref": "#/components/responses/ErrorResponse"},
         "503": {"$ref": "#/components/responses/ErrorResponse"},
@@ -480,6 +481,7 @@ def build_openapi_spec() -> dict[str, object]:
             "400": err_responses["400"],
             "401": err_responses["401"],
             "403": err_responses["403"],
+            "413": err_responses["413"],
             "415": err_responses["415"],
             "503": err_responses["503"],
             "504": err_responses["504"],
@@ -534,7 +536,7 @@ Binary frames (little-endian): 6-byte header `<HHBB` (`canvas_w`, `canvas_h`, `v
     control_description = """Execute a launcher, demo playback, player-lock, voice, or CS2 action.
 
 Player queries (`lock_player`, `spec_player`, `voice`) resolve in order: exact SteamID64, exact case-insensitive name, or unique case-insensitive substring (`404` if unmatched or ambiguous).
-Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, and `netcon` require an active CS2 `-netconport` connection (`409` if disconnected).
+Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
 
 | Action | Parameters | Response (`200 OK`) |
 | --- | --- | --- |
@@ -551,7 +553,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
 | `set_calib` / `toggle_calib` | `enabled` (`bool`, for `set_calib`) | `{ok, calib_mode}` |
 | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
 | `cancel_skip` | — | `{ok, cancelled}` |
-| `skip_now` | — | `{ok}` |
+| `skip_now` | — | `{ok, skipped}` |
 | `reset_layout` | — | `SettingsResponse` |
 | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
 | `apply_preset` | `name` (`string`, required) | `{ok, name, launcher, overlay}` |
@@ -677,7 +679,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                                     "launcher": {
                                         "type": "boolean",
                                         "default": False,
-                                        "description": "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir` and `allow_raw_netcon` are preserved).",
+                                        "description": "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved).",
                                     }
                                 },
                             }
@@ -696,6 +698,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
+                    "413": err_responses["413"],
                     "415": err_responses["415"],
                     "503": err_responses["503"],
                     "504": err_responses["504"],
@@ -765,6 +768,8 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     },
                     "401": err_responses["401"],
                     "403": err_responses["403"],
+                    "503": err_responses["503"],
+                    "504": err_responses["504"],
                 },
             },
             "post": {
@@ -794,7 +799,10 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
+                    "413": err_responses["413"],
                     "415": err_responses["415"],
+                    "503": err_responses["503"],
+                    "504": err_responses["504"],
                 },
             },
         },
@@ -813,11 +821,14 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                 "responses": {
                     "200": {
                         "description": "Applied settings",
-                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SettingsResponse"}}},
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PresetApplyResponse"}}},
                     },
+                    "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
                     "404": err_responses["404"],
+                    "503": err_responses["503"],
+                    "504": err_responses["504"],
                 },
             }
         },
@@ -852,6 +863,8 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     "401": err_responses["401"],
                     "403": err_responses["403"],
                     "404": err_responses["404"],
+                    "503": err_responses["503"],
+                    "504": err_responses["504"],
                 },
             }
         },
@@ -925,6 +938,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                     "403": err_responses["403"],
                     "404": err_responses["404"],
                     "409": err_responses["409"],
+                    "413": err_responses["413"],
                     "415": err_responses["415"],
                     "500": err_responses["500"],
                     "503": err_responses["503"],
@@ -1166,7 +1180,7 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                         "extra_args": {
                             "type": "string",
                             "default": "",
-                            "description": "Extra CS2 launch arguments.",
+                            "description": "Extra CS2 launch arguments (modifying via API requires `\"allow_extra_args\": true` in `launcher_config.json`).",
                         },
                         "last_demo_dir": {
                             "type": "string",
@@ -1280,6 +1294,16 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                         "settings": {"$ref": "#/components/schemas/SettingsUpdateRequest"},
                     },
                 },
+                "PresetApplyResponse": {
+                    "type": "object",
+                    "required": ["ok", "name", "launcher", "overlay"],
+                    "properties": {
+                        "ok": {"type": "boolean", "enum": [True]},
+                        "name": {"type": "string"},
+                        "launcher": {"$ref": "#/components/schemas/LauncherSettings"},
+                        "overlay": {"$ref": "#/components/schemas/OverlaySettings"},
+                    },
+                },
                 "ControlRequest": {
                     "type": "object",
                     "required": ["action"],
@@ -1293,12 +1317,39 @@ Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`,
                         "enabled": {"type": "boolean"},
                         "player": {"type": "string"},
                         "steamid": {"type": "string"},
+                        "death_delay": {
+                            "type": "integer",
+                            "minimum": int(ov["PLAYER_LOCK_DEATH_DELAY_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(ov["PLAYER_LOCK_DEATH_DELAY_MAX"]),  # type: ignore[arg-type]
+                        },
+                        "round_lead": {
+                            "oneOf": [
+                                {"type": "string", "enum": [lead_auto]},
+                                {"type": "integer", "minimum": lead_min, "maximum": lead_max},
+                            ]
+                        },
+                        "save_skip": {"type": "boolean"},
+                        "enemy_save_skip": {"type": "boolean"},
+                        "halftime_skip": {"type": "boolean"},
                         "round": {"type": "integer"},
                         "kill": {"type": "integer"},
                         "delta": {"type": "integer"},
                         "tick": {"type": "integer", "minimum": 1},
                         "value": {"type": "number", "minimum": 0.1, "maximum": 10.0},
                         "visible": {"type": "boolean"},
+                        "mode": {"type": "string", "enum": voice_modes},
+                        "hud_enabled": {"type": "boolean"},
+                        "enemy_reaction": {"type": "boolean"},
+                        "enemy_reaction_sec": {
+                            "type": "integer",
+                            "minimum": int(ov["VOICE_REACTION_SEC_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(ov["VOICE_REACTION_SEC_MAX"]),  # type: ignore[arg-type]
+                        },
+                        "mute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                        "unmute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                        "solo": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                        "unsolo": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                        "clear_mixer": {"type": "boolean"},
                         "launcher": {"type": "boolean"},
                         "name": {"type": "string"},
                         "cmd": {"type": "string"},
@@ -1365,6 +1416,10 @@ def _emit_yaml(val: object, indent: int) -> list[str]:
             elif isinstance(v, list) and v:
                 lines.append(f"{pad}{key_str}:")
                 lines.extend(_emit_yaml(v, indent + 2))
+            elif isinstance(v, dict):
+                lines.append(f"{pad}{key_str}: {{}}")
+            elif isinstance(v, list):
+                lines.append(f"{pad}{key_str}: []")
             else:
                 lines.append(f"{pad}{key_str}: {_format_yaml_scalar(v)}")
         return lines
@@ -1381,6 +1436,10 @@ def _emit_yaml(val: object, indent: int) -> list[str]:
             elif isinstance(item, list) and item:
                 lines.append(f"{pad}-")
                 lines.extend(_emit_yaml(item, indent + 2))
+            elif isinstance(item, dict):
+                lines.append(f"{pad}- {{}}")
+            elif isinstance(item, list):
+                lines.append(f"{pad}- []")
             elif isinstance(item, str) and "\n" in item:
                 lines.append(f"{pad}- |-")
                 for ln in item.split("\n"):

@@ -14,6 +14,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="DemoFile.Game.Cs" Version="*" />
+    <PackageReference Include="DemoFile.Game.Cs" Version="0.47.1" />
   </ItemGroup>
 </Project>
