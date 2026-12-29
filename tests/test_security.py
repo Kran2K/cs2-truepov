@@ -18,7 +18,7 @@ from truepov_overlay import (
     _sanitize_map_name,
     _steamid64_to_accountid,
     normalize_overlay_cfg,
-    start_gsi_server,
+    start_local_http_server,
     validate_overlay_cfg_updates,
 )
 
@@ -67,7 +67,7 @@ class SecurityHardeningTests(unittest.TestCase):
     def test_gsi_post_rejects_browser_headers_bad_host_and_oversized_body(self):
         sync = SyncState()
         token = "test-secret-token"
-        srv = start_gsi_server(
+        srv = start_local_http_server(
             sync,
             api_handler=lambda m, p, q, b: (200, {"ok": True, "path": p}),
             api_token=token,

@@ -236,7 +236,7 @@ def draw_site_label(
     painter.restore()
 
 
-def _paint_calib_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha: int) -> None:
+def _paint_edit_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha: int) -> None:
     painter.save()
     painter.setPen(QPen(QColor(72, 123, 176, max(border_alpha, 200)), 1.2))
     painter.setBrush(Qt.NoBrush)
@@ -268,7 +268,7 @@ def _paint_calib_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha
 
 def _paint_radar_background(overlay: TruePovOverlay, painter: QPainter, w: float, h: float, radius: float) -> None:
     raw_alpha = int(255 * overlay.cfg["bg_alpha"])
-    alpha_val = max(12, raw_alpha) if overlay.calib_mode else raw_alpha
+    alpha_val = max(12, raw_alpha) if overlay.edit_mode else raw_alpha
     bg_key = (int(round(h)), bool(overlay.cfg["square"]), alpha_val)
     if bg_key != overlay._radar_bg_cache_key or overlay._radar_bg_clip is None or overlay._radar_bg_brush is None:
         clip = QPainterPath()
@@ -595,13 +595,13 @@ def _paint_place_label(
     hud_col: QColor,
 ) -> None:
     place_txt = overlay._get_place_at(pov_id, int(round(tick))) if pov_alive else ""
-    if not place_txt and overlay.calib_mode:
+    if not place_txt and overlay.edit_mode:
         place_txt = "Middle"
     if not place_txt:
         return
     lbl_top = h * 0.995
     lbl_h = max(20.0, float(overlay.height()) - lbl_top - 1.0)
-    lbl_max_w = max(10.0, float(overlay.width()) - (34.0 if overlay.calib_mode else 8.0))
+    lbl_max_w = max(10.0, float(overlay.width()) - (34.0 if overlay.edit_mode else 8.0))
     lbl_rect = QRectF(4.0, lbl_top, lbl_max_w, lbl_h)
     pf = QFont()
     pf.setFamilies(HUD_FONT_FAMILIES)
@@ -685,8 +685,8 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
     tick, p_states = overlay._get_interp_frame()
     if not p_states:
         painter.restore()
-        if overlay.calib_mode:
-            _paint_calib_chrome(overlay, painter, border_alpha=200)
+        if overlay.edit_mode:
+            _paint_edit_chrome(overlay, painter, border_alpha=200)
         return
 
     pov_st = next((p for p in p_states if p[0] == overlay.pov_idx), p_states[0])
@@ -979,5 +979,5 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
     painter.restore()
 
     _paint_place_label(overlay, painter, h, pov_id, pov_st[6] == 1, tick, hud_col)
-    if overlay.calib_mode:
-        _paint_calib_chrome(overlay, painter, border_alpha=175)
+    if overlay.edit_mode:
+        _paint_edit_chrome(overlay, painter, border_alpha=175)

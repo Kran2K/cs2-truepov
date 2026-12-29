@@ -7,15 +7,15 @@ from typing import Literal
 from truepov.config import (
     KEY_A,
     KEY_D,
-    NADE_CHAT_FADE_IN_SEC,
-    NADE_CHAT_FADE_OUT_END_SEC,
-    NADE_CHAT_HOLD_SEC,
-    NADE_CHAT_MAX_ROWS,
     PLAYER_LOCK_DEATH_DELAY_DEFAULT,
     PLAYER_LOCK_ROUND_LEAD_DEFAULT,
     STRAFE_TIME_DEFAULT,
     STRAFE_TIME_MAX,
     STRAFE_TIME_MIN,
+    UTILITY_CHAT_FADE_IN_SEC,
+    UTILITY_CHAT_FADE_OUT_END_SEC,
+    UTILITY_CHAT_HOLD_SEC,
+    UTILITY_CHAT_MAX_ROWS,
     VOICE_FADE_SEC,
     VOICE_HOLD_SEC,
     VOICE_MAX_ROWS,
@@ -28,7 +28,7 @@ from truepov.config import (
     resolve_player_record,
 )
 from truepov.models import (
-    NadeChatMessage,
+    UtilityChatMessage,
     UtilityHitCard,
     VoiceSpeaker,
     lerp,
@@ -438,9 +438,9 @@ class HudDataMixin:
             return self.places[pid]
         return ""
 
-    def _get_active_nade_chat(
+    def _get_active_utility_chat(
         self, cur_tick: int, cur_tick_f: float | None = None
-    ) -> list[NadeChatMessage]:
+    ) -> list[UtilityChatMessage]:
         if not self.nade_throws or not self.frames:
             return []
         meta = self._get_player_frame_meta(float(cur_tick))
@@ -449,25 +449,25 @@ class HudDataMixin:
             return []
         rate = max(1.0, self.tickrate)
         tick_f = float(cur_tick) if cur_tick_f is None else cur_tick_f
-        max_age_ticks = int(math.ceil(NADE_CHAT_FADE_OUT_END_SEC * rate))
+        max_age_ticks = int(math.ceil(UTILITY_CHAT_FADE_OUT_END_SEC * rate))
         lo = bisect.bisect_left(self._nade_throw_ticks, cur_tick - max_age_ticks)
         hi = bisect.bisect_right(self._nade_throw_ticks, cur_tick)
-        active: list[NadeChatMessage] = []
+        active: list[UtilityChatMessage] = []
         for ev in self.nade_throws[lo:hi]:
             ev_tick, p_idx, nade_code, ev_team = int(ev[0]), int(ev[1]), str(ev[2]), int(ev[3])
             if ev_team != pov_team:
                 continue
             age_sec = (tick_f - float(ev_tick)) / rate
-            if age_sec < 0.0 or age_sec > NADE_CHAT_FADE_OUT_END_SEC:
+            if age_sec < 0.0 or age_sec > UTILITY_CHAT_FADE_OUT_END_SEC:
                 continue
-            if age_sec < NADE_CHAT_FADE_IN_SEC:
-                alpha = max(0.0, age_sec / NADE_CHAT_FADE_IN_SEC)
-            elif age_sec <= NADE_CHAT_HOLD_SEC:
+            if age_sec < UTILITY_CHAT_FADE_IN_SEC:
+                alpha = max(0.0, age_sec / UTILITY_CHAT_FADE_IN_SEC)
+            elif age_sec <= UTILITY_CHAT_HOLD_SEC:
                 alpha = 1.0
             else:
                 alpha = max(
                     0.0,
-                    1.0 - (age_sec - NADE_CHAT_HOLD_SEC) / max(0.01, NADE_CHAT_FADE_OUT_END_SEC - NADE_CHAT_HOLD_SEC),
+                    1.0 - (age_sec - UTILITY_CHAT_HOLD_SEC) / max(0.01, UTILITY_CHAT_FADE_OUT_END_SEC - UTILITY_CHAT_HOLD_SEC),
                 )
             if alpha <= 0.01:
                 continue
@@ -475,8 +475,8 @@ class HudDataMixin:
             p_color = meta[p_idx][2] if p_idx in meta else "gray"
             dot_rgb = VOICE_PLAYER_RGB.get(p_color, VOICE_PLAYER_RGB["gray"])
             place = self._get_place_at(p_idx, ev_tick)
-            active.append(NadeChatMessage(ev_team, dot_rgb, name, nade_code, alpha, place))
-        return active[-NADE_CHAT_MAX_ROWS:]
+            active.append(UtilityChatMessage(ev_team, dot_rgb, name, nade_code, alpha, place))
+        return active[-UTILITY_CHAT_MAX_ROWS:]
 
     def _active_enemy_reaction_map(
         self,
@@ -567,10 +567,10 @@ class HudDataMixin:
         if (force or mask != self._last_voice_mask) and self.netcon.set_voice_indices(mask[0], mask[1]):
             self._last_voice_mask = mask
 
-    def _apply_voice_change(self, sync_calib: bool = False):
+    def _apply_voice_change(self, sync_edit: bool = False):
         self._sync_voice_cvars(force=True, in_menu=self._last_voice_in_menu)
-        if sync_calib:
-            self.voice_overlay.sync_calib_mode(self.calib_mode)
+        if sync_edit:
+            self.voice_overlay.sync_edit_mode(self.edit_mode)
         self._refresh_hud_overlays()
         self.update()
         if hasattr(self, "settings_win"):
@@ -583,12 +583,12 @@ class HudDataMixin:
         if mode in ("team", "all"):
             self._voice_solo.clear()
         self._save_cfg()
-        self._apply_voice_change(sync_calib=True)
+        self._apply_voice_change(sync_edit=True)
 
     def set_voice_hud_enabled(self, enabled: bool):
         self.cfg["voice_hud_enabled"] = bool(enabled)
         self._save_cfg()
-        self.voice_overlay.sync_calib_mode(self.calib_mode)
+        self.voice_overlay.sync_edit_mode(self.edit_mode)
         self._refresh_hud_overlays()
         if hasattr(self, "settings_win"):
             self.settings_win.refresh_voice_ui()
@@ -597,7 +597,7 @@ class HudDataMixin:
         self.cfg["voice_enemy_reaction"] = bool(enabled)
         self._save_cfg()
         self._apply_voice_change()
-        if self.calib_mode:
+        if self.edit_mode:
             self.voice_overlay.update()
 
     def set_voice_enemy_reaction_sec(self, sec: int):
@@ -617,7 +617,7 @@ class HudDataMixin:
 
     def toggle_voice_solo(self, p_idx: int):
         p_idx = int(p_idx)
-        sync_calib = False
+        sync_edit = False
         if p_idx in self._voice_solo:
             self._voice_solo.discard(p_idx)
         else:
@@ -626,8 +626,8 @@ class HudDataMixin:
             if str(self.cfg.get("voice_mode", "team")) == "off":
                 self.cfg["voice_mode"] = "team"
                 self._save_cfg()
-                sync_calib = True
-        self._apply_voice_change(sync_calib=sync_calib)
+                sync_edit = True
+        self._apply_voice_change(sync_edit=sync_edit)
 
     def clear_voice_mixer(self):
         self._voice_muted.clear()
@@ -672,7 +672,7 @@ class HudDataMixin:
         if pl is None:
             return None
         p_idx = int(pl["idx"])
-        sync_calib = False
+        sync_edit = False
         if mute is True:
             self._voice_muted.add(p_idx)
             self._voice_solo.discard(p_idx)
@@ -684,10 +684,10 @@ class HudDataMixin:
             if str(self.cfg.get("voice_mode", "team")) == "off":
                 self.cfg["voice_mode"] = "team"
                 self._save_cfg()
-                sync_calib = True
+                sync_edit = True
         elif solo is False:
             self._voice_solo.discard(p_idx)
-        self._apply_voice_change(sync_calib=sync_calib)
+        self._apply_voice_change(sync_edit=sync_edit)
         return pl
 
     def get_status_snapshot(self) -> dict:
@@ -724,7 +724,7 @@ class HudDataMixin:
             self._lock_final_paused
             or (self.rounds and cur_tick >= int(self.rounds[-1]["end_tick"]) - 32)
         )
-        skip_info = self.next_round_overlay.active_skip
+        skip_info = self.skip_banner_overlay.active_skip
         active_skip = (
             {
                 "mode": skip_info.mode,
@@ -787,7 +787,7 @@ class HudDataMixin:
                 "pov_team": pov_team,
                 "pov_alive": pov_alive,
                 "enemies_visible": not bool(self.pov_mode),
-                "calib_mode": bool(self.calib_mode),
+                "edit_mode": bool(self.edit_mode),
                 "active_skip": active_skip,
                 "final_round_paused": bool(self._lock_final_paused),
                 "match_ended": match_ended,

@@ -166,10 +166,10 @@ While TruePOV is running, it serves a local transparent browser overlay at `http
 | `0` | POV Radar | `0`, `radar` |
 | `1` | Keystrokes | `1`, `keys`, `keystrokes` |
 | `2` | Velocity / Strafe | `2`, `strafe`, `velocity` |
-| `3` | Utility Hit (Flash / HE / Molotov) | `3`, `flash`, `utility_hit` |
+| `3` | Utility Hit (Flash / HE / Molotov) | `3`, `utility_hit` |
 | `4` | Voice Comms HUD | `4`, `voice` |
-| `5` | Next Round / Auto-Skip banner | `5`, `next_round`, `skip` |
-| `6` | Utility Chat | `6`, `nade_chat`, `utility_chat` |
+| `5` | Skip Banner | `5`, `skip_banner`, `skip` |
+| `6` | Utility Chat | `6`, `utility_chat` |
 
 #### Frame Header (`GET /ws`, 6 bytes, little-endian `<HHBB`)
 

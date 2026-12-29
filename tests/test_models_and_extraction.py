@@ -13,26 +13,26 @@ class TypedModelsAndExtractionTests(unittest.TestCase):
         ov = _make_stub_overlay(netcon_ok=True)
         self.assertIsNone(ov.cancel_active_skip())
 
-        ov.next_round_overlay.active_skip = truepov_overlay.DeathSkip(
+        ov.skip_banner_overlay.active_skip = truepov_overlay.DeathSkip(
             1, 1200, 0.5, 1.5, 3.0, "Next Round", (0, 500), 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "death_skip")
         self.assertIn((0, 500), ov._lock_cancelled_death_skips)
-        self.assertIsNone(ov.next_round_overlay.active_skip)
+        self.assertIsNone(ov.skip_banner_overlay.active_skip)
 
-        ov.next_round_overlay.active_skip = truepov_overlay.SaveSkip(
+        ov.skip_banner_overlay.active_skip = truepov_overlay.SaveSkip(
             1, 1200, 0.2, 2.0, 3.0, "enemy_save_skip", "Skip to Next Round", (0, 700), 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "enemy_save_skip")
         self.assertIn((0, 700), ov._lock_cancelled_save_skips)
 
-        ov.next_round_overlay.active_skip = truepov_overlay.HalftimeSkip(
+        ov.skip_banner_overlay.active_skip = truepov_overlay.HalftimeSkip(
             1, 1200, 0.4, 1.2, 3.0, "Skip to Next Round", (0, 1020), 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "halftime_skip")
         self.assertIn(0, ov._cancelled_halftime_skips)
 
-        ov.next_round_overlay.active_skip = truepov_overlay.FinalRoundPause(
+        ov.skip_banner_overlay.active_skip = truepov_overlay.FinalRoundPause(
             1, 1600, 0.5, 1.5, 3.0, "Pausing Demo", 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "match_end_pause")

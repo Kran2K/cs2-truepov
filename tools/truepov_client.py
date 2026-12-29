@@ -237,11 +237,11 @@ class TruePOVClient:
     def toggle_enemies(self) -> dict:
         return self.control("toggle_enemies")
 
-    def set_calib(self, enabled: bool) -> dict:
-        return self.control("set_calib", enabled=bool(enabled))
+    def set_edit_mode(self, enabled: bool) -> dict:
+        return self.control("set_edit_mode", enabled=bool(enabled))
 
-    def toggle_calib(self) -> dict:
-        return self.control("toggle_calib")
+    def toggle_edit_mode(self) -> dict:
+        return self.control("toggle_edit_mode")
 
     def voice(self, **params) -> dict:
         return self.control("voice", **params)

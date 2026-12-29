@@ -39,9 +39,9 @@ _OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
     "strafe_enabled": "Show velocity/strafe overlay.",
     "strafe_style": "Velocity/strafe widget display mode.",
     "strafe_window_sec": "History window in seconds for the strafe graph.",
-    "flash_enabled": "Show enemy utility hit indicator.",
-    "next_round_enabled": "Show auto-skip / next round countdown banner.",
-    "nade_chat_enabled": "Show simulated team utility radio chat.",
+    "utility_hit_enabled": "Show enemy utility hit indicator.",
+    "skip_banner_enabled": "Show auto-skip / next round countdown banner.",
+    "utility_chat_enabled": "Show simulated team utility radio chat.",
     "voice_mode": "Demo voice chat playback filter.",
     "voice_hud_enabled": "Show active voice speakers HUD.",
     "voice_enemy_reaction": "Briefly unmute enemies killed by the active POV player.",
@@ -61,15 +61,15 @@ _OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
     "strafe_rel_y": "Velocity/strafe Y position as fraction of CS2 client height.",
     "strafe_scale": "Velocity/strafe widget scale multiplier.",
     "strafe_width": "Velocity/strafe widget width in pixels.",
-    "flash_rel_x": "Utility hit X position as fraction of CS2 client width.",
-    "flash_rel_y": "Utility hit Y position as fraction of CS2 client height.",
-    "flash_scale": "Utility hit widget scale multiplier.",
-    "next_round_rel_x": "Next round banner X position as fraction of CS2 client width.",
-    "next_round_rel_y": "Next round banner Y position as fraction of CS2 client height.",
-    "next_round_scale": "Next round banner scale multiplier.",
-    "nade_chat_rel_x": "Utility chat X position as fraction of CS2 client width.",
-    "nade_chat_rel_y": "Utility chat Y position as fraction of CS2 client height.",
-    "nade_chat_scale": "Utility chat widget scale multiplier.",
+    "utility_hit_rel_x": "Utility hit X position as fraction of CS2 client width.",
+    "utility_hit_rel_y": "Utility hit Y position as fraction of CS2 client height.",
+    "utility_hit_scale": "Utility hit widget scale multiplier.",
+    "skip_banner_rel_x": "Skip banner X position as fraction of CS2 client width.",
+    "skip_banner_rel_y": "Skip banner Y position as fraction of CS2 client height.",
+    "skip_banner_scale": "Skip banner scale multiplier.",
+    "utility_chat_rel_x": "Utility chat X position as fraction of CS2 client width.",
+    "utility_chat_rel_y": "Utility chat Y position as fraction of CS2 client height.",
+    "utility_chat_scale": "Utility chat widget scale multiplier.",
     "voice_rel_x": "Voice HUD X position as fraction of CS2 client width.",
     "voice_rel_y": "Voice HUD Y position as fraction of CS2 client height.",
     "voice_scale": "Voice HUD scale multiplier.",
@@ -266,7 +266,7 @@ def _build_overlay_settings_schema(overlay_consts: dict[str, object]) -> dict[st
 
 
 def _build_api_descriptions(
-    gsi_port: int,
+    local_http_port: int,
     web_port: int,
     layer_aliases: dict[str, int],
 ) -> tuple[str, str, str]:
@@ -280,7 +280,7 @@ def _build_api_descriptions(
         2: "Velocity / Strafe",
         3: "Utility Hit (Flash / HE / Molotov)",
         4: "Voice Comms HUD",
-        5: "Next Round / Auto-Skip banner",
+        5: "Skip Banner",
         6: "Utility Chat",
     }
     layer_table = "\n".join(
@@ -288,7 +288,7 @@ def _build_api_descriptions(
         for lid in sorted(aliases_by_id)
     )
 
-    info_description = f"""Local HTTP/JSON control, settings, telemetry, and Server-Sent Events (SSE) API exposed by the TruePOV launcher on `127.0.0.1:{gsi_port}` (alongside CS2 Game State Integration on `POST /`).
+    info_description = f"""Local HTTP/JSON control, settings, telemetry, and Server-Sent Events (SSE) API exposed by the TruePOV launcher on `127.0.0.1:{local_http_port}` (alongside CS2 Game State Integration on `POST /`).
 
 ### Authentication & Security
 - **Loopback only:** rejects non-loopback `Host` headers (`403`), browser requests containing `Origin` or `Sec-Fetch-Site` (`403`), and `OPTIONS` preflight requests (`403`).
@@ -350,7 +350,7 @@ Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`
 | `pause` / `resume` | — | `{ok, action, tick, round}` |
 | `timescale` | `value` (`0.1`–`10.0`, clamped) | `{ok, value}` |
 | `set_enemies` / `toggle_enemies` | `visible` (`bool`, for `set_enemies`) | `{ok, enemies_visible}` |
-| `set_calib` / `toggle_calib` | `enabled` (`bool`, for `set_calib`) | `{ok, calib_mode}` |
+| `set_edit_mode` / `toggle_edit_mode` | `enabled` (`bool`, for `set_edit_mode`) | `{ok, edit_mode}` |
 | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
 | `cancel_skip` | — | `{ok, cancelled}` |
 | `skip_now` | — | `{ok, skipped}` |
@@ -961,7 +961,7 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                         "pov_team": {"type": "integer", "description": "2 = T, 3 = CT, 0 = unknown"},
                         "pov_alive": {"type": "boolean", "nullable": True},
                         "enemies_visible": {"type": "boolean"},
-                        "calib_mode": {"type": "boolean"},
+                        "edit_mode": {"type": "boolean"},
                         "active_skip": {"allOf": [{"$ref": "#/components/schemas/ActiveSkip"}], "nullable": True},
                         "final_round_paused": {"type": "boolean"},
                         "match_ended": {"type": "boolean"},
@@ -1212,7 +1212,7 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
 
 def build_openapi_spec() -> dict[str, object]:
     overlay_consts: dict[str, object] = {
-        "GSI_PORT": _ov_cfg.GSI_PORT,
+        "LOCAL_HTTP_PORT": _ov_cfg.LOCAL_HTTP_PORT,
         "PLAYER_LOCK_DEATH_DELAY_MIN": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
         "PLAYER_LOCK_DEATH_DELAY_MAX": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
         "PLAYER_LOCK_DEATH_DELAY_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_DEFAULT,
@@ -1251,12 +1251,12 @@ def build_openapi_spec() -> dict[str, object]:
         "HUD_COLOR_PRESETS": [(cid, label) for cid, label, _ in _ov_cfg.HUD_COLOR_PRESET_SPECS],
     }
     routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH)
-    gsi_port = int(_ov_cfg.GSI_PORT)
+    local_http_port = int(_ov_cfg.LOCAL_HTTP_PORT)
     web_port = int(_web_overlay.WEB_OVERLAY_PORT)
     layout_keys = list(_ov_cfg.DEFAULT_HUD_LAYOUT_CFG.keys())
 
     info_description, sse_description, control_description = _build_api_descriptions(
-        gsi_port, web_port, _web_overlay._LAYER_ALIASES
+        local_http_port, web_port, _web_overlay._LAYER_ALIASES
     )
     paths = _build_api_paths(layout_keys, sse_description, control_description)
 
@@ -1273,7 +1273,7 @@ def build_openapi_spec() -> dict[str, object]:
         },
         "servers": [
             {
-                "url": f"http://127.0.0.1:{gsi_port}",
+                "url": f"http://127.0.0.1:{local_http_port}",
                 "description": "Local TruePOV launcher loopback server",
             }
         ],

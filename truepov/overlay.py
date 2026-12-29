@@ -51,16 +51,16 @@ from truepov.config import (
     save_overlay_cfg_file,
     validate_overlay_cfg_updates,
 )
-from truepov.http_server import start_gsi_server
+from truepov.http_server import start_local_http_server
 from truepov.hud_data import HudDataMixin
 from truepov.hud_widgets import (
     HUD_COLOR_BY_ID,
     HUD_PLAYER_COLORS,
     HUD_TEAM_COLORS,
     KeystrokeOverlay,
-    NadeChatOverlay,
-    NextRoundOverlay,
+    SkipBannerOverlay,
     StrafeOverlay,
+    UtilityChatOverlay,
     UtilityHitOverlay,
     VoiceOverlay,
     _DraggableHudOverlay,
@@ -70,9 +70,9 @@ from truepov.models import (
     LockRoundEntry,
     SaveSegment,
     SyncState,
-    _nade_chat_paint_sig,
     _skip_banner_cancel_key,
     _skip_banner_paint_sig,
+    _utility_chat_paint_sig,
     _utility_hits_paint_sig,
     _voice_speakers_paint_sig,
 )
@@ -86,7 +86,7 @@ from truepov.radar_painter import (
     draw_voice_ring,
     paint_radar,
 )
-from truepov.settings_window import RadarSettingsWindow
+from truepov.settings_window import OverlaySettingsWindow
 from truepov.sync_engine import SyncEngineMixin
 from truepov.win32 import (
     _apply_win32_overlay_styles,
@@ -131,7 +131,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
 
         self.pov_mode = True
-        self.calib_mode = False
+        self.edit_mode = False
         self.drag_mode = None
         self.drag_origin = None
         self.resize_start_pos = None
@@ -165,9 +165,9 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._radar_bg_clip: QPainterPath | None = None
         self._radar_bg_brush: QRadialGradient | None = None
         self._hud_strafe_data_key: tuple | None = None
-        self._hud_flash_data_key: tuple | None = None
+        self._hud_utility_hit_data_key: tuple | None = None
         self._hud_voice_data_key: tuple | None = None
-        self._hud_nade_data_key: tuple | None = None
+        self._hud_utility_chat_data_key: tuple | None = None
         self._hud_paint_sigs: dict[str, object] = {}
         self._desktop_radar_sig: object = None
         self._lock_enabled: bool = False
@@ -230,11 +230,11 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._apply_saved_placement()
         self.keystroke_overlay = KeystrokeOverlay(self)
         self.strafe_overlay = StrafeOverlay(self)
-        self.flash_overlay = UtilityHitOverlay(self)
+        self.utility_hit_overlay = UtilityHitOverlay(self)
         self.voice_overlay = VoiceOverlay(self)
-        self.next_round_overlay = NextRoundOverlay(self)
-        self.nade_chat_overlay = NadeChatOverlay(self)
-        self.settings_win = RadarSettingsWindow(self)
+        self.skip_banner_overlay = SkipBannerOverlay(self)
+        self.utility_chat_overlay = UtilityChatOverlay(self)
+        self.settings_win = OverlaySettingsWindow(self)
         int(self.winId())
         if self.cfg.get("radar_enabled", True) and not self._is_preview:
             self.show()
@@ -306,10 +306,10 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         return (
             self.keystroke_overlay,
             self.strafe_overlay,
-            self.flash_overlay,
+            self.utility_hit_overlay,
             self.voice_overlay,
-            self.next_round_overlay,
-            self.nade_chat_overlay,
+            self.skip_banner_overlay,
+            self.utility_chat_overlay,
         )
 
     def _hide_all_overlays(self):
@@ -356,8 +356,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self.apply_settings(dict(DEFAULT_OVERLAY_CFG))
 
     def _poll_skip_cancel_key(self, cs_rect):
-        info = self.next_round_overlay.active_skip
-        if self.calib_mode or info is None:
+        info = self.skip_banner_overlay.active_skip
+        if self.edit_mode or info is None:
             self._skip_cancel_active_id = None
             self._skip_cancel_prev_down.clear()
             return
@@ -544,9 +544,9 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._last_timer_seq = -1
         self._reset_trueview_live_state(clear_detected=True)
         self._hud_strafe_data_key = None
-        self._hud_flash_data_key = None
+        self._hud_utility_hit_data_key = None
         self._hud_voice_data_key = None
-        self._hud_nade_data_key = None
+        self._hud_utility_chat_data_key = None
         self._hud_paint_sigs.clear()
         self._web_overlay_layer_sigs.clear()
         self._desktop_radar_sig = None
@@ -649,7 +649,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.quit_overlay()
         event.accept()
 
-    def _position_calib_windows(self):
+    def _position_settings_window(self):
         self.settings_win.position_center()
 
     def set_radar_enabled(self, enabled: bool):
@@ -659,7 +659,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if not self._is_preview:
             self.netcon.sync_radar_cvar(enabled, in_menu=self._last_voice_in_menu)
         if enabled:
-            if self.calib_mode:
+            if self.edit_mode:
                 self._apply_saved_placement(find_cs2_client_rect())
                 self.setWindowFlag(Qt.WindowTransparentForInput, False)
                 self.show()
@@ -670,30 +670,30 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.hide()
         self.settings_win.refresh_labels()
 
-    def _toggle_calib_mode(self):
-        self.calib_mode = not self.calib_mode
+    def _toggle_edit_mode(self):
+        self.edit_mode = not self.edit_mode
         self.drag_mode = None
-        if self.calib_mode:
+        if self.edit_mode:
             self.setCursor(Qt.SizeAllCursor)
         else:
             self.unsetCursor()
         radar_on = bool(self.cfg.get("radar_enabled", True))
-        if radar_on and (self.calib_mode or (not self._is_preview and self._cs2_foreground)):
-            self.setWindowFlag(Qt.WindowTransparentForInput, not self.calib_mode)
-            if self.calib_mode:
+        if radar_on and (self.edit_mode or (not self._is_preview and self._cs2_foreground)):
+            self.setWindowFlag(Qt.WindowTransparentForInput, not self.edit_mode)
+            if self.edit_mode:
                 self._apply_saved_placement(find_cs2_client_rect())
             self.show()
-            self._apply_win32_styles(click_through=not self.calib_mode)
+            self._apply_win32_styles(click_through=not self.edit_mode)
         elif self.isVisible():
             self.hide()
         self._register_hotkeys()
         for child in self._hud_overlays():
-            child.sync_calib_mode(self.calib_mode)
-        if self.calib_mode:
+            child.sync_edit_mode(self.edit_mode)
+        if self.edit_mode:
             self.settings_win.refresh_labels()
             self.settings_win.refresh_state()
             if not self.settings_win._positioned_once:
-                self._position_calib_windows()
+                self._position_settings_window()
             else:
                 _clamp_window_to_screens(self.settings_win)
             self.settings_win.show()
@@ -703,16 +703,16 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.settings_win.hide()
             self._save_cfg()
         self._refresh_hud_overlays()
-        if not self.calib_mode and not self.has_keystrokes and self.keystroke_overlay.isVisible():
+        if not self.edit_mode and not self.has_keystrokes and self.keystroke_overlay.isVisible():
             self.keystroke_overlay.hide()
-        if not self.calib_mode and not self.flash_overlay.active_hits and self.flash_overlay.isVisible():
-            self.flash_overlay.hide()
-        if not self.calib_mode and (not self.voice_overlay.is_enabled() or not self.voice_overlay.active_speakers) and self.voice_overlay.isVisible():
+        if not self.edit_mode and not self.utility_hit_overlay.active_hits and self.utility_hit_overlay.isVisible():
+            self.utility_hit_overlay.hide()
+        if not self.edit_mode and (not self.voice_overlay.is_enabled() or not self.voice_overlay.active_speakers) and self.voice_overlay.isVisible():
             self.voice_overlay.hide()
-        if not self.calib_mode and self.next_round_overlay.active_skip is None and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
-        if not self.calib_mode and (not self.cfg.get("nade_chat_enabled", True) or not self.nade_chat_overlay.active_messages) and self.nade_chat_overlay.isVisible():
-            self.nade_chat_overlay.hide()
+        if not self.edit_mode and self.skip_banner_overlay.active_skip is None and self.skip_banner_overlay.isVisible():
+            self.skip_banner_overlay.hide()
+        if not self.edit_mode and (not self.cfg.get("utility_chat_enabled", True) or not self.utility_chat_overlay.active_messages) and self.utility_chat_overlay.isVisible():
+            self.utility_chat_overlay.hide()
         self.update()
 
     def nativeEvent(self, eventType, message):
@@ -720,13 +720,13 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if msg is not None and msg.message == WM_HOTKEY:
             hk_id = msg.wParam
             if hk_id == HOTKEY_SETTINGS:
-                if self.calib_mode or _is_cs2_or_self_foreground():
-                    QTimer.singleShot(0, self._toggle_calib_mode)
+                if self.edit_mode or _is_cs2_or_self_foreground():
+                    QTimer.singleShot(0, self._toggle_edit_mode)
                 return (True, 0)
             if hk_id == HOTKEY_ENEMIES:
-                if self.calib_mode or _is_cs2_or_self_foreground():
+                if self.edit_mode or _is_cs2_or_self_foreground():
                     self.pov_mode = not self.pov_mode
-                    if self.calib_mode:
+                    if self.edit_mode:
                         self.settings_win.refresh_labels()
                     self.update()
                 return (True, 0)
@@ -774,7 +774,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
     ):
         t_now = time.monotonic() if now is None else now
         if tab_held is None:
-            tab_h = bool(self._cs2_foreground and not self.calib_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+            tab_h = bool(self._cs2_foreground and not self.edit_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         else:
             tab_h = bool(tab_held)
         anim_bucket = int(t_now * 60.0)
@@ -799,7 +799,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.cfg.get("keys_scale"),
                 self.cfg.get("strafe_enabled"),
                 self.has_keystrokes,
-                self.calib_mode,
+                self.edit_mode,
                 tab_h,
             )
             if force or keys_sig != self._hud_paint_sigs.get("keys_enabled"):
@@ -810,7 +810,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if self.cfg.get("strafe_enabled", True):
             win_ticks = self._strafe_window_ticks()
             strafe_style = self.cfg.get("strafe_style")
-            strafe_data_key = (self.pov_idx, pov_display_tick, win_ticks, strafe_style, self.calib_mode)
+            strafe_data_key = (self.pov_idx, pov_display_tick, win_ticks, strafe_style, self.edit_mode)
             spd_int = int(round(spd))
             self.strafe_overlay.display_speed = spd
             self.strafe_overlay.weapon_max_speed = max_spd
@@ -847,7 +847,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.cfg.get("strafe_width"),
                 self.cfg.get("strafe_window_sec"),
                 self.cfg.get("strafe_scale"),
-                self.calib_mode,
+                self.edit_mode,
                 tab_h,
                 self.pov_idx,
             )
@@ -856,32 +856,32 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 if self.strafe_overlay.isVisible():
                     self.strafe_overlay.update()
 
-        if self.cfg.get("flash_enabled", True):
-            flash_data_key = (self.pov_idx, display_tick)
-            if force or flash_data_key != self._hud_flash_data_key:
-                self._hud_flash_data_key = flash_data_key
-                self.flash_overlay.active_hits = self._get_active_utility_hits(self.pov_idx, display_tick)
+        if self.cfg.get("utility_hit_enabled", True):
+            utility_hit_data_key = (self.pov_idx, display_tick)
+            if force or utility_hit_data_key != self._hud_utility_hit_data_key:
+                self._hud_utility_hit_data_key = utility_hit_data_key
+                self.utility_hit_overlay.active_hits = self._get_active_utility_hits(self.pov_idx, display_tick)
             has_burn_pulse = (
                 self._is_playing
-                and not self.calib_mode
-                and any(h.is_burning for h in self.flash_overlay.active_hits)
+                and not self.edit_mode
+                and any(h.is_burning for h in self.utility_hit_overlay.active_hits)
             )
-            flash_sig = (
-                _utility_hits_paint_sig(self.flash_overlay.active_hits),
+            utility_hit_sig = (
+                _utility_hits_paint_sig(self.utility_hit_overlay.active_hits),
                 self.cfg.get("hud_alpha"),
-                self.cfg.get("flash_scale"),
-                self.calib_mode,
+                self.cfg.get("utility_hit_scale"),
+                self.edit_mode,
                 tab_h,
                 anim_bucket if has_burn_pulse else 0,
             )
-            if force or flash_sig != self._hud_paint_sigs.get("flash_enabled"):
-                self._hud_paint_sigs["flash_enabled"] = flash_sig
-                if self.flash_overlay.isVisible():
-                    self.flash_overlay.update()
+            if force or utility_hit_sig != self._hud_paint_sigs.get("utility_hit_enabled"):
+                self._hud_paint_sigs["utility_hit_enabled"] = utility_hit_sig
+                if self.utility_hit_overlay.isVisible():
+                    self.utility_hit_overlay.update()
         else:
-            self._hud_flash_data_key = None
-            self.flash_overlay.active_hits = []
-            self._hud_paint_sigs.pop("flash_enabled", None)
+            self._hud_utility_hit_data_key = None
+            self.utility_hit_overlay.active_hits = []
+            self._hud_paint_sigs.pop("utility_hit_enabled", None)
 
         if self.voice_overlay.is_enabled():
             voice_data_key = (
@@ -899,14 +899,14 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.voice_overlay.active_speakers = self._get_active_speakers(display_tick)
             has_voice_pulse = (
                 self._is_playing
-                and not self.calib_mode
+                and not self.edit_mode
                 and bool(self.voice_overlay.active_speakers)
             )
             voice_sig = (
                 _voice_speakers_paint_sig(self.voice_overlay.active_speakers),
                 self.cfg.get("hud_alpha"),
                 self.cfg.get("voice_scale"),
-                self.calib_mode,
+                self.edit_mode,
                 tab_h,
                 anim_bucket if has_voice_pulse else 0,
             )
@@ -919,50 +919,50 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.voice_overlay.active_speakers = []
             self._hud_paint_sigs.pop("voice_hud_enabled", None)
 
-        if self.cfg.get("next_round_enabled", True):
+        if self.cfg.get("skip_banner_enabled", True):
             skip_info = (
                 self._get_active_death_skip()
                 or self._get_active_final_pause()
                 or self._get_active_halftime_skip()
                 or self._get_active_save_skip()
             )
-            self.next_round_overlay.active_skip = skip_info
+            self.skip_banner_overlay.active_skip = skip_info
             skip_norm = _skip_banner_paint_sig(skip_info)
-            nr_sig = (
+            skip_sig = (
                 skip_norm,
                 self.cfg.get("hud_alpha"),
-                self.cfg.get("next_round_scale"),
-                self.calib_mode,
+                self.cfg.get("skip_banner_scale"),
+                self.edit_mode,
                 tab_h,
             )
-            if force or nr_sig != self._hud_paint_sigs.get("next_round_enabled"):
-                self._hud_paint_sigs["next_round_enabled"] = nr_sig
-                if self.next_round_overlay.isVisible():
-                    self.next_round_overlay.update()
+            if force or skip_sig != self._hud_paint_sigs.get("skip_banner_enabled"):
+                self._hud_paint_sigs["skip_banner_enabled"] = skip_sig
+                if self.skip_banner_overlay.isVisible():
+                    self.skip_banner_overlay.update()
         else:
-            self.next_round_overlay.active_skip = None
-            self._hud_paint_sigs.pop("next_round_enabled", None)
+            self.skip_banner_overlay.active_skip = None
+            self._hud_paint_sigs.pop("skip_banner_enabled", None)
 
-        if self.cfg.get("nade_chat_enabled", True):
-            nade_data_key = (display_tick, round(render_tick, 1), self.pov_idx)
-            if force or nade_data_key != self._hud_nade_data_key:
-                self._hud_nade_data_key = nade_data_key
-                self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick, render_tick)
-            nade_sig = (
-                _nade_chat_paint_sig(self.nade_chat_overlay.active_messages),
+        if self.cfg.get("utility_chat_enabled", True):
+            utility_chat_data_key = (display_tick, round(render_tick, 1), self.pov_idx)
+            if force or utility_chat_data_key != self._hud_utility_chat_data_key:
+                self._hud_utility_chat_data_key = utility_chat_data_key
+                self.utility_chat_overlay.active_messages = self._get_active_utility_chat(display_tick, render_tick)
+            utility_chat_sig = (
+                _utility_chat_paint_sig(self.utility_chat_overlay.active_messages),
                 self.cfg.get("hud_alpha"),
-                self.cfg.get("nade_chat_scale"),
-                self.calib_mode,
+                self.cfg.get("utility_chat_scale"),
+                self.edit_mode,
                 tab_h,
             )
-            if force or nade_sig != self._hud_paint_sigs.get("nade_chat_enabled"):
-                self._hud_paint_sigs["nade_chat_enabled"] = nade_sig
-                if self.nade_chat_overlay.isVisible():
-                    self.nade_chat_overlay.update()
+            if force or utility_chat_sig != self._hud_paint_sigs.get("utility_chat_enabled"):
+                self._hud_paint_sigs["utility_chat_enabled"] = utility_chat_sig
+                if self.utility_chat_overlay.isVisible():
+                    self.utility_chat_overlay.update()
         else:
-            self._hud_nade_data_key = None
-            self.nade_chat_overlay.active_messages = []
-            self._hud_paint_sigs.pop("nade_chat_enabled", None)
+            self._hud_utility_chat_data_key = None
+            self.utility_chat_overlay.active_messages = []
+            self._hud_paint_sigs.pop("utility_chat_enabled", None)
 
     def apply_settings(self, updates: dict) -> tuple[dict[str, object], list[str]]:
         clean, errors = validate_overlay_cfg_updates(updates, current_cfg=self.cfg)
@@ -1000,26 +1000,26 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._register_hotkeys()
 
         if "keys_enabled" in clean:
-            self.keystroke_overlay.sync_calib_mode(self.calib_mode)
+            self.keystroke_overlay.sync_edit_mode(self.edit_mode)
         if "strafe_enabled" in clean:
-            self.strafe_overlay.sync_calib_mode(self.calib_mode)
-        if "flash_enabled" in clean:
-            self.flash_overlay.sync_calib_mode(self.calib_mode)
-        if "next_round_enabled" in clean:
-            self.next_round_overlay.sync_calib_mode(self.calib_mode)
-        if "nade_chat_enabled" in clean:
-            self.nade_chat_overlay.sync_calib_mode(self.calib_mode)
+            self.strafe_overlay.sync_edit_mode(self.edit_mode)
+        if "utility_hit_enabled" in clean:
+            self.utility_hit_overlay.sync_edit_mode(self.edit_mode)
+        if "skip_banner_enabled" in clean:
+            self.skip_banner_overlay.sync_edit_mode(self.edit_mode)
+        if "utility_chat_enabled" in clean:
+            self.utility_chat_overlay.sync_edit_mode(self.edit_mode)
 
         if "keys_style" in clean or "keys_scale" in clean:
             self.keystroke_overlay.apply_scale()
         if "strafe_style" in clean or "strafe_scale" in clean or "strafe_width" in clean:
             self.strafe_overlay.apply_scale()
-        if "flash_scale" in clean:
-            self.flash_overlay.apply_scale()
-        if "next_round_scale" in clean:
-            self.next_round_overlay.apply_scale()
-        if "nade_chat_scale" in clean:
-            self.nade_chat_overlay.apply_scale()
+        if "utility_hit_scale" in clean:
+            self.utility_hit_overlay.apply_scale()
+        if "skip_banner_scale" in clean:
+            self.skip_banner_overlay.apply_scale()
+        if "utility_chat_scale" in clean:
+            self.utility_chat_overlay.apply_scale()
         if "voice_scale" in clean:
             self.voice_overlay.apply_scale()
 
@@ -1032,12 +1032,12 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             "keys_rel_y",
             "strafe_rel_x",
             "strafe_rel_y",
-            "flash_rel_x",
-            "flash_rel_y",
-            "next_round_rel_x",
-            "next_round_rel_y",
-            "nade_chat_rel_x",
-            "nade_chat_rel_y",
+            "utility_hit_rel_x",
+            "utility_hit_rel_y",
+            "skip_banner_rel_x",
+            "skip_banner_rel_y",
+            "utility_chat_rel_x",
+            "utility_chat_rel_y",
             "voice_rel_x",
             "voice_rel_y",
         }
@@ -1131,7 +1131,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._cs2_foreground = bool(cs_rect and cs_rect[4])
         has_web_clients = bool(self.web_overlay_server is not None and self.web_overlay_server.has_clients())
 
-        if not self.calib_mode:
+        if not self.edit_mode:
             if self._is_preview:
                 self._hide_all_overlays()
                 self._clear_web_overlay_state(has_web_clients)
@@ -1205,7 +1205,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.hide()
                 for child in self._hud_overlays():
                     if child.is_enabled() and not child.isVisible():
-                        child.sync_calib_mode(True)
+                        child.sync_edit_mode(True)
                     elif not child.is_enabled() and child.isVisible():
                         child.hide()
 
@@ -1250,7 +1250,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._last_frame_floor = cur_floor
             self._update_last_seen_and_deaths(cur_floor)
 
-        tab_held = bool(self._cs2_foreground and not self.calib_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+        tab_held = bool(self._cs2_foreground and not self.edit_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         self._refresh_hud_overlays(force=False, now=now, tab_held=tab_held)
         self._poll_skip_cancel_key(cs_rect)
         self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
@@ -1266,13 +1266,13 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             gsi_phase_fresh,
         )
         self._update_halftime_skip(now, gsi_ok, activity, observer_slots, p_names)
-        if self.calib_mode:
+        if self.edit_mode:
             self.settings_win.refresh_info()
             self.settings_win.refresh_voice_ui()
-        if not self.calib_mode and cs_rect:
+        if not self.edit_mode and cs_rect:
             self._sync_desktop_child(
-                self.flash_overlay,
-                bool(self.cfg.get("flash_enabled", True) and self.flash_overlay.active_hits),
+                self.utility_hit_overlay,
+                bool(self.cfg.get("utility_hit_enabled", True) and self.utility_hit_overlay.active_hits),
                 cs_rect,
                 should_show_desktop,
             )
@@ -1283,16 +1283,16 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 should_show_desktop,
             )
             self._sync_desktop_child(
-                self.next_round_overlay,
-                bool(self.cfg.get("next_round_enabled", True) and self.next_round_overlay.active_skip is not None),
+                self.skip_banner_overlay,
+                bool(self.cfg.get("skip_banner_enabled", True) and self.skip_banner_overlay.active_skip is not None),
                 cs_rect,
                 should_show_desktop,
                 click_through=False,
                 no_activate=True,
             )
             self._sync_desktop_child(
-                self.nade_chat_overlay,
-                bool(self.cfg.get("nade_chat_enabled", True) and self.nade_chat_overlay.active_messages),
+                self.utility_chat_overlay,
+                bool(self.cfg.get("utility_chat_enabled", True) and self.utility_chat_overlay.active_messages),
                 cs_rect,
                 should_show_desktop,
             )
@@ -1312,7 +1312,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 round(rt, 4),
                 self.pov_idx,
                 self.pov_mode,
-                self.calib_mode,
+                self.edit_mode,
                 tab_held,
                 self.cfg.get("rotate"),
                 self.cfg.get("always_centered"),
@@ -1369,7 +1369,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         cw = max(1, min(65535, int(cw)))
         ch = max(1, min(65535, int(ch)))
         rt = self._render_tick()
-        tab_hidden = bool(self._cs2_foreground and not self.calib_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+        tab_hidden = bool(self._cs2_foreground and not self.edit_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
 
         layer_specs: list[tuple[int, QWidget, bool, object]] = [
             (
@@ -1382,7 +1382,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     round(rt, 3),
                     self.pov_idx,
                     self.pov_mode,
-                    self.calib_mode,
+                    self.edit_mode,
                     self.cfg.get("rotate"),
                     self.cfg.get("always_centered"),
                     self.cfg.get("square"),
@@ -1401,7 +1401,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             (
                 1,
                 self.keystroke_overlay,
-                bool(self.cfg.get("keys_enabled", True) and (self.calib_mode or self.has_keystrokes)),
+                bool(self.cfg.get("keys_enabled", True) and (self.edit_mode or self.has_keystrokes)),
                 (
                     self.keystroke_overlay.width(),
                     self.keystroke_overlay.height(),
@@ -1409,7 +1409,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("keys_style"),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("keys_scale"),
-                    self.calib_mode,
+                    self.edit_mode,
                 ),
             ),
             (
@@ -1431,65 +1431,65 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("strafe_width"),
                     self.cfg.get("strafe_window_sec"),
                     self.cfg.get("strafe_scale"),
-                    self.calib_mode,
+                    self.edit_mode,
                 ),
             ),
             (
                 3,
-                self.flash_overlay,
-                bool(self.cfg.get("flash_enabled", True) and (self.calib_mode or bool(self.flash_overlay.active_hits))),
+                self.utility_hit_overlay,
+                bool(self.cfg.get("utility_hit_enabled", True) and (self.edit_mode or bool(self.utility_hit_overlay.active_hits))),
                 (
-                    self.flash_overlay.width(),
-                    self.flash_overlay.height(),
-                    _utility_hits_paint_sig(self.flash_overlay.active_hits),
+                    self.utility_hit_overlay.width(),
+                    self.utility_hit_overlay.height(),
+                    _utility_hits_paint_sig(self.utility_hit_overlay.active_hits),
                     self.cfg.get("hud_alpha"),
-                    self.cfg.get("flash_scale"),
-                    self.calib_mode,
+                    self.cfg.get("utility_hit_scale"),
+                    self.edit_mode,
                 ),
             ),
             (
                 4,
                 self.voice_overlay,
-                bool(self.voice_overlay.is_enabled() and (self.calib_mode or bool(self.voice_overlay.active_speakers))),
+                bool(self.voice_overlay.is_enabled() and (self.edit_mode or bool(self.voice_overlay.active_speakers))),
                 (
                     self.voice_overlay.width(),
                     self.voice_overlay.height(),
                     _voice_speakers_paint_sig(self.voice_overlay.active_speakers),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("voice_scale"),
-                    self.calib_mode,
+                    self.edit_mode,
                 ),
             ),
             (
                 5,
-                self.next_round_overlay,
+                self.skip_banner_overlay,
                 bool(
-                    self.cfg.get("next_round_enabled", True)
-                    and (self.calib_mode or self.next_round_overlay.active_skip is not None)
+                    self.cfg.get("skip_banner_enabled", True)
+                    and (self.edit_mode or self.skip_banner_overlay.active_skip is not None)
                 ),
                 (
-                    self.next_round_overlay.width(),
-                    self.next_round_overlay.height(),
-                    _skip_banner_paint_sig(self.next_round_overlay.active_skip),
+                    self.skip_banner_overlay.width(),
+                    self.skip_banner_overlay.height(),
+                    _skip_banner_paint_sig(self.skip_banner_overlay.active_skip),
                     self.cfg.get("hud_alpha"),
-                    self.cfg.get("next_round_scale"),
-                    self.calib_mode,
+                    self.cfg.get("skip_banner_scale"),
+                    self.edit_mode,
                 ),
             ),
             (
                 6,
-                self.nade_chat_overlay,
+                self.utility_chat_overlay,
                 bool(
-                    self.cfg.get("nade_chat_enabled", True)
-                    and (self.calib_mode or bool(self.nade_chat_overlay.active_messages))
+                    self.cfg.get("utility_chat_enabled", True)
+                    and (self.edit_mode or bool(self.utility_chat_overlay.active_messages))
                 ),
                 (
-                    self.nade_chat_overlay.width(),
-                    self.nade_chat_overlay.height(),
-                    _nade_chat_paint_sig(self.nade_chat_overlay.active_messages),
+                    self.utility_chat_overlay.width(),
+                    self.utility_chat_overlay.height(),
+                    _utility_chat_paint_sig(self.utility_chat_overlay.active_messages),
                     self.cfg.get("hud_alpha"),
-                    self.cfg.get("nade_chat_scale"),
-                    self.calib_mode,
+                    self.cfg.get("utility_chat_scale"),
+                    self.edit_mode,
                 ),
             ),
         ]
@@ -1537,18 +1537,18 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         w, h = float(self.width()), float(self.height())
         return pos.x() >= w - 34 and pos.y() >= h - 34
 
-    def _update_calib_cursor(self, pos: QPointF):
-        if not self.calib_mode:
+    def _update_edit_cursor(self, pos: QPointF):
+        if not self.edit_mode:
             return
         self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(pos) else Qt.SizeAllCursor)
 
     def enterEvent(self, event):
-        if self.calib_mode:
-            self._update_calib_cursor(event.position())
+        if self.edit_mode:
+            self._update_edit_cursor(event.position())
         super().enterEvent(event)
 
     def mousePressEvent(self, event):
-        if self.calib_mode and event.button() == Qt.LeftButton:
+        if self.edit_mode and event.button() == Qt.LeftButton:
             pos = event.position()
             self._drag_ref_rect = self._ref_rect()
             if self._is_in_resize_zone(pos):
@@ -1560,12 +1560,12 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, event):
-        if not self.calib_mode:
+        if not self.edit_mode:
             self._clear_drag_state()
             return
         if self.drag_mode is not None and not (event.buttons() & Qt.LeftButton):
             self._clear_drag_state()
-            self._update_calib_cursor(event.position())
+            self._update_edit_cursor(event.position())
             return
         if self.drag_mode == "move" and self.drag_origin is not None:
             cx, cy, cw, ch = self._drag_ref_rect or self._ref_rect()
@@ -1586,7 +1586,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             _, _, _, ch = self._drag_ref_rect or self._ref_rect()
             self.cfg["rel_size"] = new_h / max(1, ch)
         else:
-            self._update_calib_cursor(event.position())
+            self._update_edit_cursor(event.position())
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -1594,8 +1594,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._clear_drag_state()
             if had_drag:
                 self._save_cfg_debounced()
-        if self.calib_mode:
-            self._update_calib_cursor(event.position())
+        if self.edit_mode:
+            self._update_edit_cursor(event.position())
 
     def focusOutEvent(self, event):
         self._clear_drag_state()
@@ -1606,7 +1606,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         super().hideEvent(event)
 
     def wheelEvent(self, event):
-        if not self.calib_mode:
+        if not self.edit_mode:
             return
         dy = event.angleDelta().y()
         if dy == 0:
@@ -1691,7 +1691,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if not self.cfg.get("radar_enabled", True):
             return
         tab_held = bool(self._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.calib_mode:
+        if tab_held and not self.edit_mode:
             return
         if self._radar_web_capture_pending:
             self._radar_web_capture_pending = False
@@ -1879,7 +1879,7 @@ def main():
     data, pixmap, lower_pixmap = load_overlay_assets(source)
 
     sync_state = SyncState()
-    start_gsi_server(sync_state)
+    start_local_http_server(sync_state)
     netcon = NetconWorker(sync_state, auto_cvars=True)
     netcon.start()
 

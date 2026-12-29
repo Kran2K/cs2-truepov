@@ -76,7 +76,7 @@ class InputValidationTests(unittest.TestCase):
                 return (200, {"ok": True})
             return (200, {"ok": True, "payload": payload})
 
-        srv = http_server.start_gsi_server(
+        srv = http_server.start_local_http_server(
             sync,
             api_handler=api_handler,
             api_token="tok",
@@ -326,9 +326,9 @@ netcon = tp.NetconWorker(sync, auto_cvars=False)
 ov = _OffscreenOverlay(data, pm, lpm, sync, netcon)
 ov.timer.stop()
 ov.resize(400, 440)
-for sq, cal in ((False, False), (True, False), (False, True)):
+for sq, em in ((False, False), (True, False), (False, True)):
     ov.cfg["square"] = sq
-    ov.calib_mode = cal
+    ov.edit_mode = em
     img = QImage(400, 440, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     ov.render(img)

@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import Callable
 
 from truepov.config import (
-    GSI_PORT,
+    LOCAL_HTTP_PORT,
     atomic_write_text,
     get_app_dir,
+    migrate_overlay_cfg_keys,
     resolve_player_record,
     validate_overlay_cfg_updates,
 )
@@ -28,7 +29,7 @@ _DEMO_SUFFIXES = (".dem", ".dem.zst", ".zip")
 
 GSI_CFG_CONTENT = f""""CS2 TruePOV Radar Integration"
 {{
-    "uri" "http://127.0.0.1:{GSI_PORT}"
+    "uri" "http://127.0.0.1:{LOCAL_HTTP_PORT}"
     "timeout" "5.0"
     "buffer" "0.0"
     "throttle" "0.01"
@@ -92,7 +93,29 @@ def load_presets_file(presets_path: Path) -> dict[str, dict]:
     try:
         raw = json.loads(presets_path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
-            return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+            presets: dict[str, dict] = {}
+            any_migrated = False
+            for k, v in raw.items():
+                if not isinstance(v, dict):
+                    continue
+                entry = dict(v)
+                ov_sub = entry.get("overlay")
+                if isinstance(ov_sub, dict):
+                    mig_ov, changed = migrate_overlay_cfg_keys(ov_sub)
+                    if changed:
+                        entry["overlay"] = mig_ov
+                        any_migrated = True
+                mig_flat, flat_changed = migrate_overlay_cfg_keys(entry)
+                if flat_changed:
+                    entry = mig_flat
+                    any_migrated = True
+                presets[str(k)] = entry
+            if any_migrated:
+                try:
+                    save_presets_file(presets_path, presets)
+                except OSError:
+                    pass
+            return presets
     except (OSError, ValueError):
         pass
     return {}
@@ -378,7 +401,7 @@ def forward_to_running_instance(
     if not token:
         return False
 
-    api_url = f"http://127.0.0.1:{GSI_PORT}"
+    api_url = f"http://127.0.0.1:{LOCAL_HTTP_PORT}"
     try:
         if info_path.is_file():
             info = json.loads(info_path.read_text(encoding="utf-8"))

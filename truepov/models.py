@@ -86,7 +86,7 @@ class VoiceSpeaker:
 
 
 @dataclass(frozen=True, slots=True)
-class NadeChatMessage:
+class UtilityChatMessage:
     team_num: int
     dot_rgb: tuple[int, int, int]
     name: str
@@ -171,7 +171,7 @@ def _voice_speakers_paint_sig(speakers: list[VoiceSpeaker]) -> tuple:
     )
 
 
-def _nade_chat_paint_sig(msgs: list[NadeChatMessage]) -> tuple:
+def _utility_chat_paint_sig(msgs: list[UtilityChatMessage]) -> tuple:
     return tuple(
         (m.team_num, m.dot_rgb, m.name, m.nade_code, round(m.alpha, 2), m.place)
         for m in msgs

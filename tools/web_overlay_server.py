@@ -25,15 +25,13 @@ _LAYER_ALIASES: dict[str, int] = {
     "strafe": 2,
     "velocity": 2,
     "3": 3,
-    "flash": 3,
     "utility_hit": 3,
     "4": 4,
     "voice": 4,
     "5": 5,
-    "next_round": 5,
+    "skip_banner": 5,
     "skip": 5,
     "6": 6,
-    "nade_chat": 6,
     "utility_chat": 6,
 }
 
@@ -423,7 +421,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     <div class="presets">
       <button class="btn" type="button" data-preset="all">All Layers</button>
       <button class="btn" type="button" data-preset="radar">Radar Only</button>
-      <button class="btn" type="button" data-preset="keys,strafe,flash">HUD Only</button>
+      <button class="btn" type="button" data-preset="keys,strafe,utility_hit">HUD Only</button>
       <button class="btn" type="button" data-preset="radar,voice">Radar + Voice</button>
     </div>
 
@@ -458,10 +456,10 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     { id: 0, alias: "radar", label: "Radar" },
     { id: 1, alias: "keys", label: "Keystrokes" },
     { id: 2, alias: "strafe", label: "Velocity / Strafe" },
-    { id: 3, alias: "flash", label: "Utility Hit" },
+    { id: 3, alias: "utility_hit", label: "Utility Hit" },
     { id: 4, alias: "voice", label: "Voice HUD" },
-    { id: 5, alias: "next_round", label: "Skip Banner" },
-    { id: 6, alias: "nade_chat", label: "Utility Chat" }
+    { id: 5, alias: "skip_banner", label: "Skip Banner" },
+    { id: 6, alias: "utility_chat", label: "Utility Chat" }
   ];
 
   const layersEl = document.getElementById("layers");
@@ -972,7 +970,7 @@ class WebOverlayServer:
                 self._send_http(conn, "200 OK", "text/html; charset=utf-8", _WEB_OVERLAY_HTML)
                 return
 
-            if path in ("/setup", "/builder"):
+            if path == "/setup":
                 self._send_http(conn, "200 OK", "text/html; charset=utf-8", _WEB_OVERLAY_SETUP_HTML)
                 return
 

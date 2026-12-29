@@ -202,6 +202,47 @@ assert spec["openapi"] == "3.0.3"
         self.assertEqual(cfg["radar_scale"], 1.0)
         self.assertEqual(cfg["key_enemies"], config.DEFAULT_OVERLAY_CFG["key_enemies"])
 
+    def test_overlay_config_auto_migration_and_rename_hints(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "overlay_config.json"
+            legacy_data = {
+                "flash_enabled": False,
+                "flash_scale": 1.25,
+                "next_round_enabled": False,
+                "next_round_rel_x": 0.42,
+                "nade_chat_enabled": False,
+                "utility_chat_enabled": True,  # canonical key takes precedence
+                "nade_chat_scale": 1.4,
+            }
+            cfg_path.write_text(json.dumps(legacy_data), encoding="utf-8")
+
+            loaded = config.load_overlay_cfg_file(cfg_path)
+            self.assertFalse(loaded["utility_hit_enabled"])
+            self.assertEqual(loaded["utility_hit_scale"], 1.25)
+            self.assertFalse(loaded["skip_banner_enabled"])
+            self.assertEqual(loaded["skip_banner_rel_x"], 0.42)
+            self.assertTrue(loaded["utility_chat_enabled"])
+            self.assertEqual(loaded["utility_chat_scale"], 1.4)
+
+            persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertNotIn("flash_enabled", persisted)
+            self.assertNotIn("next_round_enabled", persisted)
+            self.assertNotIn("nade_chat_enabled", persisted)
+            self.assertEqual(persisted["utility_hit_scale"], 1.25)
+            self.assertTrue(persisted["utility_chat_enabled"])
+
+        clean, errs = config.validate_overlay_cfg_updates(
+            {"flash_enabled": False, "next_round_scale": 1.1, "nade_chat_rel_x": 0.1}
+        )
+        self.assertEqual(clean, {})
+        self.assertEqual(len(errs), 3)
+        self.assertIn("Setting 'flash_enabled' was renamed to 'utility_hit_enabled'.", errs)
+        self.assertIn("Setting 'next_round_scale' was renamed to 'skip_banner_scale'.", errs)
+        self.assertIn("Setting 'nade_chat_rel_x' was renamed to 'utility_chat_rel_x'.", errs)
+
     def test_models_math_and_broadcaster(self):
         self.assertAlmostEqual(models.lerp(10.0, 20.0, 0.25), 12.5)
         self.assertAlmostEqual(models.lerp_angle(350.0, 10.0, 0.5) % 360.0, 0.0, places=5)
@@ -224,7 +265,7 @@ assert spec["openapi"] == "3.0.3"
         self.assertIs(shim.TruePovOverlay, overlay.TruePovOverlay)
         self.assertIs(shim.SyncState, models.SyncState)
         self.assertIs(shim.NetconWorker, netcon.NetconWorker)
-        self.assertIs(shim.GSIHandler, http_server.GSIHandler)
+        self.assertIs(shim.LocalHttpHandler, http_server.LocalHttpHandler)
         self.assertIs(shim.EventBroadcaster, http_server.EventBroadcaster)
         self.assertIs(shim.user32, win32.user32)
         self.assertIs(shim.lerp, models.lerp)

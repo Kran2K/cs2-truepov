@@ -82,7 +82,7 @@ if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
 
 
-class RadarSettingsWindow(QWidget):
+class OverlaySettingsWindow(QWidget):
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
         self.overlay = overlay
@@ -292,7 +292,7 @@ class RadarSettingsWindow(QWidget):
         self._btn_header_close.setFocusPolicy(Qt.NoFocus)
         self._btn_header_close.setCursor(Qt.PointingHandCursor)
         self._btn_header_close.setToolTip("Close settings (Esc)")
-        self._btn_header_close.clicked.connect(self.overlay._toggle_calib_mode)
+        self._btn_header_close.clicked.connect(self.overlay._toggle_edit_mode)
         hdr_l.addWidget(title_lbl)
         hdr_l.addWidget(status_pill)
         hdr_l.addStretch(1)
@@ -633,19 +633,19 @@ class RadarSettingsWindow(QWidget):
         ph_l.addWidget(card_h_strafe)
 
         card_h_alerts, cha_l = make_card("Alerts")
-        self.chk_flash = _DarkCheckBox("Utility Hit")
-        self.chk_flash.setToolTip("Show enemy Flash, HE, and Molotov hits")
-        self.chk_next_round = _DarkCheckBox("Skip Banner")
-        self.chk_next_round.setToolTip("Show countdown banner before auto-skipping rounds or pauses")
-        self.chk_nade_chat = _DarkCheckBox("Utility Chat")
-        self.chk_nade_chat.setToolTip("Show CS2 team radio chat for grenades, plants, and defuses")
+        self.chk_utility_hit = _DarkCheckBox("Utility Hit")
+        self.chk_utility_hit.setToolTip("Show enemy Flash, HE, and Molotov hits")
+        self.chk_skip_banner = _DarkCheckBox("Skip Banner")
+        self.chk_skip_banner.setToolTip("Show countdown banner before auto-skipping rounds or pauses")
+        self.chk_utility_chat = _DarkCheckBox("Utility Chat")
+        self.chk_utility_chat.setToolTip("Show CS2 team radio chat for grenades, plants, and defuses")
         a_grid = QGridLayout()
         a_grid.setContentsMargins(0, 0, 0, 0)
         a_grid.setHorizontalSpacing(10)
         a_grid.setVerticalSpacing(6)
-        a_grid.addWidget(self.chk_flash, 0, 0)
-        a_grid.addWidget(self.chk_next_round, 0, 1)
-        a_grid.addWidget(self.chk_nade_chat, 1, 0)
+        a_grid.addWidget(self.chk_utility_hit, 0, 0)
+        a_grid.addWidget(self.chk_skip_banner, 0, 1)
+        a_grid.addWidget(self.chk_utility_chat, 1, 0)
         cha_l.addLayout(a_grid)
         ph_l.addWidget(card_h_alerts)
         ph_l.addStretch(1)
@@ -654,9 +654,9 @@ class RadarSettingsWindow(QWidget):
         for chk, key in (
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
-            (self.chk_flash, "flash_enabled"),
-            (self.chk_next_round, "next_round_enabled"),
-            (self.chk_nade_chat, "nade_chat_enabled"),
+            (self.chk_utility_hit, "utility_hit_enabled"),
+            (self.chk_skip_banner, "skip_banner_enabled"),
+            (self.chk_utility_chat, "utility_chat_enabled"),
         ):
             chk.setChecked(bool(self.overlay.cfg[key]))
             chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
@@ -770,7 +770,7 @@ class RadarSettingsWindow(QWidget):
         self.done_btn.setProperty("class", "primary")
         self.done_btn.setMinimumWidth(124)
         self.done_btn.setCursor(Qt.PointingHandCursor)
-        self.done_btn.clicked.connect(self.overlay._toggle_calib_mode)
+        self.done_btn.clicked.connect(self.overlay._toggle_edit_mode)
         footer_l.addWidget(self.done_btn)
         outer.addWidget(footer_bar)
 
@@ -830,9 +830,9 @@ class RadarSettingsWindow(QWidget):
             (self.chk_elev_arrows, "radar_elev_arrows"),
             (self.chk_keys, "keys_enabled"),
             (self.chk_strafe, "strafe_enabled"),
-            (self.chk_flash, "flash_enabled"),
-            (self.chk_next_round, "next_round_enabled"),
-            (self.chk_nade_chat, "nade_chat_enabled"),
+            (self.chk_utility_hit, "utility_hit_enabled"),
+            (self.chk_skip_banner, "skip_banner_enabled"),
+            (self.chk_utility_chat, "utility_chat_enabled"),
         ):
             chk.blockSignals(True)
             chk.setChecked(bool(self.overlay.cfg.get(key, False)))
@@ -1037,18 +1037,18 @@ class RadarSettingsWindow(QWidget):
             self.overlay._resize_by_height(self.overlay.radar_size())
             self.overlay.update()
         elif key == "keys_enabled":
-            self.overlay.keystroke_overlay.sync_calib_mode(self.overlay.calib_mode)
+            self.overlay.keystroke_overlay.sync_edit_mode(self.overlay.edit_mode)
             self.refresh_labels()
         elif key == "strafe_enabled":
-            self.overlay.strafe_overlay.sync_calib_mode(self.overlay.calib_mode)
+            self.overlay.strafe_overlay.sync_edit_mode(self.overlay.edit_mode)
             self.overlay.keystroke_overlay.update()
             self.refresh_labels()
-        elif key == "flash_enabled":
-            self.overlay.flash_overlay.sync_calib_mode(self.overlay.calib_mode)
-        elif key == "next_round_enabled":
-            self.overlay.next_round_overlay.sync_calib_mode(self.overlay.calib_mode)
-        elif key == "nade_chat_enabled":
-            self.overlay.nade_chat_overlay.sync_calib_mode(self.overlay.calib_mode)
+        elif key == "utility_hit_enabled":
+            self.overlay.utility_hit_overlay.sync_edit_mode(self.overlay.edit_mode)
+        elif key == "skip_banner_enabled":
+            self.overlay.skip_banner_overlay.sync_edit_mode(self.overlay.edit_mode)
+        elif key == "utility_chat_enabled":
+            self.overlay.utility_chat_overlay.sync_edit_mode(self.overlay.edit_mode)
         else:
             self.overlay.update()
 
@@ -1330,14 +1330,14 @@ class RadarSettingsWindow(QWidget):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
             if not (self.btn_key_enemies._capturing or self.btn_key_settings._capturing):
-                self.overlay._toggle_calib_mode()
+                self.overlay._toggle_edit_mode()
                 event.accept()
                 return
         super().keyPressEvent(event)
 
     def closeEvent(self, event):
-        if self.overlay.calib_mode and not getattr(self.overlay, "_quitting", False):
-            self.overlay._toggle_calib_mode()
+        if self.overlay.edit_mode and not getattr(self.overlay, "_quitting", False):
+            self.overlay._toggle_edit_mode()
             event.ignore()
             return
         super().closeEvent(event)

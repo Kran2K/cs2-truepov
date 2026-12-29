@@ -869,10 +869,10 @@ class PlayerLockMixin:
         return ri
 
     def _clear_skip_banner(self):
-        self.next_round_overlay.active_skip = None
-        self._hud_paint_sigs.pop("next_round_enabled", None)
-        if not self.calib_mode and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
+        self.skip_banner_overlay.active_skip = None
+        self._hud_paint_sigs.pop("skip_banner_enabled", None)
+        if not self.edit_mode and self.skip_banner_overlay.isVisible():
+            self.skip_banner_overlay.hide()
 
     def _on_manual_seek(self, new_tick: int, *, clear_pending: bool = False):
         if clear_pending:
@@ -1030,7 +1030,7 @@ class PlayerLockMixin:
         pst = next((p for p in self.frames[fi][2] if p[0] == self._lock_target_idx), None)
         target_alive_now = bool(pst and pst[6] == 1)
 
-        if target_alive_now and not self.calib_mode:
+        if target_alive_now and not self.edit_mode:
             self._lock_final_spec_sid = ""
             if observed_sid != self._lock_target_sid:
                 if now - self._lock_last_enforce_ts >= 0.12:
@@ -1052,7 +1052,7 @@ class PlayerLockMixin:
                     self.netcon.send_cmd("spec_mode 2")
                     self._lock_last_mode_ts = now
 
-        if not self._is_playing or self.calib_mode or not self._lock_rounds:
+        if not self._is_playing or self.edit_mode or not self._lock_rounds:
             return
 
         cur_tick = int(round(self._exact_tick))
@@ -1433,7 +1433,7 @@ class PlayerLockMixin:
         return None
 
     def cancel_halftime_skip_now(self):
-        info = self.next_round_overlay.active_skip or self._get_active_halftime_skip()
+        info = self.skip_banner_overlay.active_skip or self._get_active_halftime_skip()
         if not isinstance(info, HalftimeSkip):
             return
         self._cancelled_halftime_skips.add(int(info.cancel_key[0]))
@@ -1453,7 +1453,7 @@ class PlayerLockMixin:
             or not gsi_ok
             or activity == "menu"
             or not self._is_playing
-            or self.calib_mode
+            or self.edit_mode
             or not self.rounds
             or not self.frames
         ):
@@ -1476,14 +1476,14 @@ class PlayerLockMixin:
             return
 
     def cancel_save_skip_now(self):
-        info = self.next_round_overlay.active_skip or self._get_active_save_skip()
+        info = self.skip_banner_overlay.active_skip or self._get_active_save_skip()
         if not isinstance(info, SaveSkip):
             return
         self._lock_cancelled_save_skips.add(info.cancel_key)
         self._clear_skip_banner()
 
     def cancel_death_skip_now(self):
-        info = self.next_round_overlay.active_skip or self._get_active_death_skip()
+        info = self.skip_banner_overlay.active_skip or self._get_active_death_skip()
         if not isinstance(info, DeathSkip):
             return
         self._lock_cancelled_death_skips.add(info.cancel_key)
@@ -1491,7 +1491,7 @@ class PlayerLockMixin:
         self._clear_skip_banner()
 
     def cancel_active_skip(self) -> str | None:
-        info = self.next_round_overlay.active_skip
+        info = self.skip_banner_overlay.active_skip
         if info is None:
             return None
         match info:
@@ -1515,7 +1515,7 @@ class PlayerLockMixin:
         return specs
 
     def skip_death_wait_now(self) -> bool:
-        info = self.next_round_overlay.active_skip or self._get_active_death_skip()
+        info = self.skip_banner_overlay.active_skip or self._get_active_death_skip()
         if info is None:
             return False
         match info:

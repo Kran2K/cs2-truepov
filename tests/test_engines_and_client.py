@@ -37,7 +37,7 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
                 return (200, {"ok": True, "action": payload.get("action")})
             return (404, {"ok": False, "error": "Not found"})
 
-        srv = http_server.start_gsi_server(
+        srv = http_server.start_local_http_server(
             sync,
             api_handler=api_handler,
             api_token="secret-tok",
@@ -158,6 +158,35 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
                 s.sendall(struct.pack("!BB", 0x88, 0x80) + mask)
                 op_c, _ = _ws_read_frame(s)
                 self.assertEqual(op_c, 0x8)
+            # Web overlay /setup returns 200, removed /builder returns 404, and canonical ?layers= filters work
+            with socket.create_connection(("127.0.0.1", wsrv.port), timeout=2.0) as s_http:
+                s_http.sendall(f"GET /setup HTTP/1.1\r\nHost: 127.0.0.1:{wsrv.port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+                self.assertIn(b"200 OK", s_http.recv(256))
+            with socket.create_connection(("127.0.0.1", wsrv.port), timeout=2.0) as s_http:
+                s_http.sendall(f"GET /builder HTTP/1.1\r\nHost: 127.0.0.1:{wsrv.port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+                self.assertIn(b"404 Not Found", s_http.recv(256))
+            with socket.create_connection(("127.0.0.1", wsrv.port), timeout=2.0) as s_f:
+                s_f.settimeout(2.0)
+                s_f.sendall(
+                    (
+                        f"GET /ws?layers=utility_hit,skip_banner,utility_chat HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{wsrv.port}\r\n"
+                        f"Origin: http://127.0.0.1:{wsrv.port}\r\n"
+                        f"Upgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\n"
+                        f"\r\n"
+                    ).encode("ascii")
+                )
+                hdr_f = b""
+                while b"\r\n\r\n" not in hdr_f:
+                    hdr_f += s_f.recv(1024)
+                self.assertIn(b"101 Switching Protocols", hdr_f)
+                _, _ = _ws_read_frame(s_f)  # initial frame
+                wsrv.publish_frame(1920, 1080, (1 << 0) | (1 << 3) | (1 << 5) | (1 << 6), {})
+                _, pf = _ws_read_frame(s_f)
+                _, _, vmask_f, _ = struct.unpack_from("<HHBB", pf, 0)
+                self.assertEqual(vmask_f, (1 << 3) | (1 << 5) | (1 << 6))
         finally:
             wsrv.stop()
 
@@ -176,10 +205,38 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # Presets roundtrip
+            # Presets roundtrip + automatic key migration on load
             p_file = root / "presets.json"
             launcher_core.save_presets_file(p_file, {"p1": {"overlay": {"rotate": False}}})
             self.assertEqual(launcher_core.load_presets_file(p_file), {"p1": {"overlay": {"rotate": False}}})
+
+            p_file.write_text(
+                json.dumps(
+                    {
+                        "legacy": {
+                            "overlay": {
+                                "flash_enabled": False,
+                                "next_round_scale": 1.2,
+                                "nade_chat_enabled": False,
+                                "utility_chat_enabled": True,
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            migrated_presets = launcher_core.load_presets_file(p_file)
+            self.assertEqual(
+                migrated_presets["legacy"]["overlay"],
+                {
+                    "utility_hit_enabled": False,
+                    "skip_banner_scale": 1.2,
+                    "utility_chat_enabled": True,
+                },
+            )
+            persisted_presets = json.loads(p_file.read_text(encoding="utf-8"))
+            self.assertNotIn("flash_enabled", persisted_presets["legacy"]["overlay"])
+            self.assertEqual(persisted_presets["legacy"]["overlay"]["skip_banner_scale"], 1.2)
 
             # GSI cfg install is idempotent
             cfg_dir = root / "game" / "csgo" / "cfg"
@@ -187,7 +244,7 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
             launcher_core.install_gsi_cfg(root)
             gsi_file = cfg_dir / "gamestate_integration_truepov.cfg"
             self.assertTrue(gsi_file.is_file())
-            self.assertIn(f"127.0.0.1:{config.GSI_PORT}", gsi_file.read_text(encoding="utf-8"))
+            self.assertIn(f"127.0.0.1:{config.LOCAL_HTTP_PORT}", gsi_file.read_text(encoding="utf-8"))
 
             # Demo staging falls back to slot 2 on PermissionError on slot 1
             src_dem = root / "match.dem"

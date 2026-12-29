@@ -40,10 +40,10 @@ from truepov.config import (
     MOD_ALT,
     MOD_CONTROL,
     MOD_SHIFT,
-    NADE_CHAT_MAX_ROWS,
-    NADE_CHAT_STYLE_SPECS,
     STRAFE_WIDTH_MAX,
     STRAFE_WIDTH_MIN,
+    UTILITY_CHAT_MAX_ROWS,
+    UTILITY_CHAT_STYLE_SPECS,
     VK_TAB,
     VOICE_MAX_ROWS,
     VOICE_PLAYER_RGB,
@@ -55,9 +55,9 @@ from truepov.models import (
     DeathSkip,
     FinalRoundPause,
     HalftimeSkip,
-    NadeChatMessage,
     SaveSkip,
     SkipBanner,
+    UtilityChatMessage,
     UtilityHitCard,
     VoiceSpeaker,
     lerp,
@@ -74,12 +74,12 @@ from truepov.win32 import (
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
-    from truepov.settings_window import RadarSettingsWindow
+    from truepov.settings_window import OverlaySettingsWindow
 
 CS_COLORS: dict[str, QColor] = {k: QColor(*rgb) for k, rgb in CS_COLOR_RGB.items()}
 VOICE_PLAYER_COLORS: dict[str, QColor] = {k: QColor(*rgb) for k, rgb in VOICE_PLAYER_RGB.items()}
-NADE_CHAT_STYLES: dict[str, tuple[str, QColor]] = {
-    k: (label, QColor(*rgb)) for k, (label, rgb) in NADE_CHAT_STYLE_SPECS.items()
+UTILITY_CHAT_STYLES: dict[str, tuple[str, QColor]] = {
+    k: (label, QColor(*rgb)) for k, (label, rgb) in UTILITY_CHAT_STYLE_SPECS.items()
 }
 HUD_COLOR_PRESETS: list[tuple[int, str, QColor | None]] = [
     (cid, label, QColor(*rgb) if rgb is not None else None) for cid, label, rgb in HUD_COLOR_PRESET_SPECS
@@ -161,7 +161,7 @@ def _make_hud_swatch_icon(color_id: int, color: QColor | None) -> QIcon:
 
 
 class _HotkeyButton(QPushButton):
-    def __init__(self, settings_win: "RadarSettingsWindow", cfg_key: str):
+    def __init__(self, settings_win: "OverlaySettingsWindow", cfg_key: str):
         super().__init__()
         self.settings_win = settings_win
         self.cfg_key = cfg_key
@@ -314,19 +314,19 @@ class _DraggableHudOverlay(QWidget):
         if self.x() != px or self.y() != py:
             self.move(px, py)
 
-    def sync_calib_mode(self, calib: bool):
+    def sync_edit_mode(self, edit: bool):
         was_visible = self.isVisible()
-        if not calib:
+        if not edit:
             self._clear_drag_state()
-        self.setWindowFlag(Qt.WindowTransparentForInput, not calib)
-        if calib:
+        self.setWindowFlag(Qt.WindowTransparentForInput, not edit)
+        if edit:
             self.setCursor(Qt.SizeAllCursor)
         else:
             self.unsetCursor()
         if not self.is_enabled():
             self.hide()
             return
-        if calib:
+        if edit:
             self.update_placement(find_cs2_client_rect())
             self.show()
             _apply_win32_overlay_styles(int(self.winId()), click_through=False)
@@ -342,18 +342,18 @@ class _DraggableHudOverlay(QWidget):
         margin = max(20.0, 20.0 * self._scale())
         return pos.x() >= self.width() - margin and pos.y() >= self.height() - margin
 
-    def _update_calib_cursor(self, pos: QPointF):
-        if not self.overlay.calib_mode:
+    def _update_edit_cursor(self, pos: QPointF):
+        if not self.overlay.edit_mode:
             return
         self.setCursor(Qt.SizeFDiagCursor if self._is_in_resize_zone(pos) else Qt.SizeAllCursor)
 
     def enterEvent(self, event):
-        if self.overlay.calib_mode:
-            self._update_calib_cursor(event.position())
+        if self.overlay.edit_mode:
+            self._update_edit_cursor(event.position())
         super().enterEvent(event)
 
     def mousePressEvent(self, event):
-        if self.overlay.calib_mode and event.button() == Qt.LeftButton:
+        if self.overlay.edit_mode and event.button() == Qt.LeftButton:
             self._drag_ref_rect = self._ref_rect()
             if self._is_in_resize_zone(event.position()):
                 self._drag_mode = "resize"
@@ -365,12 +365,12 @@ class _DraggableHudOverlay(QWidget):
                 self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, event):
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             self._clear_drag_state()
             return
         if self._drag_mode is not None and not (event.buttons() & Qt.LeftButton):
             self._clear_drag_state()
-            self._update_calib_cursor(event.position())
+            self._update_edit_cursor(event.position())
             return
         if self._drag_mode == "move" and self._drag_origin is not None:
             cx, cy, cw, ch = self._drag_ref_rect or self._ref_rect()
@@ -387,7 +387,7 @@ class _DraggableHudOverlay(QWidget):
             ds = dx_s if abs(dx_s) >= abs(dy_s) else dy_s
             self._set_scale(self._resize_start_scale + ds)
         else:
-            self._update_calib_cursor(event.position())
+            self._update_edit_cursor(event.position())
 
     def _set_scale(self, raw_scale: float):
         self.overlay.cfg[self.SCALE_KEY] = max(0.50, min(1.80, round(raw_scale, 2)))
@@ -401,8 +401,8 @@ class _DraggableHudOverlay(QWidget):
             self._clear_drag_state()
             if had_drag:
                 self.overlay._save_cfg_debounced()
-        if self.overlay.calib_mode:
-            self._update_calib_cursor(event.position())
+        if self.overlay.edit_mode:
+            self._update_edit_cursor(event.position())
 
     def focusOutEvent(self, event):
         self._clear_drag_state()
@@ -413,7 +413,7 @@ class _DraggableHudOverlay(QWidget):
         super().hideEvent(event)
 
     def wheelEvent(self, event):
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             return
         dy = event.angleDelta().y()
         if dy == 0:
@@ -457,7 +457,7 @@ class _DraggableHudOverlay(QWidget):
         painter.drawText(s_rect, align, text)
         painter.restore()
 
-    def _draw_calib_chrome(
+    def _draw_edit_chrome(
         self,
         painter: QPainter,
         s: float,
@@ -465,7 +465,7 @@ class _DraggableHudOverlay(QWidget):
         title_align: Qt.AlignmentFlag = Qt.AlignHCenter | Qt.AlignTop,
         title_pill: bool = False,
     ):
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             return
         w = self._logical_width()
         h = self._logical_height()
@@ -699,7 +699,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 
     def paintEvent(self, event):
         tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.calib_mode:
+        if tab_held and not self.overlay.edit_mode:
             return
 
         style = self._style()
@@ -740,14 +740,14 @@ class KeystrokeOverlay(_DraggableHudOverlay):
                 s,
             )
 
-        if self.overlay.calib_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
+        if self.overlay.edit_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
             pill = QRectF(4.0, self._logical_height() - 14.0, 58.0, 12.0)
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(18, 20, 24, 215))
             painter.drawRoundedRect(pill, 3.0, 3.0)
             self._draw_hud_text(painter, pill, Qt.AlignCenter, "No key data", 7.5, QFont.Normal, QColor("#e5a95c"), s)
 
-        self._draw_calib_chrome(
+        self._draw_edit_chrome(
             painter,
             s,
             title_rect=QRectF(w_log - 62.0, 3.0, 58.0, 12.5),
@@ -800,8 +800,8 @@ class StrafeOverlay(_DraggableHudOverlay):
         margin = max(12.0, 10.0 * self._scale())
         return pos.x() <= margin
 
-    def _update_calib_cursor(self, pos: QPointF):
-        if not self.overlay.calib_mode:
+    def _update_edit_cursor(self, pos: QPointF):
+        if not self.overlay.edit_mode:
             return
         if self._is_in_resize_zone(pos):
             self.setCursor(Qt.SizeFDiagCursor)
@@ -811,7 +811,7 @@ class StrafeOverlay(_DraggableHudOverlay):
             self.setCursor(Qt.SizeAllCursor)
 
     def mousePressEvent(self, event):
-        if self.overlay.calib_mode and event.button() == Qt.LeftButton:
+        if self.overlay.edit_mode and event.button() == Qt.LeftButton:
             pos = event.position()
             self._drag_ref_rect = self._ref_rect()
             if self._is_in_resize_zone(pos):
@@ -833,12 +833,12 @@ class StrafeOverlay(_DraggableHudOverlay):
         self.apply_scale()
 
     def mouseMoveEvent(self, event):
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             self._clear_drag_state()
             return
         if self._drag_mode is not None and not (event.buttons() & Qt.LeftButton):
             self._clear_drag_state()
-            self._update_calib_cursor(event.position())
+            self._update_edit_cursor(event.position())
             return
         if self._drag_mode == "resize_w_right" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
@@ -855,7 +855,7 @@ class StrafeOverlay(_DraggableHudOverlay):
             self.overlay.settings_win.refresh_labels()
             self.update()
         elif self._drag_mode is None:
-            self._update_calib_cursor(event.position())
+            self._update_edit_cursor(event.position())
         else:
             super().mouseMoveEvent(event)
 
@@ -1128,7 +1128,7 @@ class StrafeOverlay(_DraggableHudOverlay):
             gx = g_x + g_w * frac_g
             painter.drawLine(QPointF(gx, g_y), QPointF(gx, ad_y))
 
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             th_right_y = th_pts[-1].y()
             self._draw_hud_text(
                 painter,
@@ -1291,8 +1291,8 @@ class StrafeOverlay(_DraggableHudOverlay):
     def _draw_marker_legend(self, painter: QPainter, s: float, w_log: float) -> float | None:
         sep_x = w_log - 54.0
         right_x = sep_x - 6.0
-        min_left = 132.0 if self.overlay.calib_mode else 90.0
-        min_left_compact = 132.0 if self.overlay.calib_mode else 88.0
+        min_left = 132.0 if self.overlay.edit_mode else 90.0
+        min_left_compact = 132.0 if self.overlay.edit_mode else 88.0
 
         tiers = [
             ([("hit", "Hit", 4.6), ("kill", "Kill", 5.6), ("tag", "Tagged", 5.8)], 8.5, 2.5, 6.5, min_left),
@@ -1381,7 +1381,7 @@ class StrafeOverlay(_DraggableHudOverlay):
 
     def paintEvent(self, event):
         tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.calib_mode:
+        if tab_held and not self.overlay.edit_mode:
             return
 
         painter = QPainter(self)
@@ -1408,7 +1408,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         self._draw_hud_text(painter, QRectF(6.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 14.5, QFont.DemiBold, spd_col, s)
         self._draw_hud_text(painter, QRectF(41.0, 7.0, 24.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, "u/s", 9.5, QFont.Normal, QColor("#9aa4b2"), s)
 
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             self._draw_hud_text(
                 painter,
                 QRectF(68.0, 7.0, 52.0, 16.0),
@@ -1436,7 +1436,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         else:
             self._paint_gauge_body(painter, w_log, thresh_spd)
 
-        if self.overlay.calib_mode:
+        if self.overlay.edit_mode:
             pill_y = (card_h - 18.0) * 0.36
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(138, 178, 224, 190))
@@ -1444,10 +1444,10 @@ class StrafeOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(QRectF(w_log - 4.2, pill_y, 2.4, 16.0), 1.2, 1.2)
 
         title_rect = QRectF(68.0, 2.0, max(60.0, w_log - 122.0), 12.0)
-        if self.overlay.calib_mode and legend_left is not None and (title_rect.right() + 4.0) > legend_left:
+        if self.overlay.edit_mode and legend_left is not None and (title_rect.right() + 4.0) > legend_left:
             title_rect = QRectF(64.0, 2.0, max(54.0, (legend_left - 4.0) - 64.0), 12.0)
 
-        self._draw_calib_chrome(
+        self._draw_edit_chrome(
             painter,
             s,
             title_rect=title_rect,
@@ -1458,10 +1458,10 @@ class StrafeOverlay(_DraggableHudOverlay):
 class UtilityHitOverlay(_DraggableHudOverlay):
     BASE_W = 192
     BASE_H = 138
-    REL_X_KEY = "flash_rel_x"
-    REL_Y_KEY = "flash_rel_y"
-    SCALE_KEY = "flash_scale"
-    ENABLED_KEY = "flash_enabled"
+    REL_X_KEY = "utility_hit_rel_x"
+    REL_Y_KEY = "utility_hit_rel_y"
+    SCALE_KEY = "utility_hit_scale"
+    ENABLED_KEY = "utility_hit_enabled"
     HUD_TITLE = "Utility Hit"
 
     def __init__(self, overlay: "TruePovOverlay"):
@@ -1627,7 +1627,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             elif is_burning:
                 pulse = (
                     0.84 + 0.16 * abs(math.sin(time.monotonic() * 7.5))
-                    if (self.overlay._is_playing and not self.overlay.calib_mode)
+                    if (self.overlay._is_playing and not self.overlay.edit_mode)
                     else 1.0
                 )
                 bar_a = max(20, min(255, int(round(240 * fade_alpha * pulse))))
@@ -1641,12 +1641,12 @@ class UtilityHitOverlay(_DraggableHudOverlay):
 
     def paintEvent(self, event):
         tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.calib_mode:
+        if tab_held and not self.overlay.edit_mode:
             return
 
         cards = self.active_hits
         if not cards:
-            if not self.overlay.calib_mode:
+            if not self.overlay.edit_mode:
                 return
             cards = [
                 UtilityHitCard("flash", 0, 2, 3.4, 0.68, 1.0, 0, False),
@@ -1667,7 +1667,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             cy = bottom_y - card_h - idx * (card_h + card_gap)
             self._draw_utility_card(painter, s, cy, card_h, card_info)
 
-        self._draw_calib_chrome(
+        self._draw_edit_chrome(
             painter,
             s,
             title_rect=QRectF(4.0, 1.5, 56.0, 11.5),
@@ -1676,13 +1676,13 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         )
 
 
-class NextRoundOverlay(_DraggableHudOverlay):
+class SkipBannerOverlay(_DraggableHudOverlay):
     BASE_W = 200
     BASE_H = 54
-    REL_X_KEY = "next_round_rel_x"
-    REL_Y_KEY = "next_round_rel_y"
-    SCALE_KEY = "next_round_scale"
-    ENABLED_KEY = "next_round_enabled"
+    REL_X_KEY = "skip_banner_rel_x"
+    REL_Y_KEY = "skip_banner_rel_y"
+    SCALE_KEY = "skip_banner_scale"
+    ENABLED_KEY = "skip_banner_enabled"
     HUD_TITLE = ""
 
     def __init__(self, overlay: "TruePovOverlay"):
@@ -1692,16 +1692,16 @@ class NextRoundOverlay(_DraggableHudOverlay):
         self.setWindowFlag(Qt.WindowTransparentForInput, False)
         self.setCursor(Qt.PointingHandCursor)
 
-    def sync_calib_mode(self, calib: bool):
-        if not calib:
+    def sync_edit_mode(self, edit_mode: bool):
+        if not edit_mode:
             self._clear_drag_state()
         self._hovered = False
         self.setWindowFlag(Qt.WindowTransparentForInput, False)
-        self.setCursor(Qt.SizeAllCursor if calib else Qt.PointingHandCursor)
+        self.setCursor(Qt.SizeAllCursor if edit_mode else Qt.PointingHandCursor)
         if not self.is_enabled():
             self.hide()
             return
-        if calib:
+        if edit_mode:
             self.update_placement(find_cs2_client_rect())
             self.show()
             _apply_win32_overlay_styles(int(self.winId()), click_through=False, no_activate=False)
@@ -1719,7 +1719,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
     def enterEvent(self, event):
         self._hovered = True
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             self.setCursor(Qt.PointingHandCursor)
         self.update()
         super().enterEvent(event)
@@ -1730,19 +1730,19 @@ class NextRoundOverlay(_DraggableHudOverlay):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
-        if self.overlay.calib_mode:
+        if self.overlay.edit_mode:
             super().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
             self.overlay.cancel_active_skip()
 
     def mouseMoveEvent(self, event):
-        if self.overlay.calib_mode:
+        if self.overlay.edit_mode:
             super().mouseMoveEvent(event)
         else:
             self.setCursor(Qt.PointingHandCursor)
 
     def nativeEvent(self, eventType, message):
-        if not self.overlay.calib_mode:
+        if not self.overlay.edit_mode:
             msg = _extract_win32_msg(eventType, message)
             if msg is not None and msg.message == WM_MOUSEACTIVATE:
                 return (True, MA_NOACTIVATE)
@@ -1750,19 +1750,19 @@ class NextRoundOverlay(_DraggableHudOverlay):
 
     def paintEvent(self, event):
         tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.calib_mode:
+        if tab_held and not self.overlay.edit_mode:
             return
 
         info = self.active_skip
         if info is None:
-            if not self.overlay.calib_mode:
+            if not self.overlay.edit_mode:
                 return
             info = DeathSkip(1, 0, 0.38, 1.9, 3.0, "Next Round", (0, 0), 1.0)
 
         progress = info.progress
         rem_sec = info.remaining_sec
         label = info.label
-        draw_alpha = 1.0 if self.overlay.calib_mode else max(0.0, min(1.0, float(info.fade_alpha)))
+        draw_alpha = 1.0 if self.overlay.edit_mode else max(0.0, min(1.0, float(info.fade_alpha)))
         if draw_alpha <= 0.01:
             return
 
@@ -1779,7 +1779,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
         hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
         bg_alpha = max(30, min(240, int(round(255 * hud_alpha))))
         bd_alpha = min(230, bg_alpha + 45)
-        hovered = self._hovered and not self.overlay.calib_mode
+        hovered = self._hovered and not self.overlay.edit_mode
 
         card = QRectF(1.0, 1.0, self.BASE_W - 2.0, self.BASE_H - 2.0)
 
@@ -1843,7 +1843,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             case _:
                 assert_never(info)
 
-        sub_max_w = (self.BASE_W - 50.0) if self.overlay.calib_mode else (self.BASE_W - 36.0)
+        sub_max_w = (self.BASE_W - 50.0) if self.overlay.edit_mode else (self.BASE_W - 36.0)
         if eyebrow is not None:
             self._draw_hud_text(
                 painter,
@@ -1895,7 +1895,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
         )
         painter.restore()
 
-        self._draw_calib_chrome(painter, s)
+        self._draw_edit_chrome(painter, s)
 
 
 class VoiceOverlay(_DraggableHudOverlay):
@@ -1915,7 +1915,7 @@ class VoiceOverlay(_DraggableHudOverlay):
         return bool(self.overlay.cfg.get("voice_hud_enabled", True)) and str(self.overlay.cfg.get("voice_mode", "team")) != "off"
 
     def _logical_height(self) -> float:
-        if self.overlay.calib_mode:
+        if self.overlay.edit_mode:
             return float(self.BASE_H)
         rows = min(VOICE_MAX_ROWS, len(self.active_speakers))
         return max(float(self.BASE_H), rows * 24.0 + 12.0)
@@ -2059,12 +2059,12 @@ class VoiceOverlay(_DraggableHudOverlay):
 
     def paintEvent(self, event):
         tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.calib_mode:
+        if tab_held and not self.overlay.edit_mode:
             return
 
         speakers = self.active_speakers
         if not speakers:
-            if not self.overlay.calib_mode:
+            if not self.overlay.edit_mode:
                 return
             speakers = [
                 VoiceSpeaker(0, "You", 3, VOICE_PLAYER_RGB["blue"], True, True, 1.0, False, 0.0, "Long A"),
@@ -2103,7 +2103,7 @@ class VoiceOverlay(_DraggableHudOverlay):
         badge_font.setStyleStrategy(QFont.PreferAntialias)
         badge_fm = QFontMetricsF(badge_font)
 
-        max_rows = 5 if self.overlay.calib_mode else VOICE_MAX_ROWS
+        max_rows = 5 if self.overlay.edit_mode else VOICE_MAX_ROWS
         for idx, spk in enumerate(speakers[:max_rows]):
             p_idx = spk.player_idx
             name = spk.name
@@ -2167,7 +2167,7 @@ class VoiceOverlay(_DraggableHudOverlay):
 
             wave_pulse = (
                 0.70 + 0.30 * abs(math.sin(now * 6.5 + p_idx * 1.3))
-                if (self.overlay._is_playing and not self.overlay.calib_mode)
+                if (self.overlay._is_playing and not self.overlay.edit_mode)
                 else 1.0
             )
             spk_col = QColor(225, 86, 86) if is_reaction else QColor(255, 255, 255)
@@ -2261,7 +2261,7 @@ class VoiceOverlay(_DraggableHudOverlay):
                     tight_vcenter=True,
                 )
 
-        if self.overlay.calib_mode and not self.overlay.has_voice:
+        if self.overlay.edit_mode and not self.overlay.has_voice:
             self._draw_hud_text(
                 painter,
                 QRectF(self.BASE_W - 108.0, 2.0, 102.0, 14.0),
@@ -2273,7 +2273,7 @@ class VoiceOverlay(_DraggableHudOverlay):
                 s,
             )
 
-        self._draw_calib_chrome(
+        self._draw_edit_chrome(
             painter,
             s,
             title_rect=QRectF(4.0, 3.0, 58.0, 13.0),
@@ -2282,32 +2282,32 @@ class VoiceOverlay(_DraggableHudOverlay):
         )
 
 
-class NadeChatOverlay(_DraggableHudOverlay):
+class UtilityChatOverlay(_DraggableHudOverlay):
     BASE_W = 360
     BASE_H = 148
-    REL_X_KEY = "nade_chat_rel_x"
-    REL_Y_KEY = "nade_chat_rel_y"
-    SCALE_KEY = "nade_chat_scale"
-    ENABLED_KEY = "nade_chat_enabled"
+    REL_X_KEY = "utility_chat_rel_x"
+    REL_Y_KEY = "utility_chat_rel_y"
+    SCALE_KEY = "utility_chat_scale"
+    ENABLED_KEY = "utility_chat_enabled"
     HUD_TITLE = "Utility Chat"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        self.active_messages: list[NadeChatMessage] = []
+        self.active_messages: list[UtilityChatMessage] = []
         super().__init__(overlay)
 
     def paintEvent(self, event):
         tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.calib_mode:
+        if tab_held and not self.overlay.edit_mode:
             return
 
         msgs = self.active_messages
         if not msgs:
-            if not self.overlay.calib_mode:
+            if not self.overlay.edit_mode:
                 return
             msgs = [
-                NadeChatMessage(3, VOICE_PLAYER_RGB["blue"], "Player", "inc", 1.0, "Long A"),
-                NadeChatMessage(3, VOICE_PLAYER_RGB["yellow"], "Teammate", "flash", 1.0, "Under A"),
-                NadeChatMessage(3, VOICE_PLAYER_RGB["green"], "Teammate", "he", 1.0, "Bombsite B"),
+                UtilityChatMessage(3, VOICE_PLAYER_RGB["blue"], "Player", "inc", 1.0, "Long A"),
+                UtilityChatMessage(3, VOICE_PLAYER_RGB["yellow"], "Teammate", "flash", 1.0, "Under A"),
+                UtilityChatMessage(3, VOICE_PLAYER_RGB["green"], "Teammate", "he", 1.0, "Bombsite B"),
             ]
 
         painter = QPainter(self)
@@ -2345,7 +2345,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
             painter.setPen(col)
             painter.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, txt)
 
-        n_msgs = min(NADE_CHAT_MAX_ROWS, len(msgs))
+        n_msgs = min(UTILITY_CHAT_MAX_ROWS, len(msgs))
         shown = msgs[-n_msgs:]
         for idx, msg in enumerate(reversed(shown)):
             team_num = msg.team_num
@@ -2362,7 +2362,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
             sh_col = QColor(0, 0, 0, max(5, int(round(215 * alpha))))
             team_tag = "[CT]" if team_num == 3 else "[T]"
             team_col = QColor(154, 194, 236, a255) if team_num == 3 else QColor(232, 196, 118, a255)
-            nade_txt, nade_base = NADE_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
+            nade_txt, nade_base = UTILITY_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
             nade_col = QColor(nade_base.red(), nade_base.green(), nade_base.blue(), a255)
             place_txt = f" @{place}" if place else ""
             place_col = QColor(118, 224, 104, a255)
@@ -2407,7 +2407,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
 
         painter.restore()
 
-        self._draw_calib_chrome(
+        self._draw_edit_chrome(
             painter,
             s,
             title_rect=QRectF(4.0, 3.0, 62.0, 13.0),

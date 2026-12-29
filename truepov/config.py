@@ -18,7 +18,7 @@ def get_app_dir() -> Path:
 
 BASE_DIR = get_app_dir()
 MAPS_DIR = BASE_DIR / "maps"
-GSI_PORT = 8766
+LOCAL_HTTP_PORT = 8766
 WEB_OVERLAY_FPS = 60.0
 NETCON_HOST = "127.0.0.1"
 NETCON_PORT = 2121
@@ -119,15 +119,15 @@ DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
     "strafe_rel_y": 0.855,
     "strafe_scale": 1.00,
     "strafe_width": STRAFE_WIDTH_DEFAULT,
-    "flash_rel_x": 0.450,
-    "flash_rel_y": 0.695,
-    "flash_scale": 1.00,
-    "next_round_rel_x": 0.830,
-    "next_round_rel_y": 0.875,
-    "next_round_scale": 1.00,
-    "nade_chat_rel_x": 0.014,
-    "nade_chat_rel_y": 0.835,
-    "nade_chat_scale": 1.00,
+    "utility_hit_rel_x": 0.450,
+    "utility_hit_rel_y": 0.695,
+    "utility_hit_scale": 1.00,
+    "skip_banner_rel_x": 0.830,
+    "skip_banner_rel_y": 0.875,
+    "skip_banner_scale": 1.00,
+    "utility_chat_rel_x": 0.014,
+    "utility_chat_rel_y": 0.835,
+    "utility_chat_scale": 1.00,
     "voice_rel_x": 0.014,
     "voice_rel_y": 0.690,
     "voice_scale": 1.00,
@@ -146,11 +146,11 @@ VOICE_PLAYER_RGB: dict[str, tuple[int, int, int]] = {
     "orange": (255, 166, 62),
     "gray": (218, 224, 232),
 }
-NADE_CHAT_FADE_IN_SEC = 0.5
-NADE_CHAT_HOLD_SEC = 14.0
-NADE_CHAT_FADE_OUT_END_SEC = 15.0
-NADE_CHAT_MAX_ROWS = 8
-NADE_CHAT_STYLE_SPECS: dict[str, tuple[str, tuple[int, int, int]]] = {
+UTILITY_CHAT_FADE_IN_SEC = 0.5
+UTILITY_CHAT_HOLD_SEC = 14.0
+UTILITY_CHAT_FADE_OUT_END_SEC = 15.0
+UTILITY_CHAT_MAX_ROWS = 8
+UTILITY_CHAT_STYLE_SPECS: dict[str, tuple[str, tuple[int, int, int]]] = {
     "he": ("HE Grenade!", (235, 78, 78)),
     "flash": ("Flashbang!", (118, 168, 232)),
     "smoke": ("Smoke!", (206, 224, 198)),
@@ -344,9 +344,9 @@ DEFAULT_OVERLAY_CFG: dict[str, object] = {
     "strafe_window_sec": STRAFE_TIME_DEFAULT,
     "radar_utility": False,
     "radar_elev_arrows": False,
-    "flash_enabled": True,
-    "next_round_enabled": True,
-    "nade_chat_enabled": True,
+    "utility_hit_enabled": True,
+    "skip_banner_enabled": True,
+    "utility_chat_enabled": True,
     "voice_mode": "team",
     "voice_hud_enabled": True,
     "voice_enemy_reaction": False,
@@ -369,15 +369,15 @@ _OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
     "strafe_rel_x": (-0.5, 1.5, None),
     "strafe_rel_y": (-0.5, 1.5, None),
     "strafe_scale": (0.50, 1.80, 2),
-    "flash_rel_x": (-0.5, 1.5, None),
-    "flash_rel_y": (-0.5, 1.5, None),
-    "flash_scale": (0.50, 1.80, 2),
-    "next_round_rel_x": (-0.5, 1.5, None),
-    "next_round_rel_y": (-0.5, 1.5, None),
-    "next_round_scale": (0.50, 1.80, 2),
-    "nade_chat_rel_x": (-0.5, 1.5, None),
-    "nade_chat_rel_y": (-0.5, 1.5, None),
-    "nade_chat_scale": (0.50, 1.80, 2),
+    "utility_hit_rel_x": (-0.5, 1.5, None),
+    "utility_hit_rel_y": (-0.5, 1.5, None),
+    "utility_hit_scale": (0.50, 1.80, 2),
+    "skip_banner_rel_x": (-0.5, 1.5, None),
+    "skip_banner_rel_y": (-0.5, 1.5, None),
+    "skip_banner_scale": (0.50, 1.80, 2),
+    "utility_chat_rel_x": (-0.5, 1.5, None),
+    "utility_chat_rel_y": (-0.5, 1.5, None),
+    "utility_chat_scale": (0.50, 1.80, 2),
     "voice_rel_x": (-0.5, 1.5, None),
     "voice_rel_y": (-0.5, 1.5, None),
     "voice_scale": (0.50, 1.80, 2),
@@ -406,9 +406,9 @@ _OVERLAY_BOOL_KEYS: tuple[str, ...] = (
     "radar_elev_arrows",
     "keys_enabled",
     "strafe_enabled",
-    "flash_enabled",
-    "next_round_enabled",
-    "nade_chat_enabled",
+    "utility_hit_enabled",
+    "skip_banner_enabled",
+    "utility_chat_enabled",
     "voice_hud_enabled",
     "voice_enemy_reaction",
     "player_lock_save_skip",
@@ -423,6 +423,35 @@ _OVERLAY_STR_ENUMS: dict[str, tuple[str, ...]] = {
 }
 
 _OVERLAY_HOTKEY_KEYS: tuple[str, ...] = ("key_enemies", "key_settings")
+
+_OVERLAY_KEY_MIGRATIONS: dict[str, str] = {
+    "flash_enabled": "utility_hit_enabled",
+    "flash_rel_x": "utility_hit_rel_x",
+    "flash_rel_y": "utility_hit_rel_y",
+    "flash_scale": "utility_hit_scale",
+    "next_round_enabled": "skip_banner_enabled",
+    "next_round_rel_x": "skip_banner_rel_x",
+    "next_round_rel_y": "skip_banner_rel_y",
+    "next_round_scale": "skip_banner_scale",
+    "nade_chat_enabled": "utility_chat_enabled",
+    "nade_chat_rel_x": "utility_chat_rel_x",
+    "nade_chat_rel_y": "utility_chat_rel_y",
+    "nade_chat_scale": "utility_chat_scale",
+}
+
+
+def migrate_overlay_cfg_keys(raw: dict) -> tuple[dict, bool]:
+    if not isinstance(raw, dict):
+        return ({}, False)
+    migrated = dict(raw)
+    changed = False
+    for old_key, new_key in _OVERLAY_KEY_MIGRATIONS.items():
+        if old_key in migrated:
+            old_val = migrated.pop(old_key)
+            if new_key not in migrated:
+                migrated[new_key] = old_val
+            changed = True
+    return (migrated, changed)
 
 _MAX_API_BODY_BYTES = 1 * 1024 * 1024
 _MAX_GSI_BODY_BYTES = 4 * 1024 * 1024
@@ -489,7 +518,8 @@ def _is_safe_global_hotkey(mods: int, vk: int) -> bool:
 def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
     cfg: dict[str, object] = dict(DEFAULT_OVERLAY_CFG)
     if isinstance(raw, dict):
-        for k, v in raw.items():
+        migrated, _ = migrate_overlay_cfg_keys(raw)
+        for k, v in migrated.items():
             if k in cfg:
                 cfg[k] = v
     for k, (lo, hi, dec) in _OVERLAY_FLOAT_BOUNDS.items():
@@ -563,14 +593,24 @@ def resolve_player_record(players: list[dict], query: str) -> dict | None:
     return None
 
 
-def load_overlay_cfg_file() -> dict[str, object]:
+def load_overlay_cfg_file(config_path: Path | None = None) -> dict[str, object]:
+    target = CONFIG_PATH if config_path is None else config_path
     raw = None
-    if CONFIG_PATH.exists():
+    migrated_disk = False
+    if target.exists():
         try:
-            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8"))
         except Exception:
             raw = None
-    return normalize_overlay_cfg(raw)
+    if isinstance(raw, dict):
+        raw, migrated_disk = migrate_overlay_cfg_keys(raw)
+    cfg = normalize_overlay_cfg(raw)
+    if migrated_disk:
+        try:
+            atomic_write_text(target, json.dumps(cfg, indent=2))
+        except OSError:
+            pass
+    return cfg
 
 
 def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
@@ -605,6 +645,9 @@ def validate_overlay_cfg_updates(
     if not isinstance(updates, dict):
         return (clean, ["Overlay updates must be a JSON object."])
     for k, val in updates.items():
+        if k in _OVERLAY_KEY_MIGRATIONS:
+            errors.append(f"Setting '{k}' was renamed to '{_OVERLAY_KEY_MIGRATIONS[k]}'.")
+            continue
         if k not in DEFAULT_OVERLAY_CFG:
             errors.append(f"Unknown overlay setting: {k}")
             continue

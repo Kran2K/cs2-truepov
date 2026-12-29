@@ -10,7 +10,7 @@ from truepov_overlay import (
     DEFAULT_OVERLAY_CFG,
     DeathSkip,
     FinalRoundPause,
-    GSIHandler,
+    LocalHttpHandler,
     LockRoundEntry,
     STEAMID64_BASE,
     SyncState,
@@ -26,7 +26,7 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     ov.netcon.send_cmd.return_value = netcon_ok
     ov.netcon.set_voice_indices.return_value = netcon_ok
     ov._is_preview = False
-    ov.calib_mode = False
+    ov.edit_mode = False
     ov.tickrate = 64.0
     ov._ticks_per_frame = 1.0
     ov.exact_frame = 0.0
@@ -124,9 +124,9 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     ov._lock_last_mode_ts = 0.0
     ov._lock_spec_attempt = 0
     ov._last_jump_status = ""
-    ov.next_round_overlay = mock.Mock()
-    ov.next_round_overlay.active_skip = None
-    ov.next_round_overlay.isVisible.return_value = False
+    ov.skip_banner_overlay = mock.Mock()
+    ov.skip_banner_overlay.active_skip = None
+    ov.skip_banner_overlay.isVisible.return_value = False
     ov._update_last_seen_and_deaths = mock.Mock()
     ov._sync_voice_cvars = mock.Mock()
     ov._refresh_hud_overlays = mock.Mock()
@@ -137,20 +137,20 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
 class LockAndSyncTests(unittest.TestCase):
     def test_skip_death_wait_now_pauses_on_match_end_pause_instead_of_rewinding(self):
         ov = _make_stub_overlay(netcon_ok=True)
-        ov.next_round_overlay.active_skip = FinalRoundPause(1, 1600, 0.5, 1.5, 3.0, "Pausing Demo", 1.0)
+        ov.skip_banner_overlay.active_skip = FinalRoundPause(1, 1600, 0.5, 1.5, 3.0, "Pausing Demo", 1.0)
         ok = ov.skip_death_wait_now()
         self.assertTrue(ok)
         ov.netcon.send_cmd.assert_called_once_with("demo_pause")
         self.assertTrue(ov._lock_final_paused)
-        self.assertIsNone(ov.next_round_overlay.active_skip)
+        self.assertIsNone(ov.skip_banner_overlay.active_skip)
 
     def test_skip_death_wait_now_returns_false_and_preserves_state_when_disconnected(self):
         ov = _make_stub_overlay(netcon_ok=False)
-        ov.next_round_overlay.active_skip = DeathSkip(1, 1200, 0.5, 1.5, 3.0, "Next Round", (0, 500), 1.0)
+        ov.skip_banner_overlay.active_skip = DeathSkip(1, 1200, 0.5, 1.5, 3.0, "Next Round", (0, 500), 1.0)
         ok = ov.skip_death_wait_now()
         self.assertFalse(ok)
         self.assertIsNone(ov._lock_auto_jumped_target)
-        self.assertIsNotNone(ov.next_round_overlay.active_skip)
+        self.assertIsNotNone(ov.skip_banner_overlay.active_skip)
 
     def test_set_player_lock_false_preserves_delay_round_lead_and_halftime_cancellations(self):
         ov = _make_stub_overlay(netcon_ok=True)
@@ -212,9 +212,9 @@ class LockAndSyncTests(unittest.TestCase):
         ov.netcon.send_cmd.assert_not_called()
 
     def test_parse_vec3_and_trueview_live_lead_reject_nan(self):
-        self.assertIsNone(GSIHandler._parse_vec3("nan, 10.0, 0.0"))
-        self.assertIsNone(GSIHandler._parse_vec3("10.0, inf, 0.0"))
-        self.assertEqual(GSIHandler._parse_vec3("10.24, -5.66, 1.0"), (10.2, -5.7, 1.0))
+        self.assertIsNone(LocalHttpHandler._parse_vec3("nan, 10.0, 0.0"))
+        self.assertIsNone(LocalHttpHandler._parse_vec3("10.0, inf, 0.0"))
+        self.assertEqual(LocalHttpHandler._parse_vec3("10.24, -5.66, 1.0"), (10.2, -5.7, 1.0))
 
         ov = _make_stub_overlay(netcon_ok=True)
         sid = ov.players[0]["steamid"]

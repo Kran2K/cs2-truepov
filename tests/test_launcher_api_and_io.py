@@ -33,7 +33,7 @@ class _FakeSettingsWin:
 class _FakeOverlay:
     def __init__(self):
         self._last_jump_status = ""
-        self.next_round_overlay = _FakeSkipOverlay(None)
+        self.skip_banner_overlay = _FakeSkipOverlay(None)
         self.settings_win = _FakeSettingsWin()
         self.jump_round_result = None
         self.jump_kill_result = None
@@ -207,7 +207,7 @@ class LauncherApiAndIoTests(unittest.TestCase):
         code, body = lw._ctl_skip_now(win, "skip_now", {})
         self.assertEqual((code, body), (200, {"ok": True, "skipped": False}))
 
-        ov.next_round_overlay.active_skip = truepov_overlay.DeathSkip(
+        ov.skip_banner_overlay.active_skip = truepov_overlay.DeathSkip(
             2, 1000, 0.5, 3.0, 5.0, "Next Round", (1, 900), 1.0
         )
         ov.skip_death_wait_ok = False
@@ -218,6 +218,36 @@ class LauncherApiAndIoTests(unittest.TestCase):
         ov.skip_death_wait_ok = True
         code, body = lw._ctl_skip_now(win, "skip_now", {})
         self.assertEqual((code, body), (200, {"ok": True, "skipped": True}))
+
+    def test_edit_mode_control_and_renamed_action_hints(self):
+        lw = truepov_launcher.LauncherWindow
+        ov = types.SimpleNamespace(edit_mode=False)
+        ov._toggle_edit_mode = lambda: setattr(ov, "edit_mode", not ov.edit_mode)
+        synced = []
+        win = types.SimpleNamespace(
+            overlay=ov,
+            _require_settings_overlay=lambda: None,
+            _sync_settings_btn_state=lambda: synced.append(ov.edit_mode),
+        )
+
+        code, body = lw._ctl_edit_mode(win, "set_edit_mode", {"enabled": True})
+        self.assertEqual((code, body), (200, {"ok": True, "edit_mode": True}))
+        code, body = lw._ctl_edit_mode(win, "toggle_edit_mode", {})
+        self.assertEqual((code, body), (200, {"ok": True, "edit_mode": False}))
+        self.assertEqual(synced, [True, False])
+
+        # Renamed actions return clear 400 hints
+        stub_win = types.SimpleNamespace(
+            **{
+                name: getattr(lw, name).__get__(types.SimpleNamespace(), lw)
+                for name in dir(lw)
+                if name.startswith("_ctl_")
+            }
+        )
+        for old_act, new_act in (("set_calib", "set_edit_mode"), ("toggle_calib", "toggle_edit_mode")):
+            code, body = lw._handle_control_action(stub_win, {"action": old_act})
+            self.assertEqual(code, 400)
+            self.assertIn(f"renamed to '{new_act}'", body["error"])
 
     def test_handle_http_api_watch_executes_stage_off_ui_thread(self):
         ui_calls: list[str] = []

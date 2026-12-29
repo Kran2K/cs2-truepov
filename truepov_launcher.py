@@ -88,7 +88,7 @@ from truepov.ui_theme import (
 from truepov_overlay import (
     DEFAULT_HUD_LAYOUT_CFG,
     DEFAULT_OVERLAY_CFG,
-    GSI_PORT,
+    LOCAL_HTTP_PORT,
     NETCON_PORT,
     EventBroadcaster,
     NetconWorker,
@@ -103,7 +103,7 @@ from truepov_overlay import (
     load_preview_overlay_assets,
     normalize_overlay_cfg,
     save_overlay_cfg_file,
-    start_gsi_server,
+    start_local_http_server,
 )
 
 APP_DIR = get_app_dir()
@@ -583,15 +583,15 @@ class LauncherWindow(QWidget):
         self._api_request.connect(self._on_api_request, Qt.QueuedConnection)
         startup_warning: str | None = None
         try:
-            self.gsi_server = start_gsi_server(
+            self.http_server = start_local_http_server(
                 self.sync_state,
                 api_handler=self._handle_http_api,
                 api_token=self._api_token,
                 event_broadcaster=self.event_bus,
             )
         except OSError:
-            self.gsi_server = None
-            startup_warning = f"Port {GSI_PORT} in use — GSI disabled"
+            self.http_server = None
+            startup_warning = f"Port {LOCAL_HTTP_PORT} in use — GSI disabled"
         self.web_overlay_server = start_web_overlay_server()
         self._write_api_info()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
@@ -614,7 +614,7 @@ class LauncherWindow(QWidget):
         self._demo_not_yet_watched = False
         self._last_status_pair: tuple[str, str] | None = None
         self._status_full_text = "Ready"
-        self._last_calib_active: bool | None = None
+        self._last_edit_mode_active: bool | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -668,14 +668,14 @@ class LauncherWindow(QWidget):
         self.watch_btn.clicked.connect(self._on_watch_clicked)
         btn_row.addWidget(self.watch_btn)
 
-        self.calib_btn = QPushButton("Settings")
-        self.calib_btn.setProperty("class", "sec")
-        self.calib_btn.setAutoDefault(True)
-        self.calib_btn.setCursor(Qt.PointingHandCursor)
-        self.calib_btn.setToolTip("Open overlay settings & layout (Ctrl+,)")
-        self.calib_btn.setEnabled(True)
-        self.calib_btn.clicked.connect(self._toggle_overlay_calib)
-        btn_row.addWidget(self.calib_btn)
+        self.settings_btn = QPushButton("Settings")
+        self.settings_btn.setProperty("class", "sec")
+        self.settings_btn.setAutoDefault(True)
+        self.settings_btn.setCursor(Qt.PointingHandCursor)
+        self.settings_btn.setToolTip("Open overlay settings & layout (Ctrl+,)")
+        self.settings_btn.setEnabled(True)
+        self.settings_btn.clicked.connect(self._toggle_overlay_settings)
+        btn_row.addWidget(self.settings_btn)
         root.addLayout(btn_row)
 
         opt_row = QHBoxLayout()
@@ -720,7 +720,7 @@ class LauncherWindow(QWidget):
         root.addLayout(footer_row)
 
         QShortcut(QKeySequence("Ctrl+O"), self, activated=self._pick_file)
-        QShortcut(QKeySequence("Ctrl+,"), self, activated=self._toggle_overlay_calib)
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=self._toggle_overlay_settings)
 
         self.demo_parsed.connect(self._on_demo_ready)
         self.parse_progress.connect(self._on_parse_progress)
@@ -760,7 +760,7 @@ class LauncherWindow(QWidget):
             self.showMinimized()
 
     def _write_api_info(self):
-        api_port = int(self.gsi_server.server_port) if self.gsi_server is not None else None
+        api_port = int(self.http_server.server_port) if self.http_server is not None else None
         web_url = self.web_overlay_server.url if self.web_overlay_server is not None else WEB_OVERLAY_URL
         info = {
             "pid": os.getpid(),
@@ -903,7 +903,7 @@ class LauncherWindow(QWidget):
         self._ever_watched_current_demo = False
         self._demo_not_yet_watched = True
         self.watch_btn.setEnabled(False)
-        self.calib_btn.setEnabled(False)
+        self.settings_btn.setEnabled(False)
         self.drop_banner.set_parsing(dem_input.name, 0)
         self._set_status("Parsing... 0%")
         self._emit_parse_event(parsing=True, progress=0)
@@ -941,7 +941,7 @@ class LauncherWindow(QWidget):
         self._pending_remote_watch = None
         self._pending_remote_lock = None
         self.watch_btn.setEnabled(False)
-        self.calib_btn.setEnabled(True)
+        self.settings_btn.setEnabled(True)
         self.drop_banner.set_state(err, "", None, is_error=True)
         self._set_status("Parse failed", _ERROR_COLOR)
         self._emit_parse_event(parsing=False, progress=0, error=err)
@@ -975,13 +975,13 @@ class LauncherWindow(QWidget):
             match_line=match_line,
         )
         self.watch_btn.setEnabled(True)
-        self.calib_btn.setEnabled(True)
+        self.settings_btn.setEnabled(True)
         if self.isActiveWindow():
             self.watch_btn.setFocus(Qt.OtherFocusReason)
         if self.overlay is not None and (
             self._watch_state != "watching"
             or bool(getattr(self.overlay, "_is_preview", False))
-            or self.overlay.calib_mode
+            or self.overlay.edit_mode
         ):
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
             self._overlay_loaded_gen = gen
@@ -1134,9 +1134,9 @@ class LauncherWindow(QWidget):
 
         if not self._ensure_overlay_for_ready_demo(force_reload=True) or self.overlay is None:
             return (None, "Failed to initialize overlay")
-        if self.overlay.calib_mode:
-            self.overlay._toggle_calib_mode()
-        self.calib_btn.setEnabled(True)
+        if self.overlay.edit_mode:
+            self.overlay._toggle_edit_mode()
+        self.settings_btn.setEnabled(True)
 
         self._watch_in_progress = True
         self._watch_gen += 1
@@ -1179,13 +1179,13 @@ class LauncherWindow(QWidget):
         threading.Thread(target=worker, daemon=True).start()
         return (True, "staging")
 
-    def _sync_calib_btn_state(self):
-        active = bool(self.overlay is not None and self.overlay.calib_mode)
-        if active != self._last_calib_active:
-            self._last_calib_active = active
-            self.calib_btn.setProperty("active", "true" if active else "false")
-            self.calib_btn.style().unpolish(self.calib_btn)
-            self.calib_btn.style().polish(self.calib_btn)
+    def _sync_settings_btn_state(self):
+        active = bool(self.overlay is not None and self.overlay.edit_mode)
+        if active != self._last_edit_mode_active:
+            self._last_edit_mode_active = active
+            self.settings_btn.setProperty("active", "true" if active else "false")
+            self.settings_btn.style().unpolish(self.settings_btn)
+            self.settings_btn.style().polish(self.settings_btn)
 
     def _read_sync_state(self) -> dict:
         now = time.monotonic()
@@ -1201,7 +1201,7 @@ class LauncherWindow(QWidget):
             }
 
     def _poll_cs2_status(self):
-        self._sync_calib_btn_state()
+        self._sync_settings_btn_state()
         if (
             self._watch_state == "idle"
             or self.drop_banner._parsing
@@ -1244,17 +1244,17 @@ class LauncherWindow(QWidget):
             self._watch_state = "idle"
             self._set_status("CS2 closed")
 
-    def _toggle_overlay_calib(self):
+    def _toggle_overlay_settings(self):
         if not self._ensure_overlay_for_settings():
             return
         if self.overlay is not None:
-            if self.overlay.calib_mode and not self.overlay.settings_win.isActiveWindow():
+            if self.overlay.edit_mode and not self.overlay.settings_win.isActiveWindow():
                 self.overlay.settings_win.show()
                 self.overlay.settings_win.raise_()
                 self.overlay.settings_win.activateWindow()
             else:
-                self.overlay._toggle_calib_mode()
-            self._sync_calib_btn_state()
+                self.overlay._toggle_edit_mode()
+            self._sync_settings_btn_state()
 
     def _call_on_ui(self, fn, timeout: float = 10.0) -> tuple[bool, object, Exception | None]:
         if self._closing:
@@ -1920,8 +1920,8 @@ class LauncherWindow(QWidget):
             "timescale": self._ctl_timescale,
             "set_enemies": self._ctl_enemies,
             "toggle_enemies": self._ctl_enemies,
-            "set_calib": self._ctl_calib,
-            "toggle_calib": self._ctl_calib,
+            "set_edit_mode": self._ctl_edit_mode,
+            "toggle_edit_mode": self._ctl_edit_mode,
             "voice": self._ctl_voice,
             "cancel_skip": self._ctl_cancel_skip,
             "skip_now": self._ctl_skip_now,
@@ -1938,6 +1938,12 @@ class LauncherWindow(QWidget):
         }
         handler = handlers.get(action)
         if handler is None:
+            renamed_actions = {
+                "set_calib": "set_edit_mode",
+                "toggle_calib": "toggle_edit_mode",
+            }
+            if action in renamed_actions:
+                return _api_error(400, f"Action '{action}' was renamed to '{renamed_actions[action]}'.")
             return _api_error(400, f"Unknown action: {action}")
         return handler(action, payload)
 
@@ -2170,19 +2176,19 @@ class LauncherWindow(QWidget):
         self.overlay.update()
         return (200, {"ok": True, "enemies_visible": not self.overlay.pov_mode})
 
-    def _ctl_calib(self, action: str, payload: dict) -> tuple[int, dict]:
+    def _ctl_edit_mode(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_settings_overlay()
         if err is not None:
             return err
-        if action == "set_calib":
+        if action == "set_edit_mode":
             if "enabled" not in payload or not isinstance(payload["enabled"], bool):
                 return _api_error(400, "'enabled' must be a boolean")
-            if bool(payload["enabled"]) != bool(self.overlay.calib_mode):
-                self.overlay._toggle_calib_mode()
+            if bool(payload["enabled"]) != bool(self.overlay.edit_mode):
+                self.overlay._toggle_edit_mode()
         else:
-            self.overlay._toggle_calib_mode()
-        self._sync_calib_btn_state()
-        return (200, {"ok": True, "calib_mode": bool(self.overlay.calib_mode)})
+            self.overlay._toggle_edit_mode()
+        self._sync_settings_btn_state()
+        return (200, {"ok": True, "edit_mode": bool(self.overlay.edit_mode)})
 
     def _ctl_voice(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_settings_overlay()
@@ -2224,7 +2230,7 @@ class LauncherWindow(QWidget):
         if self.overlay is None:
             return _api_error(409, _NO_OVERLAY_MSG)
         has_active = (
-            self.overlay.next_round_overlay.active_skip is not None
+            self.overlay.skip_banner_overlay.active_skip is not None
             or self.overlay._get_active_death_skip() is not None
         )
         if not has_active:
@@ -2311,8 +2317,8 @@ class LauncherWindow(QWidget):
         self.netcon.stop_and_restore()
         if hasattr(self, "event_bus"):
             self.event_bus.close()
-        if self.gsi_server is not None:
-            threading.Thread(target=self.gsi_server.shutdown, daemon=True).start()
+        if self.http_server is not None:
+            threading.Thread(target=self.http_server.shutdown, daemon=True).start()
         if self.web_overlay_server is not None:
             self.web_overlay_server.stop()
         try:

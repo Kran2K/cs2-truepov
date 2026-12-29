@@ -23,10 +23,10 @@ info:
     | `0` | POV Radar | `0`, `radar` |
     | `1` | Keystrokes | `1`, `keys`, `keystrokes` |
     | `2` | Velocity / Strafe | `2`, `strafe`, `velocity` |
-    | `3` | Utility Hit (Flash / HE / Molotov) | `3`, `flash`, `utility_hit` |
+    | `3` | Utility Hit (Flash / HE / Molotov) | `3`, `utility_hit` |
     | `4` | Voice Comms HUD | `4`, `voice` |
-    | `5` | Next Round / Auto-Skip banner | `5`, `next_round`, `skip` |
-    | `6` | Utility Chat | `6`, `nade_chat`, `utility_chat` |
+    | `5` | Skip Banner | `5`, `skip_banner`, `skip` |
+    | `6` | Utility Chat | `6`, `utility_chat` |
 
     ### Discovery, Python Client & CLI Flags
     - **`api_info.json`:** written next to `api_token` on startup with `pid`, `version`, `api_url`, `api_port`, `web_overlay_url`, `web_overlay_setup_url`, and `token_path` (removed on clean exit).
@@ -286,7 +286,7 @@ paths:
     post:
       summary: "Reset HUD layout to defaults"
       operationId: resetLayout
-      description: "Resets layout keys: `rel_x`, `rel_y`, `rel_size`, `keys_rel_x`, `keys_rel_y`, `keys_scale`, `strafe_rel_x`, `strafe_rel_y`, `strafe_scale`, `strafe_width`, `flash_rel_x`, `flash_rel_y`, `flash_scale`, `next_round_rel_x`, `next_round_rel_y`, `next_round_scale`, `nade_chat_rel_x`, `nade_chat_rel_y`, `nade_chat_scale`, `voice_rel_x`, `voice_rel_y`, `voice_scale`."
+      description: "Resets layout keys: `rel_x`, `rel_y`, `rel_size`, `keys_rel_x`, `keys_rel_y`, `keys_scale`, `strafe_rel_x`, `strafe_rel_y`, `strafe_scale`, `strafe_width`, `utility_hit_rel_x`, `utility_hit_rel_y`, `utility_hit_scale`, `skip_banner_rel_x`, `skip_banner_rel_y`, `skip_banner_scale`, `utility_chat_rel_x`, `utility_chat_rel_y`, `utility_chat_scale`, `voice_rel_x`, `voice_rel_y`, `voice_scale`."
       responses:
         "200":
           description: "Settings after layout reset"
@@ -565,7 +565,7 @@ paths:
         | `pause` / `resume` | — | `{ok, action, tick, round}` |
         | `timescale` | `value` (`0.1`–`10.0`, clamped) | `{ok, value}` |
         | `set_enemies` / `toggle_enemies` | `visible` (`bool`, for `set_enemies`) | `{ok, enemies_visible}` |
-        | `set_calib` / `toggle_calib` | `enabled` (`bool`, for `set_calib`) | `{ok, calib_mode}` |
+        | `set_edit_mode` / `toggle_edit_mode` | `enabled` (`bool`, for `set_edit_mode`) | `{ok, edit_mode}` |
         | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
         | `cancel_skip` | — | `{ok, cancelled}` |
         | `skip_now` | — | `{ok, skipped}` |
@@ -887,7 +887,7 @@ components:
           nullable: true
         enemies_visible:
           type: boolean
-        calib_mode:
+        edit_mode:
           type: boolean
         active_skip:
           allOf:
@@ -1061,55 +1061,55 @@ components:
           maximum: 800
           default: 248
           description: "Velocity/strafe widget width in pixels."
-        flash_rel_x:
+        utility_hit_rel_x:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.45
           description: "Utility hit X position as fraction of CS2 client width."
-        flash_rel_y:
+        utility_hit_rel_y:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.695
           description: "Utility hit Y position as fraction of CS2 client height."
-        flash_scale:
+        utility_hit_scale:
           type: number
           minimum: 0.5
           maximum: 1.8
           default: 1.0
           description: "Utility hit widget scale multiplier."
-        next_round_rel_x:
+        skip_banner_rel_x:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.83
-          description: "Next round banner X position as fraction of CS2 client width."
-        next_round_rel_y:
+          description: "Skip banner X position as fraction of CS2 client width."
+        skip_banner_rel_y:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.875
-          description: "Next round banner Y position as fraction of CS2 client height."
-        next_round_scale:
+          description: "Skip banner Y position as fraction of CS2 client height."
+        skip_banner_scale:
           type: number
           minimum: 0.5
           maximum: 1.8
           default: 1.0
-          description: "Next round banner scale multiplier."
-        nade_chat_rel_x:
+          description: "Skip banner scale multiplier."
+        utility_chat_rel_x:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.014
           description: "Utility chat X position as fraction of CS2 client width."
-        nade_chat_rel_y:
+        utility_chat_rel_y:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.835
           description: "Utility chat Y position as fraction of CS2 client height."
-        nade_chat_scale:
+        utility_chat_scale:
           type: number
           minimum: 0.5
           maximum: 1.8
@@ -1235,15 +1235,15 @@ components:
           type: boolean
           default: false
           description: "Show elevation indicator arrows on radar icons."
-        flash_enabled:
+        utility_hit_enabled:
           type: boolean
           default: true
           description: "Show enemy utility hit indicator."
-        next_round_enabled:
+        skip_banner_enabled:
           type: boolean
           default: true
           description: "Show auto-skip / next round countdown banner."
-        nade_chat_enabled:
+        utility_chat_enabled:
           type: boolean
           default: true
           description: "Show simulated team utility radio chat."
@@ -1512,8 +1512,8 @@ components:
             - timescale
             - set_enemies
             - toggle_enemies
-            - set_calib
-            - toggle_calib
+            - set_edit_mode
+            - toggle_edit_mode
             - voice
             - cancel_skip
             - skip_now

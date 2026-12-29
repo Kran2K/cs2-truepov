@@ -11,7 +11,7 @@ from collections import deque
 
 from truepov.config import (
     BASE_DIR,
-    GSI_PORT,
+    LOCAL_HTTP_PORT,
     _MAX_API_BODY_BYTES,
     _MAX_GSI_BODY_BYTES,
     _is_allowed_loopback_host,
@@ -87,7 +87,7 @@ class EventBroadcaster:
                 self._cond.wait(timeout=rem)
 
 
-class GSIHandler(http.server.BaseHTTPRequestHandler):
+class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
     sync_state: SyncState = None
     api_handler = None
     api_token: str | None = None
@@ -353,7 +353,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         pos_str = p_obj.get("position")
         if not pos_str:
             return None
-        pos = GSIHandler._parse_vec3(pos_str)
+        pos = LocalHttpHandler._parse_vec3(pos_str)
         if pos is None:
             return None
         yaw = prev_yaw
@@ -512,14 +512,14 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-def start_gsi_server(
+def start_local_http_server(
     sync_state: SyncState,
     api_handler=None,
     api_token: str | None = None,
     event_broadcaster: EventBroadcaster | None = None,
-    port: int = GSI_PORT,
+    port: int = LOCAL_HTTP_PORT,
 ):
-    class BoundHandler(GSIHandler):
+    class BoundHandler(LocalHttpHandler):
         pass
 
     class ExclusiveHTTPServer(http.server.ThreadingHTTPServer):

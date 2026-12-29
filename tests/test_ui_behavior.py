@@ -53,7 +53,7 @@ class UiBehaviorTests(unittest.TestCase):
 
     def test_launcher_uses_dark_checkbox_and_clean_status(self):
         with (
-            mock.patch.object(tl, "start_gsi_server", return_value=None),
+            mock.patch.object(tl, "start_local_http_server", return_value=None),
             mock.patch.object(tl, "start_web_overlay_server", return_value=None),
             mock.patch.object(tl, "NetconWorker", return_value=mock.Mock()),
             mock.patch.object(tl, "ensure_gsi_installed"),
