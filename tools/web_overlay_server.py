@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 import socket
 import struct
 import threading
@@ -12,6 +13,7 @@ WEB_OVERLAY_URL = f"http://127.0.0.1:{WEB_OVERLAY_PORT}"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_LAYERS = 7
 _MAX_WS_CLIENTS = 32
+_MAX_CONCURRENT_CONNS = _MAX_WS_CLIENTS + 16
 _ALL_LAYERS_MASK = (1 << _MAX_LAYERS) - 1
 _LAYER_ALIASES: dict[str, int] = {
     "0": 0,
@@ -678,6 +680,7 @@ class WebOverlayServer:
         self._visible_mask: int = 0
         self._layers: dict[int, tuple[int, int, int, int, int, bytes]] = {}
         self._clients: set[_WsClient] = set()
+        self._conn_sem = threading.BoundedSemaphore(_MAX_CONCURRENT_CONNS)
         self._stopped: bool = False
 
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
@@ -702,6 +705,8 @@ class WebOverlayServer:
         visible_mask: int,
         updated_layers: dict[int, tuple[int, int, int, int, bytes | None]],
     ) -> None:
+        if not (math.isfinite(canvas_w) and math.isfinite(canvas_h)):
+            return
         cw = max(1, min(65535, int(canvas_w)))
         ch = max(1, min(65535, int(canvas_h)))
         vmask = int(visible_mask) & 0x7F
@@ -713,6 +718,8 @@ class WebOverlayServer:
             self._visible_mask = vmask
             for lid, (x, y, w, h, rgba) in updated_layers.items():
                 if not (0 <= lid < _MAX_LAYERS):
+                    continue
+                if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(w) and math.isfinite(h)):
                     continue
                 ix = max(-32768, min(32767, int(x)))
                 iy = max(-32768, min(32767, int(y)))
@@ -759,7 +766,22 @@ class WebOverlayServer:
                 conn, _ = self._sock.accept()
             except OSError:
                 break
-            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+            if not self._conn_sem.acquire(blocking=False):
+                try:
+                    self._send_http(conn, "503 Service Unavailable", "text/plain; charset=utf-8", b"Server busy")
+                finally:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                continue
+            threading.Thread(target=self._handle_conn_guarded, args=(conn,), daemon=True).start()
+
+    def _handle_conn_guarded(self, conn: socket.socket):
+        try:
+            self._handle_conn(conn)
+        finally:
+            self._conn_sem.release()
 
     def _allowed_host(self, host: str) -> bool:
         h = host.strip().lower()

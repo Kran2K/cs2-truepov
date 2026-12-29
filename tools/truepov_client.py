@@ -37,9 +37,29 @@ def _discover_api_info(app_dir: Path) -> tuple[str | None, Path | None]:
             api_url = str(info["api_url"]).strip() if info.get("api_url") else None
             tok_path = Path(str(info["token_path"])) if info.get("token_path") else None
             return (api_url, tok_path)
-    except Exception:
+    except (OSError, ValueError):
         pass
     return (None, None)
+
+
+def _reject_json_constant(token: str):
+    raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+
+
+def _raise_http_error(e: urllib.error.HTTPError) -> None:
+    raw = e.read().decode("utf-8", errors="replace")
+    errs: list[str] | None = None
+    try:
+        body = json.loads(raw)
+        if isinstance(body, dict):
+            msg = str(body.get("error") or f"HTTP {e.code}")
+            if isinstance(body.get("errors"), list):
+                errs = [str(item) for item in body["errors"]]
+        else:
+            msg = raw.strip() or f"HTTP {e.code}"
+    except ValueError:
+        msg = raw.strip() or f"HTTP {e.code}"
+    raise TruePOVError(e.code, msg, errs) from None
 
 
 class TruePOVClient:
@@ -65,7 +85,10 @@ class TruePOVClient:
                 self.token = env_tok
             else:
                 tok_path = discovered_token_path or (root / "api_token")
-                self.token = tok_path.read_text(encoding="utf-8").strip() if tok_path.is_file() else ""
+                try:
+                    self.token = tok_path.read_text(encoding="utf-8").strip() if tok_path.is_file() else ""
+                except OSError:
+                    self.token = ""
 
         self.timeout = float(timeout)
         host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
@@ -98,7 +121,7 @@ class TruePOVClient:
                 url = f"{url}?{urllib.parse.urlencode(clean_q)}"
         data: bytes | None = None
         if payload is not None:
-            data = json.dumps(payload).encode("utf-8")
+            data = json.dumps(payload, allow_nan=False).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=data,
@@ -108,17 +131,9 @@ class TruePOVClient:
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
-                return json.loads(raw) if raw else {}
+                return json.loads(raw, parse_constant=_reject_json_constant) if raw else {}
         except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
-            try:
-                body = json.loads(raw)
-                msg = str(body.get("error") or f"HTTP {e.code}")
-                errs = body.get("errors") if isinstance(body.get("errors"), list) else None
-            except Exception:
-                msg = raw.strip() or f"HTTP {e.code}"
-                errs = None
-            raise TruePOVError(e.code, msg, errs) from None
+            _raise_http_error(e)
 
     def status(self) -> dict:
         return self._request_json("GET", "/status")
@@ -244,13 +259,7 @@ class TruePOVClient:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 return resp.read().decode("utf-8")
         except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
-            try:
-                body = json.loads(raw)
-                msg = str(body.get("error") or f"HTTP {e.code}")
-            except Exception:
-                msg = raw.strip() or f"HTTP {e.code}"
-            raise TruePOVError(e.code, msg) from None
+            _raise_http_error(e)
 
     def events(
         self,
@@ -266,6 +275,15 @@ class TruePOVClient:
         if last_event_id is not None:
             headers["Last-Event-ID"] = str(int(last_event_id))
         req = urllib.request.Request(url, headers=headers, method="GET")
+
+        def _parse_event_data(lines: list[str]) -> dict:
+            raw_data = "\n".join(lines)
+            try:
+                parsed = json.loads(raw_data, parse_constant=_reject_json_constant)
+                return parsed if isinstance(parsed, dict) else {"value": parsed}
+            except ValueError:
+                return {"raw": raw_data}
+
         try:
             with self._opener.open(req, timeout=timeout) as resp:
                 ev_id: int | None = None
@@ -275,12 +293,7 @@ class TruePOVClient:
                     line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                     if line == "":
                         if data_lines:
-                            raw_data = "\n".join(data_lines)
-                            try:
-                                parsed = json.loads(raw_data)
-                            except Exception:
-                                parsed = {"raw": raw_data}
-                            yield (ev_id, ev_name, parsed)
+                            yield (ev_id, ev_name, _parse_event_data(data_lines))
                         ev_id = None
                         ev_name = "message"
                         data_lines = []
@@ -295,15 +308,12 @@ class TruePOVClient:
                     elif line.startswith("event:"):
                         ev_name = line[6:].strip() or "message"
                     elif line.startswith("data:"):
-                        data_lines.append(line[5:].lstrip(" "))
+                        val = line[5:]
+                        data_lines.append(val[1:] if val.startswith(" ") else val)
+                if data_lines:
+                    yield (ev_id, ev_name, _parse_event_data(data_lines))
         except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
-            try:
-                body = json.loads(raw)
-                msg = str(body.get("error") or f"HTTP {e.code}")
-            except Exception:
-                msg = raw.strip() or f"HTTP {e.code}"
-            raise TruePOVError(e.code, msg) from None
+            _raise_http_error(e)
 
 
 def _print_json(obj: object) -> None:
@@ -360,7 +370,10 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(client.demo_kills(player=args.player, round_num=args.round_num))
         elif args.cmd == "settings":
             if args.set_json is not None:
-                _print_json(client.update_settings(json.loads(args.set_json)))
+                parsed_set = json.loads(args.set_json, parse_constant=_reject_json_constant)
+                if not isinstance(parsed_set, dict):
+                    raise ValueError("--set must be a JSON object")
+                _print_json(client.update_settings(parsed_set))
             else:
                 _print_json(client.get_settings())
         elif args.cmd == "presets":
@@ -382,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "watch":
             _print_json(client.watch(lock_player=args.lock_player, minimize=args.minimize))
         elif args.cmd == "control":
-            extra = json.loads(args.params)
+            extra = json.loads(args.params, parse_constant=_reject_json_constant)
             if not isinstance(extra, dict):
                 raise ValueError("--params must be a JSON object")
             _print_json(client.control(args.action, **extra))
@@ -390,6 +403,9 @@ def main(argv: list[str] | None = None) -> int:
             filters = [s.strip() for s in args.filter.split(",") if s.strip()] if args.filter else None
             for ev_id, ev_name, data in client.events(filters=filters, last_event_id=args.last_event_id):
                 print(json.dumps({"id": ev_id, "event": ev_name, "data": data}, ensure_ascii=False), flush=True)
+    except ValueError as e:
+        print(f"Invalid argument: {e}", file=sys.stderr)
+        return 2
     except TruePOVError as e:
         print(f"Error ({e.status}): {e.message}", file=sys.stderr)
         return 1

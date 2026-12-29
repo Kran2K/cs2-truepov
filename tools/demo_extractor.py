@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import types
-import winreg
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -19,7 +18,6 @@ from typing import Callable
 import lz4.block
 import pyarrow as pa
 import vpk
-from PySide6.QtGui import QImage
 
 KEY_W = 1 << 0
 KEY_A = 1 << 1
@@ -157,6 +155,10 @@ def get_app_dir() -> Path:
 
 
 def find_steam_dir() -> Path | None:
+    if sys.platform != "win32":
+        return None
+    import winreg
+
     for hive, subkey, val_name in (
         (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
@@ -324,6 +326,8 @@ def _decode_vtex_to_png(data: bytes, png_out: Path) -> bool:
         return False
     if len(dec) != w * h * 4:
         return False
+    from PySide6.QtGui import QImage
+
     img = QImage(dec, w, h, w * 4, QImage.Format_RGBA8888)
     return img.save(str(png_out), "PNG")
 
@@ -332,6 +336,8 @@ def _extract_vtex_embedded_jpg(data: bytes, jpg_out: Path) -> bool:
     idx = data.find(b"\x89PNG\r\n\x1a\n")
     if idx < 0:
         return False
+    from PySide6.QtGui import QImage
+
     img = QImage.fromData(data[idx:])
     if img.isNull():
         return False
@@ -473,6 +479,9 @@ def _report_progress(progress_cb: Callable[[int], None] | None, pct: int, last: 
         progress_cb(clamped)
 
 
+_MAX_EXTRACTED_DEMO_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB safety limit
+
+
 def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | None = None) -> Path:
     last = [-1]
     lower = input_path.name.lower()
@@ -495,6 +504,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
             total_sz = max(1, input_path.stat().st_size)
             dctx = zstd.ZstdDecompressor()
             tmp_dem = CACHE_DIR / f".{out_dem.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            written = 0
             try:
                 with input_path.open("rb") as fin, tmp_dem.open("wb") as fout:
                     with dctx.stream_reader(fin) as reader:
@@ -502,6 +512,9 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
                             chunk = reader.read(1024 * 1024)
                             if not chunk:
                                 break
+                            written += len(chunk)
+                            if written > _MAX_EXTRACTED_DEMO_BYTES:
+                                raise ValueError("Decompressed .zst demo exceeds safety size limit")
                             fout.write(chunk)
                             _report_progress(progress_cb, 2 + int(10 * min(1.0, fin.tell() / total_sz)), last)
                 os.replace(tmp_dem, out_dem)
@@ -532,8 +545,10 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
                             chunk = src.read(1024 * 1024)
                             if not chunk:
                                 break
-                            dst.write(chunk)
                             done += len(chunk)
+                            if done > _MAX_EXTRACTED_DEMO_BYTES:
+                                raise ValueError("Decompressed .zip demo exceeds safety size limit")
+                            dst.write(chunk)
                             _report_progress(progress_cb, 2 + int(10 * min(1.0, done / total_sz)), last)
                     os.replace(tmp_dem, out_dem)
                 except Exception:

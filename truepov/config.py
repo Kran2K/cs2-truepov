@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 
@@ -566,7 +567,14 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
     tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp_path.write_text(text, encoding=encoding)
-        os.replace(tmp_path, path)
+        for attempt in range(4):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(0.015 * (2**attempt))
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise

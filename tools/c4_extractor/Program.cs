@@ -17,7 +17,7 @@ internal static class Program
         string CarrierSid,
         string[] Spotters);
 
-    private static string[] DecodeSpotters(CsDemoParser demo, EntitySpottedState? es)
+    private static string[] DecodeSpotters(CsDemoParser demo, EntitySpottedState? es, Dictionary<int, string> byEnt)
     {
         if (es == null || es.SpottedByMask == null || es.SpottedByMask.Length == 0)
             return Array.Empty<string>();
@@ -35,7 +35,7 @@ internal static class Program
         if (!anyBit)
             return Array.Empty<string>();
 
-        var byEnt = new Dictionary<int, string>();
+        byEnt.Clear();
         foreach (var p in demo.PlayersIncludingDisconnected)
         {
             if (p.SteamID != 0)
@@ -71,7 +71,7 @@ internal static class Program
         return true;
     }
 
-    private static double Round1(float v) => Math.Round(v, 1, MidpointRounding.AwayFromZero);
+    private static double Round1(float v) => float.IsFinite(v) ? Math.Round(v, 1, MidpointRounding.AwayFromZero) : 0.0;
 
     public static async Task<int> Main(string[] args)
     {
@@ -84,6 +84,7 @@ internal static class Program
         var demo = new CsDemoParser();
         var activePlanted = new Dictionary<uint, CPlantedC4>();
         var activeCC4 = new Dictionary<uint, CC4>();
+        var spotterLookup = new Dictionary<int, string>(16);
         var events = new List<EmittedEvent>(2048);
 
         void RecordState()
@@ -111,7 +112,7 @@ internal static class Program
                 x = Round1(pos.X);
                 y = Round1(pos.Y);
                 z = Round1(pos.Z);
-                spotters = DecodeSpotters(demo, planted.EntitySpottedState);
+                spotters = DecodeSpotters(demo, planted.EntitySpottedState, spotterLookup);
             }
             else if (activeCC4.Count > 0)
             {
@@ -134,7 +135,7 @@ internal static class Program
                         var ctrl = pawn.Controller ?? pawn.OriginalController;
                         if (ctrl != null && ctrl.SteamID != 0)
                             carrierSid = ctrl.SteamID.ToString();
-                        spotters = DecodeSpotters(demo, cc4.EntitySpottedState);
+                        spotters = DecodeSpotters(demo, cc4.EntitySpottedState, spotterLookup);
                     }
                     else
                     {
@@ -143,7 +144,7 @@ internal static class Program
                         x = Round1(pos.X);
                         y = Round1(pos.Y);
                         z = Round1(pos.Z);
-                        spotters = DecodeSpotters(demo, cc4.EntitySpottedState);
+                        spotters = DecodeSpotters(demo, cc4.EntitySpottedState, spotterLookup);
                     }
                 }
             }
