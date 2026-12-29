@@ -463,6 +463,7 @@ class _DraggableHudOverlay(QWidget):
         s: float,
         title_rect: QRectF | None = None,
         title_align: Qt.AlignmentFlag = Qt.AlignHCenter | Qt.AlignTop,
+        title_pill: bool = False,
     ):
         if not self.overlay.calib_mode:
             return
@@ -481,6 +482,10 @@ class _DraggableHudOverlay(QWidget):
 
         if self.HUD_TITLE:
             t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(w), 12.0)
+            if title_pill:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(18, 20, 24, 215))
+                painter.drawRoundedRect(t_rect, 3.0, 3.0)
             self._draw_hud_text(painter, t_rect, title_align, self.HUD_TITLE, 9.0, QFont.DemiBold, QColor("#b8c6d8"), s)
 
         grip = QRectF(w - 18.0, h - 18.0, 16.0, 16.0)
@@ -742,23 +747,12 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(pill, 3.0, 3.0)
             self._draw_hud_text(painter, pill, Qt.AlignCenter, "No key data", 7.5, QFont.Normal, QColor("#e5a95c"), s)
 
-        if style in ("classic", "mouse"):
-            title_rect = QRectF(168.0, 3.0, w_log - 172.0, 12.0)
-            title_align = Qt.AlignRight | Qt.AlignTop
-        else:
-            title_pill = QRectF(w_log - 62.0, 2.0, 60.0, 13.0)
-            if self.overlay.calib_mode:
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor(18, 20, 24, 215))
-                painter.drawRoundedRect(title_pill, 3.0, 3.0)
-            title_rect = QRectF(w_log - 62.0, 2.0, 58.0, 13.0)
-            title_align = Qt.AlignCenter
-
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=title_rect,
-            title_align=title_align,
+            title_rect=QRectF(w_log - 62.0, 3.0, 58.0, 12.5),
+            title_align=Qt.AlignCenter,
+            title_pill=True,
         )
 
 
@@ -1676,8 +1670,9 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=QRectF(6.0, 2.0, 110.0, 12.0),
-            title_align=Qt.AlignLeft | Qt.AlignTop,
+            title_rect=QRectF(4.0, 1.5, 56.0, 11.5),
+            title_align=Qt.AlignCenter,
+            title_pill=True,
         )
 
 
@@ -1882,7 +1877,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
             painter,
             sub_rect,
             Qt.AlignLeft | Qt.AlignVCenter,
-            "Click or press any key to cancel",
+            "Click or press a key to cancel",
             8.5,
             QFont.Normal,
             QColor(176, 192, 212, 210),
@@ -1910,7 +1905,7 @@ class VoiceOverlay(_DraggableHudOverlay):
     REL_Y_KEY = "voice_rel_y"
     SCALE_KEY = "voice_scale"
     ENABLED_KEY = "voice_hud_enabled"
-    HUD_TITLE = "Voice"
+    HUD_TITLE = "Voice HUD"
 
     def __init__(self, overlay: "TruePovOverlay"):
         self.active_speakers: list[VoiceSpeaker] = []
@@ -2281,8 +2276,9 @@ class VoiceOverlay(_DraggableHudOverlay):
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=QRectF(6.0, 2.0, 100.0, 14.0),
-            title_align=Qt.AlignLeft | Qt.AlignTop,
+            title_rect=QRectF(4.0, 3.0, 58.0, 13.0),
+            title_align=Qt.AlignCenter,
+            title_pill=True,
         )
 
 
@@ -2414,6 +2410,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
         self._draw_calib_chrome(
             painter,
             s,
-            title_rect=QRectF(6.0, 2.0, 110.0, 14.0),
-            title_align=Qt.AlignLeft | Qt.AlignTop,
+            title_rect=QRectF(4.0, 3.0, 62.0, 13.0),
+            title_align=Qt.AlignCenter,
+            title_pill=True,
         )

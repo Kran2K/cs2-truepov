@@ -237,15 +237,33 @@ def draw_site_label(
 
 
 def _paint_calib_chrome(ov: TruePovOverlay, painter: QPainter, border_alpha: int) -> None:
-    painter.setPen(QPen(QColor(72, 123, 176, border_alpha), 1.2))
+    painter.save()
+    painter.setPen(QPen(QColor(72, 123, 176, max(border_alpha, 200)), 1.2))
     painter.setBrush(Qt.NoBrush)
     painter.drawRoundedRect(QRectF(0.5, 0.5, float(ov.width()) - 1.0, float(ov.height()) - 1.0), 6, 6)
-    grip = QRectF(float(ov.width()) - 26, float(ov.height()) - 26, 22, 22)
-    painter.setBrush(QColor(30, 34, 40, 220))
-    painter.setPen(QPen(QColor(220, 226, 234, 210), 1.2))
-    painter.drawRoundedRect(grip, 4, 4)
-    painter.setFont(QFont("Segoe UI", 10, QFont.Bold))
+
+    title_pill = QRectF(5.0, 5.0, 44.0, 16.0)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(18, 20, 24, 215))
+    painter.drawRoundedRect(title_pill, 3.0, 3.0)
+    tf = QFont("Segoe UI")
+    tf.setWeight(QFont.DemiBold)
+    tf.setPixelSize(10)
+    painter.setFont(tf)
+    painter.setPen(QColor("#b8c6d8"))
+    painter.drawText(title_pill, Qt.AlignCenter, "Radar")
+
+    grip = QRectF(float(ov.width()) - 24.0, float(ov.height()) - 24.0, 20.0, 20.0)
+    painter.setBrush(QColor(31, 35, 41, 230))
+    painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0))
+    painter.drawRoundedRect(grip, 4.0, 4.0)
+    gf = QFont("Segoe UI")
+    gf.setWeight(QFont.Bold)
+    gf.setPixelSize(11)
+    painter.setFont(gf)
+    painter.setPen(QColor("#dcdfe4"))
     painter.drawText(grip, Qt.AlignCenter, "↘")
+    painter.restore()
 
 
 def _paint_radar_background(ov: TruePovOverlay, painter: QPainter, w: float, h: float, radius: float) -> None:

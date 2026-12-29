@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import os
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication
+
+import truepov_launcher as tl
+import truepov_overlay as to
+from tools import web_overlay_server as wos
+from truepov.models import SyncState
+from truepov.ui_theme import DarkCheckBox
+
+
+def _ensure_qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+class TestUiUxBehavior(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = _ensure_qapp()
+
+    def test_launcher_drop_banner_click_and_error_copy(self):
+        banner = tl.DemoDropBanner()
+        clicked = []
+        banner.clicked.connect(lambda: clicked.append(True))
+
+        press = QMouseEvent(
+            QEvent.MouseButtonPress,
+            QPointF(20.0, 20.0),
+            QPointF(20.0, 20.0),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        banner.mousePressEvent(press)
+        self.assertEqual(clicked, [True])
+
+        banner.set_state("Corrupted header", "", None, is_error=True)
+        banner.mousePressEvent(press)
+        self.assertEqual(len(clicked), 1)
+        self.assertTrue(banner._copied_error)
+        self.assertEqual(QApplication.clipboard().text(), "Corrupted header")
+
+    def test_launcher_uses_dark_checkbox_and_clean_status(self):
+        with (
+            mock.patch.object(tl, "start_gsi_server", return_value=None),
+            mock.patch.object(tl, "start_web_overlay_server", return_value=None),
+            mock.patch.object(tl, "NetconWorker", return_value=mock.Mock()),
+            mock.patch.object(tl, "ensure_gsi_installed"),
+            mock.patch.object(tl, "atomic_write_text"),
+            mock.patch.object(tl, "_fetch_latest_release_tag", return_value=None),
+        ):
+            win = tl.LauncherWindow()
+            try:
+                self.assertIsInstance(win.chk_insecure, DarkCheckBox)
+                self.assertEqual(win.status_lbl.text(), "Ready")
+            finally:
+                win._cleanup_resources()
+                win.close()
+
+    def test_settings_window_interactions_and_states(self):
+        data, pm, lpm = to.load_preview_overlay_assets()
+        sync = SyncState()
+        netcon = mock.Mock()
+        netcon.is_connected.return_value = False
+        netcon.send_cmd.return_value = False
+        netcon.set_voice_indices.return_value = False
+        mock_web = mock.Mock()
+        mock_web.url = "http://127.0.0.1:8767"
+        mock_web.client_count.return_value = 0
+        mock_web.has_clients.return_value = False
+
+        with (
+            mock.patch("truepov.overlay.start_web_overlay_server", return_value=None),
+            mock.patch("truepov.overlay.save_overlay_cfg_file"),
+        ):
+            ov = to.TruePovOverlay(data, pm, lpm, sync, netcon, web_overlay_server=mock_web)
+            try:
+                sw = ov.settings_win
+                self.assertEqual(sw._body_wrap.objectName(), "settingsBodyWrap")
+                self.assertEqual(sw._status_pill.objectName(), "statusPill")
+                self.assertEqual(sw._btn_header_close.focusPolicy(), Qt.NoFocus)
+
+                # Preview mode hides redundant Preview Mode badge on Demo Remote
+                sw.refresh_state()
+                self.assertFalse(sw.remote_panel.info_lbl.isVisible())
+
+                # TrueView Sync remains interactive when Radar is disabled
+                ov.cfg["radar_enabled"] = False
+                sw.refresh_labels()
+                self.assertFalse(sw.cmb_hud_color.isEnabled())
+                self.assertTrue(sw.sld_sync.isEnabled())
+                self.assertTrue(sw.chk_trueview_sync.isEnabled())
+
+                # Round Start slider stays interactive in Auto mode and leaves Auto on press
+                rp = sw.remote_panel
+                self.assertTrue(rp._round_lead_auto)
+                self.assertTrue(rp.sld_round_lead.isEnabled())
+                self.assertEqual(rp.sld_round_lead.property("muted"), "true")
+                rp._on_round_lead_pressed()
+                self.assertFalse(rp._round_lead_auto)
+                self.assertEqual(rp.sld_round_lead.property("muted"), "false")
+
+                # Hotkey status label hides when empty, shows on warning
+                sw.set_hotkey_status("")
+                self.assertFalse(sw.lbl_hotkey_status.isVisible())
+                sw.set_hotkey_status("Conflict", "#e5a95c")
+                self.assertFalse(sw.lbl_hotkey_status.isHidden())
+
+                # Voice Off disables both Mute and Solo buttons
+                players = [
+                    {"idx": 0, "name": "p1", "steamid": "76561198000000001", "init_team": 3, "voice_slot": 0},
+                ]
+                ov._is_preview = False
+                ov.players = players
+                ov.sid_to_idx = {p["steamid"]: p["idx"] for p in players}
+                sw.populate_players(players)
+                ov.cfg["voice_mode"] = "off"
+                sw.refresh_voice_ui()
+                _, _, _, btn_m, btn_s = sw.voice_panel._mixer_rows[0]
+                self.assertFalse(btn_m.isEnabled())
+                self.assertFalse(btn_s.isEnabled())
+
+                # Setup button opens /setup
+                with mock.patch("truepov.settings_window.webbrowser.open") as m_open:
+                    sw._on_open_web_setup()
+                    m_open.assert_called_once_with("http://127.0.0.1:8767/setup")
+            finally:
+                ov.quit_overlay()
+
+    def test_web_overlay_setup_html_consistency(self):
+        html = wos._WEB_OVERLAY_SETUP_HTML.decode("utf-8")
+        for label in ("Radar", "Keystrokes", "Velocity / Strafe", "Utility Hit", "Voice HUD", "Skip Banner", "Utility Chat"):
+            self.assertIn(f'label: "{label}"', html)
+        self.assertIn("syncActivePreset", html)
+        self.assertIn('id="empty-hint"', html)
+        self.assertIn('copyBtn.textContent = "Copied"', html)
+        self.assertNotIn("Copied!", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

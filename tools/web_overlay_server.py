@@ -213,17 +213,23 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TruePOV Web Overlay Setup</title>
+<title>TruePOV Browser Source Setup</title>
 <style>
   :root {
     color-scheme: dark;
-    --bg: #121417;
-    --panel: #1a1d22;
-    --border: #2a2f38;
-    --text: #e6ebf2;
-    --muted: #8f98a6;
-    --accent: #4c90d8;
-    --accent-hover: #5ca0e8;
+    --bg: #15171a;
+    --panel: #1b1f25;
+    --inset: #16191e;
+    --border: #272d37;
+    --border-hover: #487bb0;
+    --focus: #8cc4ff;
+    --text: #dcdfe4;
+    --strong: #eef2f7;
+    --muted: #8c96a6;
+    --accent: #335d8a;
+    --accent-border: #487bb0;
+    --accent-hover: #3d6da1;
+    --ok: #4cc38a;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -231,42 +237,43 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     padding: 0;
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    font-size: 13px;
     line-height: 1.45;
   }
   .wrap {
-    max-width: 1080px;
+    max-width: 1020px;
     margin: 0 auto;
-    padding: 24px 20px 36px;
+    padding: 22px 20px 32px;
   }
   header {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }
   h1 {
     margin: 0;
-    font-size: 20px;
-    font-weight: 600;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--strong);
   }
   .sub {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 12.5px;
   }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 16px;
-    margin-bottom: 16px;
+    border-radius: 6px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
   }
   .section-title {
     margin: 0 0 10px;
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 11px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--muted);
@@ -274,46 +281,59 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   .presets {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
     margin-bottom: 14px;
   }
   .btn {
-    border: 1px solid var(--border);
-    background: #23272f;
+    border: 1px solid #303640;
+    background: #1f2329;
     color: var(--text);
-    border-radius: 6px;
-    padding: 6px 12px;
-    font-size: 13px;
+    border-radius: 4px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
-    transition: background 0.12s, border-color 0.12s;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
   }
-  .btn:hover { background: #2c313b; border-color: #3d4554; }
+  .btn:hover { background: #282d35; border-color: var(--border-hover); color: var(--strong); }
+  .btn.active {
+    background: var(--accent);
+    border-color: var(--accent-border);
+    color: #f4f7fb;
+    font-weight: 600;
+  }
   .btn-primary {
     background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
+    border-color: var(--accent-border);
+    color: #f4f7fb;
     font-weight: 600;
     white-space: nowrap;
+    min-width: 86px;
   }
-  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-border); }
+  .btn:focus-visible, .url-input:focus-visible, label.layer input:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
   .layers {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-    gap: 8px;
+    gap: 7px;
   }
   label.layer {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: #15181d;
+    border-radius: 4px;
+    background: var(--inset);
     cursor: pointer;
     user-select: none;
+    transition: border-color 0.12s, background 0.12s;
   }
-  label.layer:hover { border-color: #3e4656; }
-  label.layer input { accent-color: var(--accent); margin: 0; }
+  label.layer:hover { border-color: var(--border-hover); background: #1a1f26; }
+  label.layer input { accent-color: var(--accent-border); margin: 0; }
   label.layer code {
     margin-left: auto;
     color: var(--muted);
@@ -328,18 +348,18 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   .url-input {
     flex: 1;
     min-width: 0;
-    padding: 8px 12px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: #101216;
+    padding: 7px 10px;
+    border-radius: 4px;
+    border: 1px solid #2e343f;
+    background: var(--inset);
     color: #b8d2ef;
     font-family: Consolas, ui-monospace, monospace;
-    font-size: 13px;
+    font-size: 12.5px;
   }
   .hint {
-    margin: 8px 0 0;
+    margin: 7px 0 0;
     color: var(--muted);
-    font-size: 12px;
+    font-size: 11.5px;
   }
   .preview-header {
     display: flex;
@@ -348,13 +368,15 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     margin-bottom: 10px;
   }
   .status {
-    font-size: 12px;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--muted);
   }
-  .status.ok { color: #5cc98e; }
+  .status.ok { color: var(--ok); }
   .checker {
+    position: relative;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 6px;
     overflow: hidden;
     background-color: #16181c;
     background-image:
@@ -369,6 +391,18 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     align-items: center;
     justify-content: center;
   }
+  .empty-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    font-size: 12.5px;
+    pointer-events: none;
+    background: rgba(21, 23, 26, 0.45);
+  }
+  .empty-overlay.hidden { display: none; }
   #preview {
     width: 100%;
     height: 100%;
@@ -380,8 +414,8 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 <body>
 <div class="wrap">
   <header>
-    <h1>TruePOV Web Overlay Setup</h1>
-    <span class="sub">Pick layers to generate a Browser Source URL</span>
+    <h1>TruePOV Browser Source</h1>
+    <span class="sub">Select layers to build an OBS Browser Source URL</span>
   </header>
 
   <section class="card">
@@ -390,20 +424,20 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
       <button class="btn" type="button" data-preset="all">All Layers</button>
       <button class="btn" type="button" data-preset="radar">Radar Only</button>
       <button class="btn" type="button" data-preset="keys,strafe,flash">HUD Only</button>
-      <button class="btn" type="button" data-preset="radar,voice">Minimal (Radar + Voice)</button>
+      <button class="btn" type="button" data-preset="radar,voice">Radar + Voice</button>
     </div>
 
-    <h2 class="section-title">Visible Layers</h2>
+    <h2 class="section-title">Layers</h2>
     <div class="layers" id="layers"></div>
   </section>
 
   <section class="card">
-    <h2 class="section-title">Browser Source URL</h2>
+    <h2 class="section-title">URL</h2>
     <div class="url-row">
       <input id="url-out" class="url-input" type="text" readonly>
       <button id="copy-btn" class="btn btn-primary" type="button">Copy URL</button>
     </div>
-    <p class="hint">Add as a Browser Source matching your CS2 resolution. Background is already transparent.</p>
+    <p class="hint">Match your CS2 resolution in OBS Browser Source. Background is transparent.</p>
   </section>
 
   <section class="card">
@@ -413,6 +447,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     </div>
     <div class="checker">
       <canvas id="preview" width="1920" height="1080"></canvas>
+      <div id="empty-hint" class="empty-overlay">Waiting for CS2 or Settings preview...</div>
     </div>
   </section>
 </div>
@@ -420,12 +455,12 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 (() => {
 """ + _WEB_OVERLAY_DECODER_JS + """
   const LAYER_DEFS = [
-    { id: 0, alias: "radar", label: "POV Radar" },
+    { id: 0, alias: "radar", label: "Radar" },
     { id: 1, alias: "keys", label: "Keystrokes" },
     { id: 2, alias: "strafe", label: "Velocity / Strafe" },
     { id: 3, alias: "flash", label: "Utility Hit" },
-    { id: 4, alias: "voice", label: "Voice Comms HUD" },
-    { id: 5, alias: "next_round", label: "Next Round / Skip" },
+    { id: 4, alias: "voice", label: "Voice HUD" },
+    { id: 5, alias: "next_round", label: "Skip Banner" },
     { id: 6, alias: "nade_chat", label: "Utility Chat" }
   ];
 
@@ -433,6 +468,8 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   const urlOut = document.getElementById("url-out");
   const copyBtn = document.getElementById("copy-btn");
   const connStatus = document.getElementById("conn-status");
+  const emptyHint = document.getElementById("empty-hint");
+  const presetBtns = Array.from(document.querySelectorAll("[data-preset]"));
   const decoder = createOverlayDecoder(document.getElementById("preview"), LAYER_DEFS.length);
 
   const checkboxes = new Map();
@@ -457,17 +494,24 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     return LAYER_DEFS.map(d => d.alias).filter(a => checkboxes.get(a).checked);
   }
 
+  function syncActivePreset(sel) {
+    const key = sel.length === LAYER_DEFS.length ? "all" : sel.join(",");
+    for (const btn of presetBtns) {
+      btn.classList.toggle("active", btn.dataset.preset === key);
+    }
+  }
+
   function buildUrlAndQuery() {
     const sel = selectedAliases();
     const base = location.origin;
     if (sel.length === LAYER_DEFS.length) {
-      return { url: base, query: "" };
+      return { url: base, query: "", sel };
     }
     if (sel.length === 0) {
-      return { url: base + "/?layers=none", query: "?layers=none" };
+      return { url: base + "/?layers=none", query: "?layers=none", sel };
     }
     const q = "?layers=" + sel.join(",");
-    return { url: base + "/" + q, query: q };
+    return { url: base + "/" + q, query: q, sel };
   }
 
   let ws = null;
@@ -497,6 +541,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   function connect() {
     closeWs();
     decoder.reset();
+    emptyHint.classList.remove("hidden");
     setStatus("Connecting...", false);
     const sock = new WebSocket("ws://" + location.host + "/ws" + activeQuery);
     sock.binaryType = "arraybuffer";
@@ -509,6 +554,9 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     sock.onmessage = (ev) => {
       const res = decoder.applyFrame(ev.data);
       if (res !== null) {
+        const dv = new DataView(ev.data);
+        const visibleMask = dv.byteLength >= 5 ? dv.getUint8(4) : 0;
+        emptyHint.classList.toggle("hidden", visibleMask !== 0);
         setStatus(`Live · ${res.canvasW}x${res.canvasH}`, true);
       }
     };
@@ -516,6 +564,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     sock.onclose = () => {
       if (ws === sock) {
         ws = null;
+        emptyHint.classList.remove("hidden");
         setStatus("Reconnecting...", false);
         retryTimer = setTimeout(connect, 1000);
       }
@@ -527,15 +576,16 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   }
 
   function applySelection() {
-    const { url, query } = buildUrlAndQuery();
+    const { url, query, sel } = buildUrlAndQuery();
     urlOut.value = url;
+    syncActivePreset(sel);
     if (query !== activeQuery || ws === null) {
       activeQuery = query;
       connect();
     }
   }
 
-  for (const btn of document.querySelectorAll("[data-preset]")) {
+  for (const btn of presetBtns) {
     btn.addEventListener("click", () => {
       const p = btn.dataset.preset;
       const allow = p === "all" ? null : new Set(p.split(","));
@@ -546,9 +596,11 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     });
   }
 
+  urlOut.addEventListener("focus", () => urlOut.select());
+
   let copyTimer = null;
   function flashCopied() {
-    copyBtn.textContent = "Copied!";
+    copyBtn.textContent = "Copied";
     if (copyTimer !== null) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => { copyBtn.textContent = "Copy URL"; }, 1400);
   }
