@@ -1,21 +1,19 @@
 from __future__ import annotations
 
 import time
+import webbrowser
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -63,6 +61,16 @@ from truepov.hud_widgets import (
     _HotkeyButton,
     _make_hud_swatch_icon,
 )
+from truepov.ui_theme import (
+    DarkCheckBox as _DarkCheckBox,
+    SCROLLBAR_CSS as _SCROLLBAR_CSS,
+    StyledComboBox as _StyledComboBox,
+    ToggleSwitch as _ToggleSwitch,
+    _IgnoreUnfocusedWheelFilter,
+    configure_slider_page_step as _configure_slider_page_step,
+    install_unfocused_wheel_guard as _install_unfocused_wheel_guard,
+    make_settings_card as _make_settings_card,
+)
 from truepov.win32 import (
     _primary_screen_geom,
     _screen_geom_for_rect,
@@ -74,229 +82,6 @@ if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
 
 
-class _DarkCheckBox(QCheckBox):
-    def __init__(self, text: str = "", parent: QWidget | None = None):
-        super().__init__(text, parent)
-        _sync_interactive_cursor(self)
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.EnabledChange:
-            _sync_interactive_cursor(self)
-        super().changeEvent(event)
-
-    def hitButton(self, pos) -> bool:
-        return self.rect().contains(pos)
-
-    def sizeHint(self) -> QSize:
-        fm = QFontMetrics(self.font())
-        tw = fm.horizontalAdvance(self.text()) if self.text() else 0
-        w = 16 + (6 + tw if tw else 0) + 4
-        h = max(20, fm.height() + 4)
-        return QSize(w, h)
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        enabled = self.isEnabled()
-        checked = self.isChecked()
-        hovered = self.underMouse() and enabled
-        pressed = self.isDown() and enabled
-        focused = self.hasFocus() and enabled
-
-        box_sz = 14.0
-        bx = 1.0
-        by = (self.height() - box_sz) * 0.5
-        box_rect = QRectF(bx, by, box_sz, box_sz)
-
-        if not enabled:
-            fill = QColor("#223244") if checked else QColor("#15181d")
-            border = QColor("#354b62") if checked else QColor("#2a2f38")
-        elif checked:
-            fill = QColor("#284a6e") if pressed else (QColor("#3a699b") if hovered else QColor("#335d8a"))
-            border = QColor("#8cc4ff") if focused else (QColor("#7ab2eb") if hovered else QColor("#5c95d0"))
-        else:
-            fill = QColor("#121519") if pressed else (QColor("#1b2027") if hovered else QColor("#16191e"))
-            border = QColor("#8cc4ff") if focused else (QColor("#6994c2") if hovered else QColor("#4a5363"))
-
-        p.setBrush(fill)
-        p.setPen(QPen(border, 1.5 if focused else 1.25))
-        p.drawRoundedRect(box_rect, 3.0, 3.0)
-
-        if checked:
-            ck_col = QColor("#f4f7fb") if enabled else QColor("#8d99a8")
-            p.setPen(QPen(ck_col, 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPolyline(
-                QPolygonF(
-                    [
-                        QPointF(bx + 3.2, by + 7.2),
-                        QPointF(bx + 6.0, by + 10.0),
-                        QPointF(bx + 10.9, by + 4.1),
-                    ]
-                )
-            )
-
-        txt = self.text()
-        if txt:
-            p.setFont(self.font())
-            p.setPen(QColor("#dcdfe4") if enabled else QColor("#616975"))
-            p.drawText(
-                QRectF(bx + box_sz + 7.0, 0.0, max(0.0, self.width() - (bx + box_sz + 8.0)), float(self.height())),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                txt,
-            )
-
-
-class _ToggleSwitch(QCheckBox):
-    def __init__(self, text: str = "", parent: QWidget | None = None, bold_label: bool = True):
-        super().__init__(text, parent)
-        self._bold_label = bold_label
-        _sync_interactive_cursor(self)
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.EnabledChange:
-            _sync_interactive_cursor(self)
-        super().changeEvent(event)
-
-    def _label_font(self) -> QFont:
-        f = QFont(self.font())
-        if self._bold_label:
-            f.setWeight(QFont.DemiBold)
-        return f
-
-    def hitButton(self, pos) -> bool:
-        return self.rect().contains(pos)
-
-    def sizeHint(self) -> QSize:
-        fm = QFontMetrics(self._label_font())
-        tw = fm.horizontalAdvance(self.text()) if self.text() else 0
-        w = 32 + (8 + tw if tw else 0) + 4
-        h = max(20, fm.height() + 4)
-        return QSize(w, h)
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        enabled = self.isEnabled()
-        checked = self.isChecked()
-        hovered = self.underMouse() and enabled
-        pressed = self.isDown() and enabled
-        focused = self.hasFocus() and enabled
-
-        tw, th = 30.0, 16.0
-        tx = 1.0
-        ty = (self.height() - th) * 0.5
-        track = QRectF(tx, ty, tw, th)
-
-        if not enabled:
-            t_fill = QColor("#223244") if checked else QColor("#15181d")
-            t_border = QColor("#354b62") if checked else QColor("#2a2f38")
-            knob_col = QColor("#8d99a8") if checked else QColor("#4b525e")
-        elif checked:
-            t_fill = QColor("#284a6e") if pressed else (QColor("#3a699b") if hovered else QColor("#335d8a"))
-            t_border = QColor("#8cc4ff") if focused else (QColor("#7ab2eb") if hovered else QColor("#5c95d0"))
-            knob_col = QColor("#f4f7fb")
-        else:
-            t_fill = QColor("#121519") if pressed else (QColor("#1a1f26") if hovered else QColor("#14171c"))
-            t_border = QColor("#8cc4ff") if focused else (QColor("#6994c2") if hovered else QColor("#454e5e"))
-            knob_col = QColor("#b4becb") if hovered else QColor("#8b95a5")
-
-        p.setBrush(t_fill)
-        p.setPen(QPen(t_border, 1.5 if focused else 1.2))
-        p.drawRoundedRect(track, th * 0.5, th * 0.5)
-
-        knob_d = 11.2
-        kx = (tx + tw - knob_d - 2.4) if checked else (tx + 2.4)
-        ky = ty + (th - knob_d) * 0.5
-        p.setPen(Qt.NoPen)
-        p.setBrush(knob_col)
-        p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
-
-        txt = self.text()
-        if txt:
-            p.setFont(self._label_font())
-            p.setPen(QColor("#e6ebf2") if (enabled and checked) else (QColor("#dcdfe4") if enabled else QColor("#616975")))
-            p.drawText(
-                QRectF(tx + tw + 8.0, 0.0, max(0.0, self.width() - (tx + tw + 9.0)), float(self.height())),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                txt,
-            )
-
-
-class _IgnoreUnfocusedWheelFilter(QObject):
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Wheel and isinstance(watched, QWidget) and not watched.hasFocus():
-            event.ignore()
-            return True
-        return False
-
-
-_unfocused_wheel_filter: _IgnoreUnfocusedWheelFilter | None = None
-
-
-def _install_unfocused_wheel_guard(widget: QWidget):
-    global _unfocused_wheel_filter
-    if _unfocused_wheel_filter is None:
-        _unfocused_wheel_filter = _IgnoreUnfocusedWheelFilter(QApplication.instance())
-    widget.setFocusPolicy(Qt.StrongFocus)
-    widget.installEventFilter(_unfocused_wheel_filter)
-
-
-def _configure_slider_page_step(sld: QSlider):
-    span = max(1, sld.maximum() - sld.minimum())
-    sld.setPageStep(1 if span <= 25 else max(1, span // 10))
-
-
-class _StyledComboBox(QComboBox):
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        _install_unfocused_wheel_guard(self)
-        _sync_interactive_cursor(self)
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.EnabledChange:
-            _sync_interactive_cursor(self)
-        super().changeEvent(event)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        enabled = self.isEnabled()
-        hovered = self.underMouse() and enabled
-        col = QColor("#dbe4f0") if hovered else (QColor("#9aa4b2") if enabled else QColor("#535b67"))
-        cx = self.width() - 11.5
-        cy = self.height() * 0.5 + 0.5
-        p.setPen(QPen(col, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPolyline(
-            QPolygonF(
-                [
-                    QPointF(cx - 3.3, cy - 1.6),
-                    QPointF(cx, cy + 1.8),
-                    QPointF(cx + 3.3, cy - 1.6),
-                ]
-            )
-        )
-
-
-def _make_settings_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
-    card = QFrame()
-    card.setProperty("class", "card")
-    cl = QVBoxLayout(card)
-    cl.setContentsMargins(10, 7, 10, 7)
-    cl.setSpacing(5)
-    if title:
-        tl = QLabel(title)
-        tl.setProperty("class", "cardTitle")
-        cl.addWidget(tl)
-    return card, cl
-
-
 class RadarSettingsWindow(QWidget):
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
@@ -305,6 +90,7 @@ class RadarSettingsWindow(QWidget):
         self._drag_origin = None
         self._last_conn_sig: tuple | None = None
         self.setObjectName("settingsRoot")
+        self.setFocusPolicy(Qt.ClickFocus)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setStyleSheet(
             """
@@ -312,10 +98,21 @@ class RadarSettingsWindow(QWidget):
                 background-color: #15171a;
                 border: 1px solid #2c313a;
             }
+            QScrollArea#settingsBodyScroll,
+            QScrollArea#settingsBodyScroll > QWidget > QWidget,
+            QWidget#settingsBodyWrap {
+                background-color: #15171a;
+                border: none;
+            }
             QFrame#headerBar {
                 background-color: #1a1e24;
                 border: none;
                 border-bottom: 1px solid #262c35;
+            }
+            QFrame#statusPill {
+                background-color: #14171c;
+                border: 1px solid #262c35;
+                border-radius: 4px;
             }
             QFrame#footerBar {
                 background-color: #1a1e24;
@@ -338,7 +135,7 @@ class RadarSettingsWindow(QWidget):
                 font-family: "Segoe UI", sans-serif;
                 font-size: 12px;
             }
-            QLabel:disabled, QCheckBox:disabled { color: #616975; }
+            QLabel:disabled, QCheckBox:disabled { color: #58606d; }
             QLabel[class="paneHdr"] {
                 font-size: 10px;
                 font-weight: 700;
@@ -354,11 +151,13 @@ class RadarSettingsWindow(QWidget):
                 font-size: 10.5px;
                 color: #788291;
             }
+            QLabel[class="hint"]:disabled { color: #4e5561; }
             QLabel[class="valLbl"] {
                 font-size: 11px;
                 color: #b8c2d0;
                 font-weight: 600;
             }
+            QLabel[class="valLbl"]:disabled { color: #58606d; }
             QSlider::groove:horizontal { height: 4px; background: #2a2e35; border-radius: 2px; }
             QSlider::sub-page:horizontal { height: 4px; background: #3b6998; border-radius: 2px; }
             QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; background: #d4dbe4; }
@@ -366,6 +165,9 @@ class RadarSettingsWindow(QWidget):
             QSlider::handle:horizontal:pressed { background: #9bc4ee; }
             QSlider::handle:horizontal:disabled { background: #4a505b; }
             QSlider::sub-page:horizontal:disabled { background: #262b33; }
+            QSlider[muted="true"]::sub-page:horizontal { background: #2a313c; }
+            QSlider[muted="true"]::handle:horizontal { background: #7f8998; }
+            QSlider[muted="true"]::handle:horizontal:hover { background: #d4dbe4; border: 1px solid #6ba6e0; }
             QSlider:focus { border: none; outline: none; }
             QSlider::handle:horizontal:focus { border: 1px solid #8cc4ff; background: #eaf2fb; }
             QPushButton {
@@ -382,9 +184,10 @@ class RadarSettingsWindow(QWidget):
             }
             QPushButton#headerCloseBtn:hover { background: #3a2326; color: #f4d8da; }
             QPushButton#headerCloseBtn:pressed { background: #4d2c30; color: #ffffff; }
+            QPushButton#headerCloseBtn:focus { border: 1px solid #8cc4ff; }
             QPushButton[class="primary"] {
                 background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
-                padding: 5px 12px; font-weight: 600; color: #f0f4f8;
+                padding: 5px 14px; font-weight: 600; color: #f0f4f8;
             }
             QPushButton[class="primary"]:hover { background: #3d6da1; }
             QPushButton[class="primary"]:pressed { background: #284a6e; }
@@ -432,8 +235,7 @@ class RadarSettingsWindow(QWidget):
                 padding: 3px 22px 3px 8px; min-height: 18px;
             }
             QComboBox:hover, QComboBox:focus { border-color: #487bb0; }
-            QComboBox:disabled { background: #16181c; color: #636b78; border-color: #232730; }
-            QScrollArea#settingsBodyScroll { background: transparent; border: none; }
+            QComboBox:disabled { background: #16181c; color: #58606d; border-color: #232730; }
             QComboBox::drop-down { border: none; width: 18px; }
             QComboBox QAbstractItemView {
                 background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
@@ -441,16 +243,17 @@ class RadarSettingsWindow(QWidget):
             }
             QSpinBox {
                 background: #16191e; border: 1px solid #2e343f; border-radius: 4px;
-                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px;
-                padding: 2px 6px; min-height: 18px;
+                color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 11.5px;
+                padding: 2px 5px; min-height: 18px;
                 selection-background-color: #335d8a; selection-color: #f0f4f8;
             }
             QSpinBox:hover, QSpinBox:focus { border-color: #487bb0; }
-            QSpinBox:disabled { background: #16181c; color: #636b78; border-color: #232730; }
+            QSpinBox:disabled { background: #16181c; color: #58606d; border-color: #232730; }
             QSpinBox::up-button, QSpinBox::down-button {
                 subcontrol-origin: border; width: 0px; height: 0px; border: none;
             }
             """
+            + _SCROLLBAR_CSS
         )
 
         outer = QVBoxLayout(self)
@@ -460,54 +263,49 @@ class RadarSettingsWindow(QWidget):
         header_bar = QFrame()
         self._header_bar = header_bar
         header_bar.setObjectName("headerBar")
-        header_bar.setFixedHeight(34)
+        header_bar.setFixedHeight(36)
         header_bar.setCursor(Qt.SizeAllCursor)
         hdr_l = QHBoxLayout(header_bar)
-        hdr_l.setContentsMargins(14, 0, 14, 0)
-        hdr_l.setSpacing(8)
+        hdr_l.setContentsMargins(14, 0, 10, 0)
+        hdr_l.setSpacing(10)
         title_lbl = QLabel("TruePOV")
         title_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #eef2f7;")
-        sub_lbl = QLabel("Overlay & Demo Control")
-        sub_lbl.setStyleSheet("font-size: 11px; color: #7f8a9a;")
 
         status_pill = QFrame()
-        status_pill.setStyleSheet(
-            "QFrame { background: #14171c; border: 1px solid #262c35; border-radius: 4px; }"
-        )
+        status_pill.setObjectName("statusPill")
+        self._status_pill = status_pill
         sp_l = QHBoxLayout(status_pill)
         sp_l.setContentsMargins(7, 2, 8, 2)
         sp_l.setSpacing(5)
         self.status_dot = QLabel()
-        self.status_dot.setFixedSize(8, 8)
+        self.status_dot.setFixedSize(7, 7)
         self.status_lbl = QLabel("")
         self.status_lbl.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #9aa4b2;")
         sp_l.addWidget(self.status_dot)
         sp_l.addWidget(self.status_lbl)
 
-        hint_pill = QLabel("Drag HUDs on screen · Scroll to resize")
-        hint_pill.setStyleSheet(
-            "background: #14171c; border: 1px solid #262c35; border-radius: 4px; "
-            "padding: 2px 8px; color: #8c96a6; font-size: 10.5px;"
-        )
+        hint_lbl = QLabel("Drag HUDs to move · Scroll to resize")
+        hint_lbl.setStyleSheet("color: #747e8e; font-size: 10.5px;")
         self._btn_header_close = QPushButton("×")
         self._btn_header_close.setObjectName("headerCloseBtn")
-        self._btn_header_close.setFixedSize(22, 22)
+        self._btn_header_close.setFixedSize(24, 24)
+        self._btn_header_close.setFocusPolicy(Qt.NoFocus)
         self._btn_header_close.setCursor(Qt.PointingHandCursor)
-        self._btn_header_close.setToolTip("Close settings")
+        self._btn_header_close.setToolTip("Close settings (Esc)")
         self._btn_header_close.clicked.connect(self.overlay._toggle_calib_mode)
         hdr_l.addWidget(title_lbl)
-        hdr_l.addWidget(sub_lbl)
         hdr_l.addWidget(status_pill)
         hdr_l.addStretch(1)
-        hdr_l.addWidget(hint_pill)
+        hdr_l.addWidget(hint_lbl)
         hdr_l.addWidget(self._btn_header_close)
         outer.addWidget(header_bar)
 
         body_wrap = QWidget()
+        body_wrap.setObjectName("settingsBodyWrap")
         self._body_wrap = body_wrap
         panes = QHBoxLayout(body_wrap)
-        panes.setContentsMargins(12, 8, 12, 8)
-        panes.setSpacing(10)
+        panes.setContentsMargins(12, 10, 12, 10)
+        panes.setSpacing(12)
         self._body_scroll = QScrollArea()
         self._body_scroll.setObjectName("settingsBodyScroll")
         self._body_scroll.setWidgetResizable(True)
@@ -544,12 +342,12 @@ class RadarSettingsWindow(QWidget):
 
         def add_slider(parent_l: QVBoxLayout, label: str, min_v: int, max_v: int, init_v: int, fmt, on_change):
             row = QHBoxLayout()
-            row.setSpacing(6)
+            row.setSpacing(8)
             lbl = QLabel(label)
             lbl.setFixedWidth(80)
             val_lbl = QLabel(fmt(init_v))
             val_lbl.setProperty("class", "valLbl")
-            val_lbl.setFixedWidth(44)
+            val_lbl.setFixedWidth(52)
             val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             sld = QSlider(Qt.Horizontal)
             sld.setRange(min_v, max_v)
@@ -569,8 +367,10 @@ class RadarSettingsWindow(QWidget):
             parent_l.addLayout(row)
             return lbl, sld, val_lbl
 
-        left_hdr = QLabel("OVERLAY SETTINGS")
+        left_hdr = QLabel("OVERLAY")
         left_hdr.setProperty("class", "paneHdr")
+        left_hdr.setFixedHeight(22)
+        left_hdr.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         left_l.addWidget(left_hdr)
 
         tab_bar = QFrame()
@@ -580,7 +380,7 @@ class RadarSettingsWindow(QWidget):
         tab_bar_l.setSpacing(3)
         self._left_tab_btns: list[QPushButton] = []
         self.left_stack = QStackedWidget()
-        for idx, t_label in enumerate(("Radar", "POV HUD", "Hotkeys")):
+        for idx, t_label in enumerate(("Radar", "HUD", "General")):
             tb = QPushButton(t_label)
             tb.setProperty("class", "tabBtn")
             tb.setCursor(Qt.PointingHandCursor)
@@ -598,9 +398,9 @@ class RadarSettingsWindow(QWidget):
 
         card_r_disp, crd_l = make_card("Display")
         r_top = QHBoxLayout()
-        r_top.setSpacing(6)
-        self.chk_radar = _ToggleSwitch("Enable Radar")
-        self.chk_radar.setToolTip("Show TruePOV radar overlay (when unchecked, restores CS2's default radar).")
+        r_top.setSpacing(8)
+        self.chk_radar = _ToggleSwitch("Radar")
+        self.chk_radar.setToolTip("Show TruePOV radar (restores default CS2 radar when off)")
         self.mode_btn = QPushButton()
         self.mode_btn.setCursor(Qt.PointingHandCursor)
         self.mode_btn.clicked.connect(self._toggle_mode)
@@ -609,9 +409,9 @@ class RadarSettingsWindow(QWidget):
         crd_l.addLayout(r_top)
 
         theme_row = QHBoxLayout()
-        theme_row.setSpacing(6)
+        theme_row.setSpacing(8)
         self.lbl_hud_color = QLabel("HUD Color")
-        self.lbl_hud_color.setFixedWidth(74)
+        self.lbl_hud_color.setFixedWidth(80)
         self.cmb_hud_color = _StyledComboBox()
         for cid, label, col in HUD_COLOR_PRESETS:
             self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), label, cid)
@@ -619,6 +419,11 @@ class RadarSettingsWindow(QWidget):
         theme_row.addWidget(self.lbl_hud_color)
         theme_row.addWidget(self.cmb_hud_color, 1)
         crd_l.addLayout(theme_row)
+
+        sep_sync = QWidget()
+        sep_sync.setFixedHeight(1)
+        sep_sync.setStyleSheet("background-color: #252b34;")
+        crd_l.addWidget(sep_sync)
 
         self.lbl_sync_name, self.sld_sync, self.lbl_sync_val = add_slider(
             crd_l,
@@ -629,14 +434,14 @@ class RadarSettingsWindow(QWidget):
             lambda v: f"+{v}t" if v > 0 else f"{v}t",
             self._on_sync_offset,
         )
-        sync_tip = "Shift all overlay drawing forward (+) or backward (-) in ticks."
+        sync_tip = "Shift overlay timing forward (+) or backward (-) in ticks"
         self.lbl_sync_name.setToolTip(sync_tip)
         self.sld_sync.setToolTip(sync_tip)
 
         tv_row = QHBoxLayout()
-        tv_row.setSpacing(6)
-        self.chk_trueview_sync = _ToggleSwitch("Auto TrueView Sync")
-        tv_tip = "Automatically syncs the overlay with the TrueView offset."
+        tv_row.setSpacing(8)
+        self.chk_trueview_sync = _ToggleSwitch("TrueView Sync")
+        tv_tip = "Automatically match the TrueView playback offset"
         self.chk_trueview_sync.setToolTip(tv_tip)
         self.lbl_trueview_val = QLabel("")
         self.lbl_trueview_val.setProperty("class", "valLbl")
@@ -654,7 +459,7 @@ class RadarSettingsWindow(QWidget):
         self.chk_stretch = _DarkCheckBox("4:3 Stretch")
         self.chk_utility = _DarkCheckBox("Smokes / Fire")
         self.chk_elev_arrows = _DarkCheckBox("Elevation Arrows")
-        self.chk_elev_arrows.setToolTip("Show up/down triangle markers on players above or below your elevation.")
+        self.chk_elev_arrows.setToolTip("Show up/down triangle markers on players above or below your elevation")
         r_grid = QGridLayout()
         r_grid.setContentsMargins(0, 0, 0, 0)
         r_grid.setHorizontalSpacing(10)
@@ -744,9 +549,9 @@ class RadarSettingsWindow(QWidget):
         self.chk_keys = _ToggleSwitch("Keystrokes")
         self.keys_card_layout.addWidget(self.chk_keys)
         ks_style_row = QHBoxLayout()
-        ks_style_row.setSpacing(6)
+        ks_style_row.setSpacing(8)
         self.lbl_keys_style_name = QLabel("Layout")
-        self.lbl_keys_style_name.setFixedWidth(74)
+        self.lbl_keys_style_name.setFixedWidth(80)
         self.cmb_keys_style = _StyledComboBox()
         for ks_key, ks_label in KEYSTROKE_STYLES:
             self.cmb_keys_style.addItem(ks_label, ks_key)
@@ -792,7 +597,7 @@ class RadarSettingsWindow(QWidget):
         )
         sw_init = int(self.overlay.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))
         sw_row = QHBoxLayout()
-        sw_row.setSpacing(6)
+        sw_row.setSpacing(8)
         self.lbl_sw = QLabel("Width")
         self.lbl_sw.setFixedWidth(80)
         self.sld_strafe_width = QSlider(Qt.Horizontal)
@@ -806,7 +611,7 @@ class RadarSettingsWindow(QWidget):
         self.spn_strafe_width.setSuffix("px")
         self.spn_strafe_width.setButtonSymbols(QSpinBox.NoButtons)
         self.spn_strafe_width.setAlignment(Qt.AlignRight)
-        self.spn_strafe_width.setFixedWidth(44)
+        self.spn_strafe_width.setFixedWidth(52)
         self.spn_strafe_width.setValue(sw_init)
         _install_unfocused_wheel_guard(self.spn_strafe_width)
         self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
@@ -827,13 +632,13 @@ class RadarSettingsWindow(QWidget):
         )
         ph_l.addWidget(card_h_strafe)
 
-        card_h_alerts, cha_l = make_card("Alerts & Radio")
+        card_h_alerts, cha_l = make_card("Alerts")
         self.chk_flash = _DarkCheckBox("Utility Hit")
-        self.chk_flash.setToolTip("Show enemy Flash, HE Grenade, and Molotov/Incendiary hits.")
-        self.chk_next_round = _DarkCheckBox("Next Round")
-        self.chk_next_round.setToolTip("Show countdown banner before auto-skipping to the next round.")
+        self.chk_flash.setToolTip("Show enemy Flash, HE, and Molotov hits")
+        self.chk_next_round = _DarkCheckBox("Skip Banner")
+        self.chk_next_round.setToolTip("Show countdown banner before auto-skipping rounds or pauses")
         self.chk_nade_chat = _DarkCheckBox("Utility Chat")
-        self.chk_nade_chat.setToolTip("Simulate CS2 team radio chat (Smoke, Flash, HE, Molotov, Decoy, Planting, Defusing).")
+        self.chk_nade_chat.setToolTip("Show CS2 team radio chat for grenades, plants, and defuses")
         a_grid = QGridLayout()
         a_grid.setContentsMargins(0, 0, 0, 0)
         a_grid.setHorizontalSpacing(10)
@@ -856,7 +661,7 @@ class RadarSettingsWindow(QWidget):
             chk.setChecked(bool(self.overlay.cfg[key]))
             chk.toggled.connect(lambda val, k=key: self._on_toggle(k, bool(val)))
 
-        # --- Tab 2: Hotkeys ---
+        # --- Tab 2: General ---
         page_keys = QWidget()
         pk_l = QVBoxLayout(page_keys)
         pk_l.setContentsMargins(0, 0, 0, 0)
@@ -866,8 +671,8 @@ class RadarSettingsWindow(QWidget):
         self.btn_key_enemies = _HotkeyButton(self, "key_enemies")
         self.btn_key_settings = _HotkeyButton(self, "key_settings")
         for title_txt, desc_txt, key_btn in (
-            ("Toggle Enemies", "Show / hide unspotted enemies", self.btn_key_enemies),
-            ("Settings / Save", "Open or save & lock overlays", self.btn_key_settings),
+            ("Toggle Enemies", "Show or hide unspotted enemies", self.btn_key_enemies),
+            ("Toggle Settings", "Open or close settings & layout", self.btn_key_settings),
         ):
             k_row = QHBoxLayout()
             k_row.setSpacing(8)
@@ -885,41 +690,11 @@ class RadarSettingsWindow(QWidget):
         self.lbl_hotkey_status = QLabel("")
         self.lbl_hotkey_status.setProperty("class", "hint")
         self.lbl_hotkey_status.setWordWrap(True)
+        self.lbl_hotkey_status.setVisible(False)
         chk_l.addWidget(self.lbl_hotkey_status)
         pk_l.addWidget(card_hk)
 
-        card_cal, ccal_l = make_card("On-Screen Calibration")
-        for action_txt, detail_txt in (
-            ("Drag overlay", "Move position"),
-            ("Corner grip / Wheel", "Resize scale"),
-            ("Velocity side edges", "Adjust width"),
-        ):
-            c_row = QHBoxLayout()
-            c_row.setSpacing(6)
-            l_act = QLabel(action_txt)
-            l_act.setStyleSheet("color: #c8d0dc;")
-            l_det = QLabel(detail_txt)
-            l_det.setProperty("class", "hint")
-            l_det.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            c_row.addWidget(l_act)
-            c_row.addStretch(1)
-            c_row.addWidget(l_det)
-            ccal_l.addLayout(c_row)
-        pk_l.addWidget(card_cal)
-
-        self._reset_armed: bool = False
-        self._reset_arm_timer = QTimer(self)
-        self._reset_arm_timer.setSingleShot(True)
-        self._reset_arm_timer.timeout.connect(self._disarm_reset_layout)
-
-        self.btn_reset_layout = QPushButton("Reset HUD Layout")
-        self.btn_reset_layout.setCursor(Qt.PointingHandCursor)
-        self.btn_reset_layout.setToolTip("Restore all overlay positions, scales, and widths to default.")
-        self._disarm_reset_layout()
-        self.btn_reset_layout.clicked.connect(self._on_reset_layout)
-        pk_l.addWidget(self.btn_reset_layout)
-
-        card_web_overlay, cweb_l = make_card("Browser Source")
+        card_web_overlay, cweb_l = make_card("Browser Source (OBS)")
         web_overlay_url = self.overlay.web_overlay_server.url if self.overlay.web_overlay_server is not None else WEB_OVERLAY_URL
         web_overlay_row = QHBoxLayout()
         web_overlay_row.setSpacing(6)
@@ -930,15 +705,38 @@ class RadarSettingsWindow(QWidget):
         )
         self.btn_copy_web_overlay_url = QPushButton("Copy URL")
         self.btn_copy_web_overlay_url.setCursor(Qt.PointingHandCursor)
-        self.btn_copy_web_overlay_url.setFixedWidth(74)
+        self.btn_copy_web_overlay_url.setFixedWidth(72)
         self.btn_copy_web_overlay_url.clicked.connect(self._on_copy_web_overlay_url)
+        self.btn_open_web_setup = QPushButton("Setup")
+        self.btn_open_web_setup.setCursor(Qt.PointingHandCursor)
+        self.btn_open_web_setup.setFixedWidth(54)
+        self.btn_open_web_setup.setToolTip("Open layer picker & live preview in browser")
+        self.btn_open_web_setup.clicked.connect(self._on_open_web_setup)
         web_overlay_row.addWidget(self.lbl_web_overlay_url, 1)
         web_overlay_row.addWidget(self.btn_copy_web_overlay_url)
+        web_overlay_row.addWidget(self.btn_open_web_setup)
         cweb_l.addLayout(web_overlay_row)
         self.lbl_web_overlay_status = QLabel("")
         self.lbl_web_overlay_status.setProperty("class", "hint")
         cweb_l.addWidget(self.lbl_web_overlay_status)
         pk_l.addWidget(card_web_overlay)
+
+        self._reset_armed: bool = False
+        self._reset_arm_timer = QTimer(self)
+        self._reset_arm_timer.setSingleShot(True)
+        self._reset_arm_timer.timeout.connect(self._disarm_reset_layout)
+
+        card_layout, clay_l = make_card("Layout")
+        self.btn_reset_layout = QPushButton("Reset HUD Layout")
+        self.btn_reset_layout.setCursor(Qt.PointingHandCursor)
+        self.btn_reset_layout.setToolTip("Restore default overlay positions, scales, and widths")
+        self._disarm_reset_layout()
+        self.btn_reset_layout.clicked.connect(self._on_reset_layout)
+        clay_l.addWidget(self.btn_reset_layout)
+        lay_hint = QLabel("Restores default positions, scales, and widths")
+        lay_hint.setProperty("class", "hint")
+        clay_l.addWidget(lay_hint)
+        pk_l.addWidget(card_layout)
         pk_l.addStretch(1)
         self.left_stack.addWidget(page_keys)
 
@@ -958,19 +756,22 @@ class RadarSettingsWindow(QWidget):
         footer_l = QHBoxLayout(footer_bar)
         footer_l.setContentsMargins(12, 8, 12, 8)
         footer_l.setSpacing(8)
-        self.done_btn = QPushButton()
-        self.done_btn.setProperty("class", "primary")
-        self.done_btn.setCursor(Qt.PointingHandCursor)
-        self.done_btn.clicked.connect(self.overlay._toggle_calib_mode)
-        footer_l.addWidget(self.done_btn, 1)
-
         self.quit_btn = QPushButton("Quit Overlay")
-        self.quit_btn.setMinimumWidth(92)
+        self.quit_btn.setMinimumWidth(96)
         self.quit_btn.setCursor(Qt.PointingHandCursor)
-        self.quit_btn.setToolTip("Quit TruePOV overlay")
+        self.quit_btn.setToolTip("Close TruePOV overlay")
         self._disarm_quit_btn()
         self.quit_btn.clicked.connect(self._on_quit_clicked)
         footer_l.addWidget(self.quit_btn)
+
+        footer_l.addStretch(1)
+
+        self.done_btn = QPushButton()
+        self.done_btn.setProperty("class", "primary")
+        self.done_btn.setMinimumWidth(124)
+        self.done_btn.setCursor(Qt.PointingHandCursor)
+        self.done_btn.clicked.connect(self.overlay._toggle_calib_mode)
+        footer_l.addWidget(self.done_btn)
         outer.addWidget(footer_bar)
 
         self._set_left_tab(0)
@@ -997,7 +798,7 @@ class RadarSettingsWindow(QWidget):
         k_enemies = str(self.overlay.cfg.get("key_enemies", "F7"))
         k_settings = str(self.overlay.cfg.get("key_settings", "F8"))
         k_disp = k_enemies if len(k_enemies) <= 10 else f"{k_enemies[:9]}…"
-        self.mode_btn.setToolTip(f"Toggle unspotted enemies on radar ({k_enemies}).")
+        self.mode_btn.setToolTip(f"Toggle unspotted enemies on radar ({k_enemies})")
         if self.overlay.pov_mode:
             self.mode_btn.setText(f"Enemies: OFF ({k_disp})")
             self.mode_btn.setStyleSheet(
@@ -1040,8 +841,6 @@ class RadarSettingsWindow(QWidget):
         radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
         for w in (
             self.mode_btn,
-            self.chk_trueview_sync,
-            self.lbl_trueview_val,
             self.lbl_hud_color,
             self.chk_square,
             self.chk_stretch,
@@ -1207,15 +1006,16 @@ class RadarSettingsWindow(QWidget):
         if hasattr(self, "lbl_hotkey_status"):
             self.lbl_hotkey_status.setText(text)
             self.lbl_hotkey_status.setStyleSheet(f"font-size: 10.5px; color: {color};")
+            self.lbl_hotkey_status.setVisible(bool(text))
 
     def refresh_hotkey_status(self):
         reg_ok = getattr(self.overlay, "_hotkey_reg_ok", {})
         failed = []
-        for cfg_key, label in (("key_enemies", "Toggle Enemies"), ("key_settings", "Settings / Save")):
+        for cfg_key, label in (("key_enemies", "Toggle Enemies"), ("key_settings", "Toggle Settings")):
             if reg_ok.get(cfg_key) is False:
                 failed.append(f"{label} ({self.overlay.cfg.get(cfg_key, '')})")
         if failed:
-            self.set_hotkey_status(f"Shortcut in use by another app: {', '.join(failed)}", "#e5a95c")
+            self.set_hotkey_status(f"In use by another app: {', '.join(failed)}", "#e5a95c")
         else:
             self.set_hotkey_status("", "#8c96a6")
 
@@ -1375,6 +1175,11 @@ class RadarSettingsWindow(QWidget):
         self.btn_copy_web_overlay_url.setText("Copied")
         self._copy_url_timer.start()
 
+    def _on_open_web_setup(self):
+        if self.overlay.web_overlay_server is None:
+            return
+        webbrowser.open(f"{self.overlay.web_overlay_server.url}/setup")
+
     def _on_size_slider(self, px: int):
         self.overlay._resize_by_height(px)
         _, _, _, ch = self.overlay._ref_rect()
@@ -1393,7 +1198,7 @@ class RadarSettingsWindow(QWidget):
             map_name = ""
         if gsi_ok or nc_ok:
             state = "live"
-            txt = f"CS2 Connected · {map_name}" if map_name else "CS2 Connected"
+            txt = f"CS2 connected · {map_name}" if map_name else "CS2 connected"
             dot_col = "#4cc38a"
             txt_col = "#b8e6cf"
         elif is_preview:
@@ -1403,18 +1208,21 @@ class RadarSettingsWindow(QWidget):
             txt_col = "#8c96a6"
         else:
             state = "demo"
-            txt = f"Demo · {map_name}" if map_name else "Demo Loaded"
+            txt = f"Demo · {map_name}" if map_name else "Demo loaded"
             dot_col = "#5e9ad6"
             txt_col = "#b8d2ef"
         sig = (state, txt)
         if sig != self._last_conn_sig:
             self._last_conn_sig = sig
-            self.status_dot.setStyleSheet(f"background: {dot_col}; border-radius: 4px;")
+            self.status_dot.setStyleSheet(f"background: {dot_col}; border-radius: 3px;")
             self.status_lbl.setText(txt)
             self.status_lbl.setStyleSheet(f"font-size: 10.5px; font-weight: 600; color: {txt_col};")
+            self.status_lbl.adjustSize()
+            self._status_pill.adjustSize()
 
         web_srv = self.overlay.web_overlay_server
         self.btn_copy_web_overlay_url.setEnabled(web_srv is not None)
+        self.btn_open_web_setup.setEnabled(web_srv is not None)
         if web_srv is None:
             web_txt = "Port unavailable"
             web_col = "#e5a95c"
@@ -1424,7 +1232,7 @@ class RadarSettingsWindow(QWidget):
                 web_txt = f"Connected ({cnt} client{'s' if cnt != 1 else ''})"
                 web_col = "#4cc38a"
             else:
-                web_txt = "Idle · Add as Browser Source"
+                web_txt = "Idle · Add in OBS"
                 web_col = "#8c96a6"
         web_sig = (web_txt, web_col)
         if web_sig != getattr(self, "_last_web_overlay_sig", None):
@@ -1534,6 +1342,10 @@ class RadarSettingsWindow(QWidget):
             return
         super().closeEvent(event)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.setFocus(Qt.OtherFocusReason)
+
     def hideEvent(self, event):
         self._drag_origin = None
         if hasattr(self, "btn_key_enemies") and self.btn_key_enemies._capturing:
@@ -1584,16 +1396,18 @@ class DemoRemotePanel(QWidget):
         hdr_row.setSpacing(6)
         hdr = QLabel("DEMO REMOTE")
         hdr.setProperty("class", "paneHdr")
+        hdr.setFixedHeight(22)
+        hdr.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr_row.addWidget(hdr)
         hdr_row.addStretch(1)
         self.info_lbl = QLabel("")
         self.info_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.info_lbl.setMinimumHeight(18)
+        self.info_lbl.setFixedHeight(20)
         hdr_row.addWidget(self.info_lbl)
         root.addLayout(hdr_row)
 
-        # Card 1: Quick Transport + Round Start
-        card_nav, cnav_l = _make_settings_card("Quick Transport")
+        # Card 1: Navigation + Round Start
+        card_nav, cnav_l = _make_settings_card("Navigation")
         nav_grid = QGridLayout()
         nav_grid.setContentsMargins(0, 0, 0, 0)
         nav_grid.setHorizontalSpacing(6)
@@ -1656,9 +1470,10 @@ class DemoRemotePanel(QWidget):
         self.sld_round_lead.setRange(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX)
         self.sld_round_lead.setValue(self._last_manual_round_lead)
         self.sld_round_lead.setCursor(Qt.PointingHandCursor)
-        self.sld_round_lead.setToolTip("Seconds before freeze end to jump into each round. Toggle Auto off to adjust manually.")
+        self.sld_round_lead.setToolTip("Seconds before freeze end to jump into each round (drag to switch from Auto)")
         _configure_slider_page_step(self.sld_round_lead)
         _install_unfocused_wheel_guard(self.sld_round_lead)
+        self.sld_round_lead.sliderPressed.connect(self._on_round_lead_pressed)
         self.sld_round_lead.valueChanged.connect(self._on_round_lead_slider)
         cnav_l.addWidget(self.sld_round_lead)
 
@@ -1668,7 +1483,7 @@ class DemoRemotePanel(QWidget):
 
         self.chk_halftime_skip = _DarkCheckBox("Skip Halftime")
         self.chk_halftime_skip.setToolTip(
-            "Skip halftime breaks to the next half. Press any key or click the banner to cancel."
+            "Skip halftime breaks to the next half (press any key or click banner to cancel)"
         )
         self.chk_halftime_skip.setChecked(bool(self.overlay.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT)))
         self.chk_halftime_skip.toggled.connect(self._on_player_lock_changed)
@@ -1676,15 +1491,11 @@ class DemoRemotePanel(QWidget):
         root.addWidget(card_nav)
 
         # Card 2: Player Lock & Auto-Skip Rules
-        card_lock, clk_l = _make_settings_card("Player Lock")
-        self.chk_player_lock = _ToggleSwitch("Enable Player Lock")
-        self.chk_player_lock.setToolTip("Lock to selected player and skip to next round after death.")
+        card_lock, clk_l = _make_settings_card()
+        self.chk_player_lock = _ToggleSwitch("Player Lock")
+        self.chk_player_lock.setToolTip("Lock camera to selected player and skip downtime after death")
         self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
         clk_l.addWidget(self.chk_player_lock)
-
-        lock_hint = QLabel("Lock camera to player & skip downtime")
-        lock_hint.setProperty("class", "hint")
-        clk_l.addWidget(lock_hint)
 
         self.cmb_lock_player = _StyledComboBox()
         self.cmb_lock_player.currentIndexChanged.connect(self._on_player_lock_changed)
@@ -1696,7 +1507,7 @@ class DemoRemotePanel(QWidget):
         clk_l.addWidget(sep_rules)
 
         death_delay_row = QHBoxLayout()
-        death_delay_row.setSpacing(6)
+        death_delay_row.setSpacing(8)
         self.lbl_lock_delay = QLabel("Death Wait")
         self.lbl_lock_delay.setFixedWidth(68)
         init_delay = max(
@@ -1712,32 +1523,28 @@ class DemoRemotePanel(QWidget):
         self.sld_lock_delay.setCursor(Qt.PointingHandCursor)
         _configure_slider_page_step(self.sld_lock_delay)
         _install_unfocused_wheel_guard(self.sld_lock_delay)
-        self.sld_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round.")
+        self.sld_lock_delay.setToolTip("Seconds to wait after the locked player dies before skipping to the next round")
         self.sld_lock_delay.valueChanged.connect(self._on_player_lock_changed)
         self.lbl_lock_delay_val = QLabel("")
         self.lbl_lock_delay_val.setProperty("class", "valLbl")
-        self.lbl_lock_delay_val.setFixedWidth(44)
+        self.lbl_lock_delay_val.setFixedWidth(52)
         self.lbl_lock_delay_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         death_delay_row.addWidget(self.lbl_lock_delay)
         death_delay_row.addWidget(self.sld_lock_delay, 1)
         death_delay_row.addWidget(self.lbl_lock_delay_val)
         clk_l.addLayout(death_delay_row)
 
-        self.lbl_lock_delay_hint = QLabel("")
-        self.lbl_lock_delay_hint.setProperty("class", "hint")
-        clk_l.addWidget(self.lbl_lock_delay_hint)
-
-        self.chk_save_skip = _DarkCheckBox("Skip Own Save Round")
+        self.chk_save_skip = _DarkCheckBox("Skip Own Save")
         self.chk_save_skip.setToolTip(
-            "Skip to the next round when the locked player is saving. Press any key or click the banner to cancel."
+            "Skip to the next round when the locked player is saving (press any key or click banner to cancel)"
         )
         self.chk_save_skip.setChecked(bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)))
         self.chk_save_skip.toggled.connect(self._on_player_lock_changed)
         clk_l.addWidget(self.chk_save_skip)
 
-        self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save Round")
+        self.chk_enemy_save_skip = _DarkCheckBox("Skip Enemy Save")
         self.chk_enemy_save_skip.setToolTip(
-            "Skip to the next round when the enemy team is saving. Press any key or click the banner to cancel."
+            "Skip to the next round when the enemy team is saving (press any key or click banner to cancel)"
         )
         self.chk_enemy_save_skip.setChecked(
             bool(self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
@@ -1761,18 +1568,21 @@ class DemoRemotePanel(QWidget):
             self.btn_round_lead_auto.setProperty("active", active_val)
             self.btn_round_lead_auto.style().unpolish(self.btn_round_lead_auto)
             self.btn_round_lead_auto.style().polish(self.btn_round_lead_auto)
-        self.sld_round_lead.setEnabled(not self._round_lead_auto)
+        if self.sld_round_lead.property("muted") != active_val:
+            self.sld_round_lead.setProperty("muted", active_val)
+            self.sld_round_lead.style().unpolish(self.sld_round_lead)
+            self.sld_round_lead.style().polish(self.sld_round_lead)
 
         if self._round_lead_auto:
-            self.lbl_round_lead_val.setText("Auto")
+            self.lbl_round_lead_val.setText("Voice -1s")
             self.lbl_round_lead_hint.setText("1s before first voice comm (3s fallback)")
         else:
             sec = int(self.sld_round_lead.value())
             if sec == 0:
-                self.lbl_round_lead_val.setText("0s (Instant)")
-                self.lbl_round_lead_hint.setText("Skip entire freezetime")
+                self.lbl_round_lead_val.setText("Instant")
+                self.lbl_round_lead_hint.setText("Skip full freezetime")
             elif sec == PLAYER_LOCK_ROUND_LEAD_MAX:
-                self.lbl_round_lead_val.setText(f"{sec}s (No skip)")
+                self.lbl_round_lead_val.setText("No skip")
                 self.lbl_round_lead_hint.setText("Keep full freezetime")
             else:
                 self.lbl_round_lead_val.setText(f"{sec}s")
@@ -1780,12 +1590,7 @@ class DemoRemotePanel(QWidget):
 
     def _refresh_death_delay_label(self):
         sec = int(self.sld_lock_delay.value())
-        if sec == 0:
-            self.lbl_lock_delay_val.setText("Instant")
-            self.lbl_lock_delay_hint.setText("Skip to next round immediately on death")
-        else:
-            self.lbl_lock_delay_val.setText(f"{sec}s")
-            self.lbl_lock_delay_hint.setText(f"Wait {sec}s after death before skipping")
+        self.lbl_lock_delay_val.setText("Instant" if sec == 0 else f"{sec}s")
 
     def _toggle_round_lead_auto(self):
         self._round_lead_auto = not self._round_lead_auto
@@ -1794,6 +1599,11 @@ class DemoRemotePanel(QWidget):
             self.sld_round_lead.setValue(self._last_manual_round_lead)
             self.sld_round_lead.blockSignals(False)
         self._on_player_lock_changed()
+
+    def _on_round_lead_pressed(self):
+        if self._round_lead_auto:
+            self._round_lead_auto = False
+            self._on_player_lock_changed()
 
     def _on_round_lead_slider(self, val: int):
         self._last_manual_round_lead = int(val)
@@ -1808,7 +1618,7 @@ class DemoRemotePanel(QWidget):
 
         if not players:
             msg = (
-                "Load a demo to select player"
+                "No demo loaded"
                 if getattr(self.overlay, "_is_preview", False)
                 else "No players found"
             )
@@ -1927,7 +1737,6 @@ class DemoRemotePanel(QWidget):
             self.lbl_lock_delay,
             self.sld_lock_delay,
             self.lbl_lock_delay_val,
-            self.lbl_lock_delay_hint,
             self.chk_save_skip,
             self.chk_enemy_save_skip,
         ):
@@ -1961,14 +1770,15 @@ class DemoRemotePanel(QWidget):
                 text = "  ·  ".join(parts)
                 kind = "live"
             elif getattr(self.overlay, "_is_preview", False):
-                text = "Preview Mode"
-                kind = "idle"
+                text = ""
+                kind = "hidden"
             else:
                 text = "Ready"
                 kind = "idle"
         if text != self._last_info_text or kind != self._last_info_kind:
             self._last_info_text = text
             self._last_info_kind = kind
+            self.info_lbl.setVisible(kind != "hidden")
             self.info_lbl.setText(text)
             if kind == "feedback":
                 self.info_lbl.setStyleSheet(
@@ -1980,7 +1790,7 @@ class DemoRemotePanel(QWidget):
                     "background: #1a2634; border: 1px solid #2d4663; border-radius: 4px; "
                     "padding: 1px 7px; color: #b8d2ef; font-size: 10.5px; font-weight: 600;"
                 )
-            else:
+            elif kind == "idle":
                 self.info_lbl.setStyleSheet(
                     "background: #181b21; border: 1px solid #272d37; border-radius: 4px; "
                     "padding: 1px 7px; color: #8c96a6; font-size: 10.5px; font-weight: 500;"
@@ -2091,19 +1901,6 @@ class VoicePanel(QWidget):
                 background: transparent;
                 border: none;
             }
-            QScrollBar:vertical {
-                background: #15171a;
-                width: 6px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #303640;
-                border-radius: 3px;
-                min-height: 18px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
             """
         )
 
@@ -2115,16 +1912,24 @@ class VoicePanel(QWidget):
         hdr_row.setSpacing(6)
         hdr = QLabel("VOICE")
         hdr.setProperty("class", "paneHdr")
+        hdr.setFixedHeight(22)
+        hdr.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr_row.addWidget(hdr)
+        hdr_row.addStretch(1)
         self.voice_status_lbl = QLabel("")
-        self.voice_status_lbl.setStyleSheet("color: #8c96a6; font-size: 10.5px;")
-        self.voice_status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        hdr_row.addWidget(self.voice_status_lbl, 1)
+        self.voice_status_lbl.setFixedHeight(20)
+        self.voice_status_lbl.setStyleSheet(
+            "background: #181b21; border: 1px solid #272d37; border-radius: 4px; "
+            "padding: 1px 6px; color: #9aa4b2; font-size: 10px; font-weight: 600;"
+        )
+        self.voice_status_lbl.setVisible(False)
+        hdr_row.addWidget(self.voice_status_lbl)
         self.btn_voice_reset = QPushButton("Reset")
+        self.btn_voice_reset.setFixedHeight(20)
         self.btn_voice_reset.setToolTip("Clear all Mute / Solo overrides")
         self.btn_voice_reset.setCursor(Qt.PointingHandCursor)
         self.btn_voice_reset.setStyleSheet(
-            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; padding: 1px 8px; font-size: 10.5px; }"
+            "QPushButton { background: #16191e; border: 1px solid #2e343f; border-radius: 4px; color: #b8c2d0; padding: 1px 8px; font-size: 10.5px; }"
             "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
             "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
         )
@@ -2150,8 +1955,8 @@ class VoicePanel(QWidget):
             voice_row.addWidget(btn, 1)
         ccm_l.addLayout(voice_row)
 
-        self.chk_voice_hud = _DarkCheckBox("Speaker HUD")
-        self.chk_voice_hud.setToolTip("Show on-screen speaker indicator for active voice chat.")
+        self.chk_voice_hud = _DarkCheckBox("Voice HUD")
+        self.chk_voice_hud.setToolTip("Show on-screen speaker indicator for active voice chat")
         self.chk_voice_hud.setChecked(bool(self.overlay.cfg.get("voice_hud_enabled", True)))
         self.chk_voice_hud.toggled.connect(lambda val: self.overlay.set_voice_hud_enabled(bool(val)))
         ccm_l.addWidget(self.chk_voice_hud)
@@ -2160,7 +1965,7 @@ class VoicePanel(QWidget):
         reaction_row.setSpacing(4)
         self.chk_voice_reaction = _DarkCheckBox("Kill Reaction")
         self.chk_voice_reaction.setToolTip(
-            "Briefly unmute enemies you kill in Team mode to hear their reaction. Disabled while Solo is active."
+            "Briefly unmute enemies you kill in Team mode (disabled while Solo is active)"
         )
         self.chk_voice_reaction.setChecked(bool(self.overlay.cfg.get("voice_enemy_reaction", False)))
         self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
@@ -2186,7 +1991,7 @@ class VoicePanel(QWidget):
         self.spn_voice_reaction_sec.setAlignment(Qt.AlignCenter)
         self.spn_voice_reaction_sec.setFixedSize(44, 24)
         self.spn_voice_reaction_sec.setKeyboardTracking(False)
-        self.spn_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy.")
+        self.spn_voice_reaction_sec.setToolTip("Duration to unmute a killed enemy")
         self.spn_voice_reaction_sec.setValue(
             int(self.overlay.cfg.get("voice_enemy_reaction_sec", VOICE_REACTION_SEC_DEFAULT))
         )
@@ -2264,7 +2069,7 @@ class VoicePanel(QWidget):
 
         if not players:
             msg = (
-                "Load a demo to use Voice Mixer"
+                "No demo loaded"
                 if getattr(self.overlay, "_is_preview", False)
                 else "No players found"
             )
@@ -2320,7 +2125,7 @@ class VoicePanel(QWidget):
                 name_font.setPixelSize(11)
                 name_font.setWeight(QFont.DemiBold)
                 name_lbl.setFont(name_font)
-                elided_name = QFontMetrics(name_font).elidedText(raw_name, Qt.ElideRight, 168)
+                elided_name = QFontMetrics(name_font).elidedText(raw_name, Qt.ElideRight, 152)
                 name_lbl.setText(elided_name)
                 if elided_name != raw_name:
                     name_lbl.setToolTip(raw_name)
@@ -2418,9 +2223,9 @@ class VoicePanel(QWidget):
         self.chk_voice_hud.blockSignals(False)
         self.chk_voice_hud.setEnabled(voice_on)
         self.chk_voice_hud.setToolTip(
-            "Show on-screen speaker indicator for active voice chat."
+            "Show on-screen speaker indicator for active voice chat"
             if voice_on
-            else "Enable Team or All voice mode to use Speaker HUD."
+            else "Enable Team or All voice mode to use Voice HUD"
         )
 
         reaction_avail = (vmode == "team") and (not solo)
@@ -2441,28 +2246,32 @@ class VoicePanel(QWidget):
         self.btn_voice_reset.setEnabled(bool(muted or solo))
         status_parts: list[str] = []
         if solo:
-            status_parts.append(f"Solo: {len(solo)}")
+            status_parts.append(f"Solo {len(solo)}")
         if muted:
-            status_parts.append(f"Muted: {len(muted)}")
+            status_parts.append(f"Muted {len(muted)}")
         if reaction_map:
-            status_parts.append(f"Reaction: {len(reaction_map)}")
+            status_parts.append(f"Reaction {len(reaction_map)}")
         self.voice_status_lbl.setText(" · ".join(status_parts))
+        self.voice_status_lbl.setVisible(bool(status_parts))
 
         m_off_css = (
             "QPushButton { background: #1f2329; border: 1px solid #303640; border-radius: 3px; "
             "color: #7c8594; font-size: 10px; font-weight: 600; padding: 0px; }"
             "QPushButton:hover { background: #282d35; border-color: #487bb0; color: #dcdfe4; }"
+            "QPushButton:disabled { background: #16181c; border-color: #22262e; color: #464d58; }"
         )
         m_on_css = (
             "QPushButton { background: #9e343b; border: 1px solid #d45b63; border-radius: 3px; "
             "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
             "QPushButton:hover { background: #b43c44; }"
+            "QPushButton:disabled { background: #482326; border-color: #633136; color: #9c7b7e; }"
         )
         s_off_css = m_off_css
         s_on_css = (
             "QPushButton { background: #a87b22; border: 1px solid #e0b048; border-radius: 3px; "
             "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
             "QPushButton:hover { background: #bf8d28; }"
+            "QPushButton:disabled { background: #4c3b1b; border-color: #685226; color: #9e8d6a; }"
         )
 
         init_teams = {int(p["idx"]): int(p.get("init_team", 0)) for p in self.overlay.players}
@@ -2497,6 +2306,9 @@ class VoicePanel(QWidget):
                 name_lbl.setStyleSheet("color: #5d6572; font-size: 11px; font-weight: 600;")
 
             btn_m.setEnabled(voice_on)
+            btn_s.setEnabled(voice_on)
+            btn_m.setToolTip("Mute player" if voice_on else "Enable Team or All voice mode")
+            btn_s.setToolTip("Solo player (hear soloed players only)" if voice_on else "Enable Team or All voice mode")
             btn_m.setStyleSheet(m_on_css if p_idx in muted else m_off_css)
             btn_s.setStyleSheet(s_on_css if p_idx in solo else s_off_css)
             _sync_interactive_cursor(btn_m)

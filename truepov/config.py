@@ -49,7 +49,7 @@ PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC = 3
 PLAYER_LOCK_ROUND_LEAD_VOICE_PRE_SEC = 1.0
 PLAYER_LOCK_ROUND_LEAD_DEFAULT = PLAYER_LOCK_ROUND_LEAD_AUTO
 PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP = (
-    "Jumps to 1s before the first freezetime voice comm, or 3s before round start if no one speaks."
+    "Jumps to 1s before the first freezetime voice comm, or 3s before round start if no one speaks"
 )
 PLAYER_LOCK_KILL_LEAD_SEC = 3.0
 PLAYER_LOCK_SAVE_SKIP_DEFAULT = True
