@@ -287,6 +287,64 @@ class EdgeCaseAuditTests(unittest.TestCase):
         self.assertEqual(sampled, [0, 1, 2, 3])
         self.assertEqual(len(slices), 2)
 
+    def test_offscreen_qt_overlay_full_init_and_render(self):
+        import subprocess
+        import sys
+
+        script = """
+import os, sys
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+import truepov_overlay as tp
+
+tp.user32.GetAsyncKeyState = lambda *_: 0
+
+class _OffscreenOverlay(tp.TruePovOverlay):
+    def _register_hotkeys(self): pass
+    def _unregister_hotkeys(self): pass
+    def _apply_win32_styles(self, click_through: bool): pass
+
+app = QApplication.instance() or QApplication(sys.argv)
+data, pm, lpm = tp.load_preview_overlay_assets()
+# Populate rich demo fields to exercise all _init_demo_state code paths (bisect, shots, kills, voice, etc.)
+data["players"] = [
+    {"idx": 0, "steamid": "76561198000000001", "name": "Alice", "init_team": 3, "voice_slot": 0, "ping": 25},
+    {"idx": 1, "steamid": "76561198000000002", "name": "Bob", "init_team": 2, "voice_slot": 1, "ping": 30},
+]
+data["rounds"] = [{"start_tick": 10, "freeze_end_tick": 20, "end_tick": 60}]
+data["shots"] = [[[25, 100, 100, 0, 1, 1]], []]
+data["kills"] = [[30], []]
+data["kill_events"] = [[[30, 1]], []]
+data["voice_intervals"] = [[[20, 40]], []]
+data["has_voice"] = True
+data["nade_throws"] = [[24, 0, "flash", 3]]
+
+sync = tp.SyncState()
+netcon = tp.NetconWorker(sync, auto_cvars=False)
+ov = _OffscreenOverlay(data, pm, lpm, sync, netcon)
+ov.timer.stop()
+ov.resize(400, 440)
+for sq, cal in ((False, False), (True, False), (False, True)):
+    ov.cfg["square"] = sq
+    ov.calib_mode = cal
+    img = QImage(400, 440, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    ov.render(img)
+    raw = bytes(img.constBits())[: 400 * 440 * 4]
+    assert sum(1 for b in raw[3::4] if b > 0) > 20000
+ov.close()
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

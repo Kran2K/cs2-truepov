@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import builtins
 import subprocess
 import sys
 import unittest
@@ -8,6 +10,132 @@ from pathlib import Path
 from truepov import config, http_server, models, netcon
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+_BUILTIN_NAMES = set(dir(builtins)) | {
+    "__name__",
+    "__file__",
+    "__doc__",
+    "__package__",
+    "__spec__",
+    "__annotations__",
+}
+
+
+def _find_undefined_names(path: Path) -> list[tuple[int, str]]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    mod_bindings = set(_BUILTIN_NAMES)
+
+    def collect_stmt_bindings(stmts, target_set):
+        for node in stmts:
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    target_set.add(a.asname or a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    target_set.add(a.asname or a.name)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                target_set.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    for sub in ast.walk(t):
+                        if isinstance(sub, ast.Name):
+                            target_set.add(sub.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                target_set.add(node.target.id)
+            elif isinstance(node, ast.If):
+                collect_stmt_bindings(node.body, target_set)
+                collect_stmt_bindings(node.orelse, target_set)
+
+    collect_stmt_bindings(tree.body, mod_bindings)
+    undefined: set[tuple[int, str]] = set()
+
+    def visit_scope(node, parent_bindings):
+        local_bindings = set(parent_bindings)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for arg in (
+                list(node.args.posonlyargs)
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+                + ([node.args.vararg] if node.args.vararg else [])
+                + ([node.args.kwarg] if node.args.kwarg else [])
+            ):
+                local_bindings.add(arg.arg)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            for gen in node.generators:
+                for sub in ast.walk(gen.target):
+                    if isinstance(sub, ast.Name):
+                        local_bindings.add(sub.id)
+
+        def collect_locals(n):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n is not node:
+                local_bindings.add(n.name)
+                return
+            if isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and n is not node:
+                return
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    local_bindings.add(a.asname or a.name.split(".")[0])
+            elif isinstance(n, ast.ImportFrom):
+                for a in n.names:
+                    local_bindings.add(a.asname or a.name)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                local_bindings.add(n.id)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                local_bindings.add(n.name)
+            elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+                local_bindings.add(n.name)
+            elif isinstance(n, ast.MatchMapping) and n.rest:
+                local_bindings.add(n.rest)
+            for child in ast.iter_child_nodes(n):
+                collect_locals(child)
+
+        if node is not tree:
+            collect_locals(node)
+
+        def check_loads(n):
+            if (
+                isinstance(
+                    n,
+                    (
+                        ast.FunctionDef,
+                        ast.AsyncFunctionDef,
+                        ast.ClassDef,
+                        ast.Lambda,
+                        ast.ListComp,
+                        ast.SetComp,
+                        ast.DictComp,
+                        ast.GeneratorExp,
+                    ),
+                )
+                and n is not node
+            ):
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for dec in n.decorator_list:
+                        check_loads(dec)
+                    for d in list(n.args.defaults) + [x for x in n.args.kw_defaults if x is not None]:
+                        check_loads(d)
+                elif isinstance(n, ast.ClassDef):
+                    for dec in n.decorator_list:
+                        check_loads(dec)
+                    for b in n.bases:
+                        check_loads(b)
+                visit_scope(n, local_bindings)
+                return
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                if n.id not in local_bindings:
+                    undefined.add((n.lineno, n.id))
+            for child in ast.iter_child_nodes(n):
+                if isinstance(n, ast.AnnAssign) and child is n.annotation:
+                    continue
+                if isinstance(n, ast.arg) and child is n.annotation:
+                    continue
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and child is n.returns:
+                    continue
+                check_loads(child)
+
+        check_loads(node)
+
+    visit_scope(tree, mod_bindings)
+    return sorted(undefined)
 
 
 class HeadlessCoreIsolationTests(unittest.TestCase):
@@ -17,10 +145,9 @@ import sys
 
 class _BlockGuiAndWin32:
     def find_spec(self, fullname, path, target=None):
-        if fullname == "PySide6" or fullname.startswith("PySide6."):
-            raise ImportError(f"Blocked Qt import: {fullname}")
-        if fullname in ("winreg", "ctypes.wintypes"):
-            raise ImportError(f"Blocked Win32 import: {fullname}")
+        blocked = ("PySide6", "winreg", "ctypes.wintypes", "pyarrow", "lz4", "vpk", "demoparser2")
+        if any(fullname == b or fullname.startswith(b + ".") for b in blocked):
+            raise ImportError(f"Blocked non-core import: {fullname}")
         return None
 
 sys.meta_path.insert(0, _BlockGuiAndWin32())
@@ -29,7 +156,12 @@ import truepov.config
 import truepov.models
 import truepov.netcon
 import truepov.http_server
+import truepov.launcher_core
+import truepov.lock_engine
+import truepov.sync_engine
+import truepov.hud_data
 import tools.web_overlay_server
+import tools.truepov_client
 import tools.generate_openapi
 
 assert "PySide6" not in sys.modules
@@ -97,6 +229,19 @@ assert spec["openapi"] == "3.0.3"
         self.assertIs(shim.user32, win32.user32)
         self.assertIs(shim.lerp, models.lerp)
         self.assertIs(shim.lerp_angle, models.lerp_angle)
+
+    def test_no_undefined_names_across_repository(self):
+        py_files = (
+            sorted((ROOT_DIR / "truepov").glob("*.py"))
+            + sorted((ROOT_DIR / "tools").glob("*.py"))
+            + [ROOT_DIR / "truepov_overlay.py", ROOT_DIR / "truepov_launcher.py"]
+        )
+        failures = {}
+        for f in py_files:
+            undef = _find_undefined_names(f)
+            if undef:
+                failures[f.relative_to(ROOT_DIR).as_posix()] = undef
+        self.assertEqual(failures, {})
 
 
 if __name__ == "__main__":

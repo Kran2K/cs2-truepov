@@ -351,6 +351,8 @@ def _send_control_request(api_url: str, token: str, payload: dict) -> tuple[bool
                 err_msg = f"HTTP {e.code}: {body['error']}"
         except (OSError, ValueError):
             pass
+        finally:
+            e.close()
         return (False, int(e.code), err_msg)
     except Exception as e:
         return (False, None, str(e))

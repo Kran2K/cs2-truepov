@@ -722,7 +722,9 @@ class SyncEngineMixin:
         return rt, out
 
     def _world_to_map_px(self, x: float, y: float) -> tuple[float, float]:
-        pos_x = self.overview["pos_x"]
-        pos_y = self.overview["pos_y"]
-        scale = self.overview["scale"]
+        pos_x = float(self.overview.get("pos_x", 0.0))
+        pos_y = float(self.overview.get("pos_y", 0.0))
+        scale = float(self.overview.get("scale", 5.0))
+        if not math.isfinite(scale) or abs(scale) < 1e-6:
+            scale = 5.0
         return (x - pos_x) / scale, (pos_y - y) / scale

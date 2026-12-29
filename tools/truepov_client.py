@@ -47,7 +47,10 @@ def _reject_json_constant(token: str):
 
 
 def _raise_http_error(e: urllib.error.HTTPError) -> None:
-    raw = e.read().decode("utf-8", errors="replace")
+    try:
+        raw = e.read().decode("utf-8", errors="replace")
+    finally:
+        e.close()
     errs: list[str] | None = None
     try:
         body = json.loads(raw)

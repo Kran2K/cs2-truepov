@@ -86,11 +86,14 @@ class NetconWorker(threading.Thread):
         return self.is_connected()
 
     def send_cmd(self, cmd: str) -> bool:
+        cleaned = str(cmd or "").strip()
+        if not cleaned:
+            return False
         failed = False
         with self._send_lock:
             if self._sock:
                 try:
-                    self._sock.sendall((cmd.strip() + "\n").encode("utf-8"))
+                    self._sock.sendall((cleaned + "\n").encode("utf-8"))
                     return True
                 except OSError:
                     self._sock = None
