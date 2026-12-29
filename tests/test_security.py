@@ -190,7 +190,7 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertFalse(body["ok"])
         self.assertEqual(win.cfg["extra_args"], "")
 
-        # Legacy preset with unchanged extra_args applies smoothly
+        # Unchanged extra_args in preset applies when allow_extra_args is false
         with mock.patch("truepov_launcher.load_overlay_cfg_file", return_value=dict(DEFAULT_OVERLAY_CFG)), \
              mock.patch("truepov_launcher.save_overlay_cfg_file") as save_ov:
             code, body = win._apply_settings_payload(
@@ -201,7 +201,7 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertTrue(body["ok"])
             save_ov.assert_called_once()
 
-        # Legacy preset attempting to CHANGE extra_args while disabled is still rejected
+        # Modified extra_args in preset is rejected when allow_extra_args is false
         code, _ = win._apply_settings_payload(
             {"launcher": {"extra_args": "-novid"}},
             allow_unchanged_extra_args=True,

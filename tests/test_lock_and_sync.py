@@ -134,7 +134,7 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     return ov
 
 
-class LockAndSyncBugTests(unittest.TestCase):
+class LockAndSyncTests(unittest.TestCase):
     def test_skip_death_wait_now_pauses_on_match_end_pause_instead_of_rewinding(self):
         ov = _make_stub_overlay(netcon_ok=True)
         ov.next_round_overlay.active_skip = FinalRoundPause(1, 1600, 0.5, 1.5, 3.0, "Pausing Demo", 1.0)

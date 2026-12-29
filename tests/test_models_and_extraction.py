@@ -8,7 +8,7 @@ from tests.test_lock_and_sync import _make_stub_overlay
 from tools import demo_extractor, web_overlay_server
 
 
-class TypedModelsAndRefactorTests(unittest.TestCase):
+class TypedModelsAndExtractionTests(unittest.TestCase):
     def test_skip_banner_union_and_cancel_active_skip(self):
         ov = _make_stub_overlay(netcon_ok=True)
         self.assertIsNone(ov.cancel_active_skip())

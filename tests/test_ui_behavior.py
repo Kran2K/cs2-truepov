@@ -24,7 +24,7 @@ def _ensure_qapp() -> QApplication:
     return app
 
 
-class TestUiUxBehavior(unittest.TestCase):
+class UiBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = _ensure_qapp()

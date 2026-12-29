@@ -17,7 +17,7 @@ from tools.web_overlay_server import start_web_overlay_server
 from truepov import config, http_server, models
 
 
-class EdgeCaseAuditTests(unittest.TestCase):
+class InputValidationTests(unittest.TestCase):
     def test_config_rejects_and_sanitizes_non_finite_and_invalid_types(self):
         bad_vals = [None, "", "   ", 0, -1, True, False, float("nan"), float("inf"), float("-inf"), [], {}]
         for key in (
