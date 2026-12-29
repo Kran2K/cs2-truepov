@@ -7,7 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from truepov import config, http_server, models, netcon
+from truepov import config, http_server, i18n, launcher_core, models, netcon
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 _BUILTIN_NAMES = set(dir(builtins)) | {
@@ -153,6 +153,7 @@ class _BlockGuiAndWin32:
 sys.meta_path.insert(0, _BlockGuiAndWin32())
 
 import truepov.config
+import truepov.i18n
 import truepov.models
 import truepov.netcon
 import truepov.http_server
@@ -270,6 +271,77 @@ assert spec["openapi"] == "3.0.3"
         self.assertIs(shim.user32, win32.user32)
         self.assertIs(shim.lerp, models.lerp)
         self.assertIs(shim.lerp_angle, models.lerp_angle)
+
+    def test_i18n_catalogs_and_localization_helpers(self):
+        import string
+        from tools import web_overlay_server as wos
+
+        self.assertEqual(i18n.DEFAULT_LANGUAGE, "en")
+        self.assertEqual(len(i18n.SUPPORTED_LANGUAGES), 13)
+
+        def _placeholders(text: str) -> set[str]:
+            return {
+                field_name
+                for _, field_name, _, _ in string.Formatter().parse(text)
+                if field_name is not None
+            }
+
+        en_catalog = i18n.load_catalog("en")
+        self.assertTrue(len(en_catalog) > 200)
+        en_keys = set(en_catalog.keys())
+
+        for code, _native_name in i18n.SUPPORTED_LANGUAGES:
+            self.assertTrue(i18n.is_supported_language(code))
+            cat = i18n.load_catalog(code)
+            self.assertEqual(set(cat.keys()), en_keys, msg=f"Key mismatch in locale '{code}'")
+            for k, val in cat.items():
+                self.assertIsInstance(val, str, msg=f"{code}.{k} must be str")
+                self.assertTrue(val.strip(), msg=f"{code}.{k} must be non-empty")
+                self.assertEqual(
+                    _placeholders(val),
+                    _placeholders(en_catalog[k]),
+                    msg=f"Placeholder mismatch in {code}.{k}",
+                )
+
+            self.assertTrue(i18n.ui_font_families(code))
+            self.assertTrue(i18n.hud_font_families(code))
+
+            html_doc = wos.render_web_overlay_setup_html(code).decode("utf-8")
+            self.assertIn(f'<html lang="{code}">', html_doc)
+            self.assertNotIn("__PAGE_TITLE__", html_doc)
+            self.assertNotIn("__LAYER_DEFS__", html_doc)
+
+        # Alias normalization and unknown fallback
+        self.assertEqual(i18n.normalize_language("ko_KR"), "ko")
+        self.assertEqual(i18n.normalize_language("zh-Hans"), "zh-CN")
+        self.assertEqual(i18n.normalize_language("zh_TW"), "zh-TW")
+        self.assertEqual(i18n.normalize_language("pt-br"), "pt-BR")
+        self.assertEqual(i18n.normalize_language("ua"), "uk")
+        self.assertEqual(i18n.normalize_language("jp"), "ja")
+        self.assertEqual(i18n.normalize_language("xx-invalid"), "en")
+
+        # Formatting & unknown key fallback
+        self.assertEqual(i18n.t("launcher.update_available", lang="en", tag="v2.0"), "Update available: v2.0")
+        self.assertEqual(i18n.t("nonexistent.key", lang="ko"), "nonexistent.key")
+
+        # Settings API payload validation for language
+        for code in i18n.LANGUAGE_CODES:
+            l_upd, o_upd, err = launcher_core.validate_settings_payload({"launcher": {"language": code}})
+            self.assertIsNone(err)
+            self.assertEqual(l_upd, {"language": code})
+            self.assertEqual(o_upd, {})
+
+        l_upd, o_upd, err = launcher_core.validate_settings_payload({"language": "ko"})
+        self.assertIsNone(err)
+        self.assertEqual(l_upd, {"language": "ko"})
+        self.assertEqual(o_upd, {})
+
+        _, _, bad_err = launcher_core.validate_settings_payload({"launcher": {"language": "klingon"}})
+        self.assertIsNotNone(bad_err)
+        self.assertEqual(bad_err[0], 400)
+        _, _, bad_type_err = launcher_core.validate_settings_payload({"launcher": {"language": 123}})
+        self.assertIsNotNone(bad_type_err)
+        self.assertEqual(bad_type_err[0], 400)
 
     def test_no_undefined_names_across_repository(self):
         py_files = (

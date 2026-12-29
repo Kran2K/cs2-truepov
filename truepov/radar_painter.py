@@ -29,6 +29,7 @@ from truepov.config import (
     RADAR_FLOOR_FADE_SEC,
 )
 from truepov.hud_widgets import CS_COLORS
+from truepov.i18n import t, ui_font_families
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -242,22 +243,26 @@ def _paint_edit_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha:
     painter.setBrush(Qt.NoBrush)
     painter.drawRoundedRect(QRectF(0.5, 0.5, float(overlay.width()) - 1.0, float(overlay.height()) - 1.0), 6, 6)
 
-    title_pill = QRectF(5.0, 5.0, 44.0, 16.0)
+    title_txt = t("hud.title.radar")
+    tf = QFont()
+    tf.setFamilies(ui_font_families())
+    tf.setWeight(QFont.DemiBold)
+    tf.setPixelSize(10)
+    pill_w = min(max(44.0, QFontMetricsF(tf).horizontalAdvance(title_txt) + 12.0), max(44.0, float(overlay.width()) - 10.0))
+    title_pill = QRectF(5.0, 5.0, pill_w, 16.0)
     painter.setPen(Qt.NoPen)
     painter.setBrush(QColor(18, 20, 24, 215))
     painter.drawRoundedRect(title_pill, 3.0, 3.0)
-    tf = QFont("Segoe UI")
-    tf.setWeight(QFont.DemiBold)
-    tf.setPixelSize(10)
     painter.setFont(tf)
     painter.setPen(QColor("#b8c6d8"))
-    painter.drawText(title_pill, Qt.AlignCenter, "Radar")
+    painter.drawText(title_pill, Qt.AlignCenter, title_txt)
 
     grip = QRectF(float(overlay.width()) - 24.0, float(overlay.height()) - 24.0, 20.0, 20.0)
     painter.setBrush(QColor(31, 35, 41, 230))
     painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0))
     painter.drawRoundedRect(grip, 4.0, 4.0)
-    gf = QFont("Segoe UI")
+    gf = QFont()
+    gf.setFamilies(ui_font_families())
     gf.setWeight(QFont.Bold)
     gf.setPixelSize(11)
     painter.setFont(gf)

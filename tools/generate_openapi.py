@@ -13,6 +13,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from tools import web_overlay_server as _web_overlay
 from truepov import config as _ov_cfg
+from truepov import i18n as _i18n
 
 LAUNCHER_PATH = ROOT_DIR / "truepov_launcher.py"
 OPENAPI_PATH = ROOT_DIR / "openapi.yaml"
@@ -410,7 +411,7 @@ def _build_api_paths(
         "summary": "Update launcher and/or overlay settings",
         "description": (
             "Accepts either nested `{launcher, overlay}` objects or flat top-level keys "
-            "(`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). "
+            "(`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). "
             "Out-of-range numeric values are clamped and persisted immediately. "
             "Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, "
             "`allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. "
@@ -1033,6 +1034,12 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                             "default": "",
                             "description": "Extra CS2 launch arguments (modifying via API requires `\"allow_extra_args\": true` in `launcher_config.json`).",
                         },
+                        "language": {
+                            "type": "string",
+                            "enum": list(_i18n.LANGUAGE_CODES),
+                            "default": _i18n.DEFAULT_LANGUAGE,
+                            "description": "Display language code for launcher, settings, HUD overlays, and web overlay setup.",
+                        },
                         "last_demo_dir": {
                             "type": "string",
                             "readOnly": True,
@@ -1060,6 +1067,7 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                             "properties": {
                                 "insecure": {"type": "boolean"},
                                 "extra_args": {"type": "string"},
+                                "language": {"type": "string", "enum": list(_i18n.LANGUAGE_CODES)},
                             },
                         },
                         "overlay": {"$ref": "#/components/schemas/OverlaySettings"},
@@ -1124,6 +1132,7 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                             "properties": {
                                 "insecure": {"type": "boolean"},
                                 "extra_args": {"type": "string"},
+                                "language": {"type": "string", "enum": list(_i18n.LANGUAGE_CODES)},
                             },
                         },
                         "overlay": {"$ref": "#/components/schemas/OverlaySettings"},

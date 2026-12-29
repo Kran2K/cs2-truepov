@@ -362,6 +362,9 @@ def main():
         cmd.extend(["--icon", str(ICON_ICO)])
     if icon_asset is not None:
         cmd.extend(["--add-data", f"{icon_asset};."])
+    locales_dir = ROOT / "truepov" / "locales"
+    if locales_dir.is_dir():
+        cmd.extend(["--add-data", f"{locales_dir};truepov/locales"])
     for mod in EXCLUDES:
         cmd.extend(["--exclude-module", mod])
     for mod in HIDDEN_IMPORTS:

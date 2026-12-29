@@ -134,7 +134,7 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
     post:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -184,7 +184,7 @@ paths:
       operationId: postSettings
     patch:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -234,7 +234,7 @@ paths:
       operationId: patchSettings
     put:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -993,6 +993,24 @@ components:
           type: string
           default: ""
           description: "Extra CS2 launch arguments (modifying via API requires `\"allow_extra_args\": true` in `launcher_config.json`)."
+        language:
+          type: string
+          enum:
+            - en
+            - ko
+            - ru
+            - zh-CN
+            - pt-BR
+            - pl
+            - tr
+            - es
+            - de
+            - fr
+            - uk
+            - zh-TW
+            - ja
+          default: en
+          description: "Display language code for launcher, settings, HUD overlays, and web overlay setup."
         last_demo_dir:
           type: string
           readOnly: true
@@ -1341,6 +1359,22 @@ components:
               type: boolean
             extra_args:
               type: string
+            language:
+              type: string
+              enum:
+                - en
+                - ko
+                - ru
+                - zh-CN
+                - pt-BR
+                - pl
+                - tr
+                - es
+                - de
+                - fr
+                - uk
+                - zh-TW
+                - ja
         overlay:
           "$ref": "#/components/schemas/OverlaySettings"
       additionalProperties: true
@@ -1449,6 +1483,22 @@ components:
               type: boolean
             extra_args:
               type: string
+            language:
+              type: string
+              enum:
+                - en
+                - ko
+                - ru
+                - zh-CN
+                - pt-BR
+                - pl
+                - tr
+                - es
+                - de
+                - fr
+                - uk
+                - zh-TW
+                - ja
         overlay:
           "$ref": "#/components/schemas/OverlaySettings"
     PresetsResponse:

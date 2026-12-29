@@ -53,6 +53,13 @@ from truepov.config import (
 )
 from truepov.http_server import start_local_http_server
 from truepov.hud_data import HudDataMixin
+from truepov.i18n import (
+    get_language,
+    read_saved_language,
+    register_language_listener,
+    set_language,
+    unregister_language_listener,
+)
 from truepov.hud_widgets import (
     HUD_COLOR_BY_ID,
     HUD_PLAYER_COLORS,
@@ -112,11 +119,13 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         netcon: NetconWorker,
         web_overlay_server: WebOverlayServer | None = None,
         on_quit_callback=None,
+        on_language_changed=None,
     ):
         super().__init__()
         self.sync_state = sync_state
         self.netcon = netcon
         self._on_quit_callback = on_quit_callback
+        self._on_language_changed_cb = on_language_changed
         self._quitting = False
         self._cfg_dirty = False
         self._last_jump_status = ""
@@ -256,6 +265,27 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self.timer.timeout.connect(self._on_tick)
         self._sync_refresh_rate(force=True)
         self.timer.start(max(1, min(16, int(round(1000.0 / self._display_hz)))))
+        register_language_listener(self._handle_language_changed)
+
+    def set_ui_language(self, lang: str) -> None:
+        if self._on_language_changed_cb is not None:
+            self._on_language_changed_cb(lang)
+        else:
+            set_language(lang)
+
+    def _handle_language_changed(self, _lang: str) -> None:
+        if self._quitting:
+            return
+        self._desktop_radar_sig = None
+        self._hud_paint_sigs.clear()
+        self._web_overlay_layer_sigs.clear()
+        if hasattr(self, "settings_win"):
+            self.settings_win.retranslate_ui()
+        if self.isVisible():
+            self.update()
+        for child in self._hud_overlays():
+            if child.isVisible():
+                child.update()
 
     def _sync_refresh_rate(
         self,
@@ -622,6 +652,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if self._quitting:
             return
         self._quitting = True
+        unregister_language_listener(self._handle_language_changed)
         if hasattr(self, "timer"):
             self.timer.stop()
         if self._lock_enabled:
@@ -801,6 +832,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.has_keystrokes,
                 self.edit_mode,
                 tab_h,
+                get_language(),
             )
             if force or keys_sig != self._hud_paint_sigs.get("keys_enabled"):
                 self._hud_paint_sigs["keys_enabled"] = keys_sig
@@ -850,6 +882,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.edit_mode,
                 tab_h,
                 self.pov_idx,
+                get_language(),
             )
             if force or strafe_sig != self._hud_paint_sigs.get("strafe_enabled"):
                 self._hud_paint_sigs["strafe_enabled"] = strafe_sig
@@ -873,6 +906,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.edit_mode,
                 tab_h,
                 anim_bucket if has_burn_pulse else 0,
+                get_language(),
             )
             if force or utility_hit_sig != self._hud_paint_sigs.get("utility_hit_enabled"):
                 self._hud_paint_sigs["utility_hit_enabled"] = utility_hit_sig
@@ -909,6 +943,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.edit_mode,
                 tab_h,
                 anim_bucket if has_voice_pulse else 0,
+                get_language(),
             )
             if force or voice_sig != self._hud_paint_sigs.get("voice_hud_enabled"):
                 self._hud_paint_sigs["voice_hud_enabled"] = voice_sig
@@ -934,6 +969,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.cfg.get("skip_banner_scale"),
                 self.edit_mode,
                 tab_h,
+                get_language(),
             )
             if force or skip_sig != self._hud_paint_sigs.get("skip_banner_enabled"):
                 self._hud_paint_sigs["skip_banner_enabled"] = skip_sig
@@ -954,6 +990,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.cfg.get("utility_chat_scale"),
                 self.edit_mode,
                 tab_h,
+                get_language(),
             )
             if force or utility_chat_sig != self._hud_paint_sigs.get("utility_chat_enabled"):
                 self._hud_paint_sigs["utility_chat_enabled"] = utility_chat_sig
@@ -1327,6 +1364,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 round(self._trueview_pov_lead_ticks()[0], 2),
                 self._noise_circle,
                 round(self._lower_floor_blend, 3),
+                get_language(),
             )
             if self._radar_web_capture_pending or radar_sig != self._desktop_radar_sig:
                 self._desktop_radar_sig = radar_sig
@@ -1850,6 +1888,7 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
 
 def main():
     configure_runtime_stability()
+    set_language(read_saved_language())
     if len(sys.argv) < 2:
         print("Usage: python truepov_overlay.py <demo.dem|cached.json>")
         sys.exit(1)

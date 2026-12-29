@@ -315,8 +315,10 @@ def make_settings_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
     cl = QVBoxLayout(card)
     cl.setContentsMargins(10, 8, 10, 8)
     cl.setSpacing(6)
-    if title:
+    card.title_label = None  # type: ignore[attr-defined]
+    if title is not None:
         tl = QLabel(title)
         tl.setProperty("class", "cardTitle")
         cl.addWidget(tl)
+        card.title_label = tl  # type: ignore[attr-defined]
     return card, cl

@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
+import json
 import math
 import socket
 import struct
 import threading
 import urllib.parse
+
+from truepov.i18n import SUPPORTED_LANGUAGES, get_language, normalize_language, t, ui_font_css
 
 WEB_OVERLAY_PORT = 8767
 WEB_OVERLAY_URL = f"http://127.0.0.1:{WEB_OVERLAY_PORT}"
@@ -206,12 +210,39 @@ html, body {
 </html>
 """).encode("utf-8")
 
-_WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
-<html lang="en">
+def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
+    code = normalize_language(lang) if lang is not None else get_language()
+    font_css = ui_font_css(code).replace(", sans-serif", ", -apple-system, BlinkMacSystemFont, Roboto, sans-serif")
+
+    def _tr(key: str, **kw: object) -> str:
+        return html.escape(t(key, lang=code, **kw))
+
+    def _js(key: str) -> str:
+        return json.dumps(t(key, lang=code), ensure_ascii=False)
+
+    lang_options = "\n".join(
+        f'        <option value="{html.escape(c)}"{" selected" if c == code else ""}>{html.escape(name)}</option>'
+        for c, name in SUPPORTED_LANGUAGES
+    )
+    layer_defs_js = json.dumps(
+        [
+            {"id": 0, "alias": "radar", "label": t("hud.title.radar", lang=code)},
+            {"id": 1, "alias": "keys", "label": t("hud.title.keystrokes", lang=code)},
+            {"id": 2, "alias": "strafe", "label": t("hud.title.strafe", lang=code)},
+            {"id": 3, "alias": "utility_hit", "label": t("hud.title.utility_hit", lang=code)},
+            {"id": 4, "alias": "voice", "label": t("hud.title.voice", lang=code)},
+            {"id": 5, "alias": "skip_banner", "label": t("settings.hud.skip_banner", lang=code)},
+            {"id": 6, "alias": "utility_chat", "label": t("hud.title.utility_chat", lang=code)},
+        ],
+        ensure_ascii=False,
+    )
+
+    page = ("""<!DOCTYPE html>
+<html lang="__LANG__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TruePOV Browser Source Setup</title>
+<title>__PAGE_TITLE__</title>
 <style>
   :root {
     color-scheme: dark;
@@ -235,7 +266,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     padding: 0;
     background: var(--bg);
     color: var(--text);
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    font-family: __FONT_CSS__;
     font-size: 13px;
     line-height: 1.45;
   }
@@ -246,10 +277,17 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   }
   header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 12px;
     margin-bottom: 16px;
+  }
+  .hdr-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px;
   }
   h1 {
     margin: 0;
@@ -260,6 +298,20 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   .sub {
     color: var(--muted);
     font-size: 12.5px;
+  }
+  .lang-select {
+    background: var(--inset);
+    color: var(--text);
+    border: 1px solid #303640;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .lang-select:hover, .lang-select:focus-visible {
+    border-color: var(--border-hover);
+    outline: none;
   }
   .card {
     background: var(--panel);
@@ -288,6 +340,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     color: var(--text);
     border-radius: 4px;
     padding: 5px 11px;
+    font-family: inherit;
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
@@ -315,7 +368,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
   }
   .layers {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 7px;
   }
   label.layer {
@@ -412,63 +465,77 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 <body>
 <div class="wrap">
   <header>
-    <h1>TruePOV Browser Source</h1>
-    <span class="sub">Select layers to build a web overlay URL</span>
+    <div class="hdr-title">
+      <h1>__HEADING__</h1>
+      <span class="sub">__SUBTITLE__</span>
+    </div>
+    <select id="lang-select" class="lang-select" aria-label="__LANG_LABEL__">
+__LANG_OPTIONS__
+    </select>
   </header>
 
   <section class="card">
-    <h2 class="section-title">Presets</h2>
+    <h2 class="section-title">__PRESETS__</h2>
     <div class="presets">
-      <button class="btn" type="button" data-preset="all">All Layers</button>
-      <button class="btn" type="button" data-preset="radar">Radar Only</button>
-      <button class="btn" type="button" data-preset="keys,strafe,utility_hit">HUD Only</button>
-      <button class="btn" type="button" data-preset="radar,voice">Radar + Voice</button>
+      <button class="btn" type="button" data-preset="all">__PRESET_ALL__</button>
+      <button class="btn" type="button" data-preset="radar">__PRESET_RADAR__</button>
+      <button class="btn" type="button" data-preset="keys,strafe,utility_hit">__PRESET_HUD__</button>
+      <button class="btn" type="button" data-preset="radar,voice">__PRESET_RADAR_VOICE__</button>
     </div>
 
-    <h2 class="section-title">Layers</h2>
+    <h2 class="section-title">__LAYERS__</h2>
     <div class="layers" id="layers"></div>
   </section>
 
   <section class="card">
-    <h2 class="section-title">URL</h2>
+    <h2 class="section-title">__URL__</h2>
     <div class="url-row">
       <input id="url-out" class="url-input" type="text" readonly>
-      <button id="copy-btn" class="btn btn-primary" type="button">Copy URL</button>
+      <button id="copy-btn" class="btn btn-primary" type="button">__COPY_URL__</button>
     </div>
-    <p class="hint">Match your CS2 resolution in your browser source. Background is transparent.</p>
+    <p class="hint">__URL_HINT__</p>
   </section>
 
   <section class="card">
     <div class="preview-header">
-      <h2 class="section-title" style="margin:0;">Live Preview</h2>
-      <span id="conn-status" class="status">Connecting...</span>
+      <h2 class="section-title" style="margin:0;">__LIVE_PREVIEW__</h2>
+      <span id="conn-status" class="status">__CONNECTING__</span>
     </div>
     <div class="checker">
       <canvas id="preview" width="1920" height="1080"></canvas>
-      <div id="empty-hint" class="empty-overlay">Waiting for CS2 or Settings preview...</div>
+      <div id="empty-hint" class="empty-overlay">__WAITING_HINT__</div>
     </div>
   </section>
 </div>
 <script>
 (() => {
 """ + _WEB_OVERLAY_DECODER_JS + """
-  const LAYER_DEFS = [
-    { id: 0, alias: "radar", label: "Radar" },
-    { id: 1, alias: "keys", label: "Keystrokes" },
-    { id: 2, alias: "strafe", label: "Velocity / Strafe" },
-    { id: 3, alias: "utility_hit", label: "Utility Hit" },
-    { id: 4, alias: "voice", label: "Voice HUD" },
-    { id: 5, alias: "skip_banner", label: "Skip Banner" },
-    { id: 6, alias: "utility_chat", label: "Utility Chat" }
-  ];
+  const I18N = {
+    copyUrl: __JS_COPY_URL__,
+    copied: __JS_COPIED__,
+    connecting: __JS_CONNECTING__,
+    connected: __JS_CONNECTED__,
+    reconnecting: __JS_RECONNECTING__,
+    liveRes: __JS_LIVE_RES__
+  };
+  const LAYER_DEFS = __LAYER_DEFS__;
 
   const layersEl = document.getElementById("layers");
   const urlOut = document.getElementById("url-out");
   const copyBtn = document.getElementById("copy-btn");
   const connStatus = document.getElementById("conn-status");
   const emptyHint = document.getElementById("empty-hint");
+  const langSelect = document.getElementById("lang-select");
   const presetBtns = Array.from(document.querySelectorAll("[data-preset]"));
   const decoder = createOverlayDecoder(document.getElementById("preview"), LAYER_DEFS.length);
+
+  if (langSelect) {
+    langSelect.addEventListener("change", () => {
+      const next = new URL(location.href);
+      next.searchParams.set("lang", langSelect.value);
+      location.href = next.toString();
+    });
+  }
 
   const checkboxes = new Map();
   for (const def of LAYER_DEFS) {
@@ -540,13 +607,13 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
     closeWs();
     decoder.reset();
     emptyHint.classList.remove("hidden");
-    setStatus("Connecting...", false);
+    setStatus(I18N.connecting, false);
     const sock = new WebSocket("ws://" + location.host + "/ws" + activeQuery);
     sock.binaryType = "arraybuffer";
     ws = sock;
 
     sock.onopen = () => {
-      if (ws === sock) setStatus("Connected", true);
+      if (ws === sock) setStatus(I18N.connected, true);
     };
 
     sock.onmessage = (ev) => {
@@ -555,7 +622,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
         const dv = new DataView(ev.data);
         const visibleMask = dv.byteLength >= 5 ? dv.getUint8(4) : 0;
         emptyHint.classList.toggle("hidden", visibleMask !== 0);
-        setStatus(`Live · ${res.canvasW}x${res.canvasH}`, true);
+        setStatus(I18N.liveRes.replace("{w}", String(res.canvasW)).replace("{h}", String(res.canvasH)), true);
       }
     };
 
@@ -563,7 +630,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
       if (ws === sock) {
         ws = null;
         emptyHint.classList.remove("hidden");
-        setStatus("Reconnecting...", false);
+        setStatus(I18N.reconnecting, false);
         retryTimer = setTimeout(connect, 1000);
       }
     };
@@ -598,9 +665,9 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 
   let copyTimer = null;
   function flashCopied() {
-    copyBtn.textContent = "Copied";
+    copyBtn.textContent = I18N.copied;
     if (copyTimer !== null) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copyBtn.textContent = "Copy URL"; }, 1400);
+    copyTimer = setTimeout(() => { copyBtn.textContent = I18N.copyUrl; }, 1400);
   }
 
   copyBtn.addEventListener("click", () => {
@@ -623,7 +690,41 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 </script>
 </body>
 </html>
-""").encode("utf-8")
+""")
+    replacements = {
+        "__LANG__": html.escape(code),
+        "__FONT_CSS__": font_css,
+        "__PAGE_TITLE__": _tr("web_setup.page_title"),
+        "__HEADING__": _tr("web_setup.heading"),
+        "__SUBTITLE__": _tr("web_setup.subtitle"),
+        "__LANG_LABEL__": _tr("web_setup.language_label"),
+        "__LANG_OPTIONS__": lang_options,
+        "__PRESETS__": _tr("web_setup.presets"),
+        "__PRESET_ALL__": _tr("web_setup.preset_all"),
+        "__PRESET_RADAR__": _tr("web_setup.preset_radar"),
+        "__PRESET_HUD__": _tr("web_setup.preset_hud"),
+        "__PRESET_RADAR_VOICE__": _tr("web_setup.preset_radar_voice"),
+        "__LAYERS__": _tr("web_setup.layers"),
+        "__URL__": _tr("web_setup.url"),
+        "__COPY_URL__": _tr("web_setup.copy_url"),
+        "__URL_HINT__": _tr("web_setup.url_hint"),
+        "__LIVE_PREVIEW__": _tr("web_setup.live_preview"),
+        "__CONNECTING__": _tr("web_setup.connecting"),
+        "__WAITING_HINT__": _tr("web_setup.waiting_hint"),
+        "__JS_COPY_URL__": _js("web_setup.copy_url"),
+        "__JS_COPIED__": _js("web_setup.copied"),
+        "__JS_CONNECTING__": _js("web_setup.connecting"),
+        "__JS_CONNECTED__": _js("web_setup.connected"),
+        "__JS_RECONNECTING__": _js("web_setup.reconnecting"),
+        "__JS_LIVE_RES__": _js("web_setup.live_res"),
+        "__LAYER_DEFS__": layer_defs_js,
+    }
+    for token, val in replacements.items():
+        page = page.replace(token, val)
+    return page.encode("utf-8")
+
+
+_WEB_OVERLAY_SETUP_HTML = render_web_overlay_setup_html("en")
 
 
 def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
@@ -971,7 +1072,9 @@ class WebOverlayServer:
                 return
 
             if path == "/setup":
-                self._send_http(conn, "200 OK", "text/html; charset=utf-8", _WEB_OVERLAY_SETUP_HTML)
+                q_langs = urllib.parse.parse_qs(query_str).get("lang")
+                req_lang = normalize_language(q_langs[0]) if q_langs else get_language()
+                self._send_http(conn, "200 OK", "text/html; charset=utf-8", render_web_overlay_setup_html(req_lang))
                 return
 
             if path == "/ws":

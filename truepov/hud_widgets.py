@@ -23,7 +23,6 @@ from truepov.config import (
     ACCURATE_SPEED_RATIO,
     CS_COLOR_RGB,
     HUD_COLOR_PRESET_SPECS,
-    HUD_FONT_FAMILIES,
     HUD_PLAYER_RGB,
     HUD_TEAM_RGB,
     KEY_A,
@@ -51,6 +50,7 @@ from truepov.config import (
     _is_safe_global_hotkey,
     format_hotkey,
 )
+from truepov.i18n import hud_font_families, t, ui_font_families
 from truepov.models import (
     DeathSkip,
     FinalRoundPause,
@@ -189,8 +189,8 @@ class _HotkeyButton(QPushButton):
         self._capturing = True
         self._set_capturing_style(True)
         self.settings_win.overlay._unregister_hotkeys()
-        self.setText("Press key...")
-        self.settings_win.set_hotkey_status("Press a shortcut (Esc or click again to cancel)", "#9aa4b2")
+        self.setText(t("settings.shortcuts.press_key"))
+        self.settings_win.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2")
         self.settings_win.activateWindow()
         self.setFocus(Qt.MouseFocusReason)
 
@@ -204,7 +204,7 @@ class _HotkeyButton(QPushButton):
 
     def event(self, ev):
         if self._capturing and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab):
-            self.settings_win.set_hotkey_status("Tab cannot be used as a global shortcut", "#e5a95c")
+            self.settings_win.set_hotkey_status(t("settings.shortcuts.tab_blocked"), "#e5a95c")
             self._end_capture(clear_status=False)
             return True
         return super().event(ev)
@@ -221,7 +221,7 @@ class _HotkeyButton(QPushButton):
             return
         qmods = event.modifiers()
         if qmods & Qt.MetaModifier:
-            self.settings_win.set_hotkey_status("Windows key shortcuts are not supported", "#e5a95c")
+            self.settings_win.set_hotkey_status(t("settings.shortcuts.win_blocked"), "#e5a95c")
             self._end_capture(clear_status=False)
             return
         vk = int(event.nativeVirtualKey()) or _QT_KEY_TO_VK.get(int(qt_key), 0)
@@ -234,11 +234,11 @@ class _HotkeyButton(QPushButton):
             mods |= MOD_SHIFT
         spec = format_hotkey(mods, vk)
         if spec is None:
-            self.settings_win.set_hotkey_status("Unsupported key for global shortcut", "#e5a95c")
+            self.settings_win.set_hotkey_status(t("settings.shortcuts.unsupported"), "#e5a95c")
             self._end_capture(clear_status=False)
             return
         if not _is_safe_global_hotkey(mods, vk):
-            self.settings_win.set_hotkey_status("Add Ctrl/Alt/Shift for letter, number, or typing keys", "#e5a95c")
+            self.settings_win.set_hotkey_status(t("settings.shortcuts.need_modifier"), "#e5a95c")
             self._end_capture(clear_status=False)
             return
         self._capturing = False
@@ -259,6 +259,10 @@ class _DraggableHudOverlay(QWidget):
     SCALE_KEY = ""
     ENABLED_KEY = ""
     HUD_TITLE = ""
+    HUD_TITLE_KEY = ""
+
+    def _hud_title(self) -> str:
+        return t(self.HUD_TITLE_KEY) if self.HUD_TITLE_KEY else self.HUD_TITLE
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__()
@@ -437,24 +441,37 @@ class _DraggableHudOverlay(QWidget):
         color: QColor,
         s: float,
         tight_vcenter: bool = False,
+        fit_width: bool = False,
     ):
         s = max(0.01, s)
         painter.save()
         painter.scale(1.0 / s, 1.0 / s)
         f = QFont()
-        f.setFamilies(HUD_FONT_FAMILIES)
+        f.setFamilies(hud_font_families())
         f.setWeight(weight)
-        f.setPixelSize(max(5, int(round(px * s))))
+        px_eff = max(5, int(round(px * s)))
+        f.setPixelSize(px_eff)
         f.setStyleStrategy(QFont.PreferAntialias)
         s_rect = QRectF(rect.x() * s, rect.y() * s, rect.width() * s, rect.height() * s)
+        draw_text = text
+        if fit_width and s_rect.width() > 4.0:
+            fm_fit = QFontMetricsF(f)
+            adv = fm_fit.horizontalAdvance(draw_text)
+            if adv > s_rect.width():
+                min_px = max(5, int(round(px * 0.78 * s)))
+                scaled_px = max(min_px, int(math.floor(px_eff * (s_rect.width() / max(1.0, adv)))))
+                f.setPixelSize(scaled_px)
+                fm_fit = QFontMetricsF(f)
+                if fm_fit.horizontalAdvance(draw_text) > s_rect.width():
+                    draw_text = fm_fit.elidedText(draw_text, Qt.ElideRight, s_rect.width())
         if tight_vcenter:
             fm = QFontMetricsF(f)
-            tb = fm.tightBoundingRect(text)
+            tb = fm.tightBoundingRect(draw_text)
             v_off = -tb.center().y() - (fm.ascent() - fm.descent()) / 2.0
             s_rect = s_rect.translated(0.0, v_off)
         painter.setFont(f)
         painter.setPen(color)
-        painter.drawText(s_rect, align, text)
+        painter.drawText(s_rect, align, draw_text)
         painter.restore()
 
     def _draw_edit_chrome(
@@ -480,19 +497,43 @@ class _DraggableHudOverlay(QWidget):
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(frame_rect, 4.0, 4.0)
 
-        if self.HUD_TITLE:
-            t_rect = title_rect if title_rect is not None else QRectF(0.0, 2.0, float(w), 12.0)
+        hud_title = self._hud_title()
+        if hud_title:
+            t_rect = QRectF(title_rect) if title_rect is not None else QRectF(0.0, 2.0, float(w), 12.0)
             if title_pill:
+                tf = QFont()
+                tf.setFamilies(hud_font_families())
+                tf.setWeight(QFont.DemiBold)
+                tf.setPixelSize(max(6, int(round(9.0 * s))))
+                tw = QFontMetricsF(tf).horizontalAdvance(hud_title) / max(0.01, s)
+                need_w = min(max(t_rect.width(), tw + 10.0), max(24.0, w - 8.0))
+                if t_rect.x() > w * 0.5:
+                    right_edge = min(w - 4.0, t_rect.right())
+                    t_rect = QRectF(max(4.0, right_edge - need_w), t_rect.y(), need_w, t_rect.height())
+                else:
+                    t_rect = QRectF(t_rect.x(), t_rect.y(), min(need_w, max(24.0, w - t_rect.x() - 4.0)), t_rect.height())
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(18, 20, 24, 215))
                 painter.drawRoundedRect(t_rect, 3.0, 3.0)
-            self._draw_hud_text(painter, t_rect, title_align, self.HUD_TITLE, 9.0, QFont.DemiBold, QColor("#b8c6d8"), s)
+            self._draw_hud_text(
+                painter,
+                t_rect,
+                title_align,
+                hud_title,
+                9.0,
+                QFont.DemiBold,
+                QColor("#b8c6d8"),
+                s,
+                fit_width=True,
+            )
 
         grip = QRectF(w - 18.0, h - 18.0, 16.0, 16.0)
         painter.setBrush(QColor(31, 35, 41, 230))
         painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0 / s))
         painter.drawRoundedRect(grip, 4.0, 4.0)
-        gf = QFont("Segoe UI", 9, QFont.Bold)
+        gf = QFont()
+        gf.setFamilies(ui_font_families())
+        gf.setWeight(QFont.Bold)
         gf.setPixelSize(10)
         painter.setFont(gf)
         painter.setPen(QColor("#dcdfe4"))
@@ -572,6 +613,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
     SCALE_KEY = "keys_scale"
     ENABLED_KEY = "keys_enabled"
     HUD_TITLE = "Keystrokes"
+    HUD_TITLE_KEY = "hud.title.keystrokes"
 
     def __init__(self, overlay: "TruePovOverlay"):
         self.display_mask = 0
@@ -741,11 +783,16 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             )
 
         if self.overlay.edit_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
-            pill = QRectF(4.0, self._logical_height() - 14.0, 58.0, 12.0)
+            nd_txt = t("hud.keystrokes.no_data")
+            nf = QFont()
+            nf.setFamilies(hud_font_families())
+            nf.setPixelSize(max(6, int(round(7.5 * s))))
+            nd_w = min(max(58.0, QFontMetricsF(nf).horizontalAdvance(nd_txt) / max(0.01, s) + 10.0), max(58.0, w_log - 24.0))
+            pill = QRectF(4.0, self._logical_height() - 14.0, nd_w, 12.0)
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(18, 20, 24, 215))
             painter.drawRoundedRect(pill, 3.0, 3.0)
-            self._draw_hud_text(painter, pill, Qt.AlignCenter, "No key data", 7.5, QFont.Normal, QColor("#e5a95c"), s)
+            self._draw_hud_text(painter, pill, Qt.AlignCenter, nd_txt, 7.5, QFont.Normal, QColor("#e5a95c"), s, fit_width=True)
 
         self._draw_edit_chrome(
             painter,
@@ -765,6 +812,7 @@ class StrafeOverlay(_DraggableHudOverlay):
     SCALE_KEY = "strafe_scale"
     ENABLED_KEY = "strafe_enabled"
     HUD_TITLE = "Velocity / Strafe"
+    HUD_TITLE_KEY = "hud.title.strafe"
 
     def __init__(self, overlay: "TruePovOverlay"):
         self.display_speed = 0.0
@@ -1294,15 +1342,17 @@ class StrafeOverlay(_DraggableHudOverlay):
         min_left = 132.0 if self.overlay.edit_mode else 90.0
         min_left_compact = 132.0 if self.overlay.edit_mode else 88.0
 
+        hit_lbl = t("hud.strafe.hit")
+        kill_lbl = t("hud.strafe.kill")
         tiers = [
-            ([("hit", "Hit", 4.6), ("kill", "Kill", 5.6), ("tag", "Tagged", 5.8)], 8.5, 2.5, 6.5, min_left),
-            ([("hit", "Hit", 4.6), ("kill", "Kill", 5.6), ("tag", "Tag", 5.8)], 8.0, 2.2, 5.0, min_left_compact),
+            ([("hit", hit_lbl, 4.6), ("kill", kill_lbl, 5.6), ("tag", t("hud.strafe.tagged"), 5.8)], 8.5, 2.5, 6.5, min_left),
+            ([("hit", hit_lbl, 4.6), ("kill", kill_lbl, 5.6), ("tag", t("hud.strafe.tag_short"), 5.8)], 8.0, 2.2, 5.0, min_left_compact),
         ]
 
         chosen = None
         for items, font_px, icon_gap, item_gap, tier_min_left in tiers:
             f = QFont()
-            f.setFamilies(HUD_FONT_FAMILIES)
+            f.setFamilies(hud_font_families())
             f.setWeight(QFont.Normal)
             f.setPixelSize(max(7, int(round(font_px * s))))
             fm = QFontMetricsF(f)
@@ -1463,6 +1513,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
     SCALE_KEY = "utility_hit_scale"
     ENABLED_KEY = "utility_hit_enabled"
     HUD_TITLE = "Utility Hit"
+    HUD_TITLE_KEY = "hud.title.utility_hit"
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__(overlay)
@@ -1568,33 +1619,62 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         icon_cx, icon_cy = 14.0, cy + 15.0
         if kind == "flash":
             self._draw_flash_icon(painter, icon_cx, icon_cy, fg_a)
-            title = "Flash Hit"
+            title = t("hud.utility_hit.flash")
             val_str = f"{primary_val:.1f}s"
         elif kind == "he":
             self._draw_he_icon(painter, icon_cx, icon_cy, fg_a)
-            title = "HE Hit"
+            title = t("hud.utility_hit.he")
             val_str = f"-{int(round(primary_val))}"
         else:
             self._draw_fire_icon(painter, icon_cx, icon_cy, fg_a)
-            title = "Fire Hit"
+            title = t("hud.utility_hit.fire")
             val_str = f"-{int(round(primary_val))}"
 
-        self._draw_hud_text(painter, QRectF(24.0, cy + 5.5, 58.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, title, 11.0, QFont.DemiBold, QColor(240, 244, 248, fg_a), s)
-        self._draw_hud_text(painter, QRectF(82.0, cy + 6.5, 28.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, f"×{count}", 10.0, QFont.DemiBold, QColor(184, 198, 216, fg_a), s)
+        tf_u = QFont()
+        tf_u.setFamilies(hud_font_families())
+        tf_u.setWeight(QFont.DemiBold)
+        tf_u.setPixelSize(max(7, int(round(11.0 * s))))
+        raw_title_w = QFontMetricsF(tf_u).horizontalAdvance(title) / max(0.01, s)
+        title_max_w = 72.0 if kills == 0 else 62.0
+        title_w = min(raw_title_w, title_max_w)
+        self._draw_hud_text(
+            painter,
+            QRectF(24.0, cy + 5.5, title_max_w, 18.0),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            title,
+            11.0,
+            QFont.DemiBold,
+            QColor(240, 244, 248, fg_a),
+            s,
+            fit_width=True,
+        )
+        cnt_x = max(82.0, 24.0 + title_w + 4.0)
+        if cnt_x > 106.0:
+            cnt_x = 24.0 + title_w + 3.0
+        self._draw_hud_text(
+            painter,
+            QRectF(cnt_x, cy + 6.5, 28.0, 16.0),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            f"×{count}",
+            10.0,
+            QFont.DemiBold,
+            QColor(184, 198, 216, fg_a),
+            s,
+        )
 
         val_right = self.BASE_W - 9.0
         self._draw_hud_text(painter, QRectF(110.0, cy + 5.5, val_right - 110.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, val_str, 11.0, QFont.DemiBold, QColor(244, 247, 250, fg_a), s)
 
         if kills > 0:
             vf = QFont()
-            vf.setFamilies(HUD_FONT_FAMILIES)
+            vf.setFamilies(hud_font_families())
             vf.setWeight(QFont.DemiBold)
             vf.setPixelSize(max(7, int(round(11.0 * s))))
             val_w = QFontMetricsF(vf).horizontalAdvance(val_str) / max(0.01, s)
             kill_anchor_x = val_right - val_w - 5.0
             if kills > 1:
                 kf = QFont()
-                kf.setFamilies(HUD_FONT_FAMILIES)
+                kf.setFamilies(hud_font_families())
                 kf.setWeight(QFont.DemiBold)
                 kf.setPixelSize(max(7, int(round(9.5 * s))))
                 k_txt = f"×{kills}"
@@ -1818,6 +1898,15 @@ class SkipBannerOverlay(_DraggableHudOverlay):
         )
         painter.drawRoundedRect(card, 4.0, 4.0)
 
+        _SKIP_LABEL_KEYS = {
+            "Next Round": "hud.skip.next_round",
+            "Skip to Next Round": "hud.skip.skip_to_next_round",
+            "Halftime": "hud.skip.halftime",
+            "Skip to Halftime": "hud.skip.skip_to_halftime",
+            "Pausing Demo": "hud.skip.pausing_demo",
+        }
+        loc_label = t(_SKIP_LABEL_KEYS[label]) if label in _SKIP_LABEL_KEYS else label
+
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(240, 244, 248, 245))
         eyebrow: str | None = None
@@ -1825,21 +1914,21 @@ class SkipBannerOverlay(_DraggableHudOverlay):
             case SaveSkip(mode=save_mode):
                 painter.drawPolygon(QPolygonF([QPointF(10.0, 21.6), QPointF(16.5, 26.0), QPointF(10.0, 30.4)]))
                 painter.drawPolygon(QPolygonF([QPointF(16.5, 21.6), QPointF(23.0, 26.0), QPointF(16.5, 30.4)]))
-                eyebrow = "Enemy Save Round" if save_mode == "enemy_save_skip" else "Save Round"
-                disp_label = "Cancel Skip" if hovered else label
+                eyebrow = t("hud.skip.enemy_save_round" if save_mode == "enemy_save_skip" else "hud.skip.save_round")
+                disp_label = t("hud.skip.cancel_skip") if hovered else loc_label
             case HalftimeSkip():
                 painter.drawPolygon(QPolygonF([QPointF(10.0, 21.6), QPointF(16.5, 26.0), QPointF(10.0, 30.4)]))
                 painter.drawPolygon(QPolygonF([QPointF(16.5, 21.6), QPointF(23.0, 26.0), QPointF(16.5, 30.4)]))
-                eyebrow = "Halftime"
-                disp_label = "Cancel Skip" if hovered else label
+                eyebrow = t("hud.skip.halftime")
+                disp_label = t("hud.skip.cancel_skip") if hovered else loc_label
             case FinalRoundPause():
                 painter.drawRoundedRect(QRectF(12.0, 21.0, 3.2, 10.0), 1.0, 1.0)
                 painter.drawRoundedRect(QRectF(17.6, 21.0, 3.2, 10.0), 1.0, 1.0)
-                eyebrow = "Match Ended"
-                disp_label = "Cancel Pause" if hovered else label
+                eyebrow = t("hud.skip.match_ended")
+                disp_label = t("hud.skip.cancel_pause") if hovered else loc_label
             case DeathSkip():
                 painter.drawPolygon(QPolygonF([QPointF(12.0, 21.2), QPointF(20.5, 26.0), QPointF(12.0, 30.8)]))
-                disp_label = "Cancel Skip" if hovered else label
+                disp_label = t("hud.skip.cancel_skip") if hovered else loc_label
             case _:
                 assert_never(info)
 
@@ -1854,6 +1943,7 @@ class SkipBannerOverlay(_DraggableHudOverlay):
                 QFont.DemiBold,
                 QColor(172, 202, 234, 230),
                 s,
+                fit_width=True,
             )
             label_rect = QRectF(28.0, 16.0, self.BASE_W - 78.0, 18.0)
             sub_rect = QRectF(28.0, 35.0, sub_max_w, 13.0)
@@ -1872,16 +1962,18 @@ class SkipBannerOverlay(_DraggableHudOverlay):
             QFont.DemiBold,
             QColor(240, 244, 248, 248),
             s,
+            fit_width=True,
         )
         self._draw_hud_text(
             painter,
             sub_rect,
             Qt.AlignLeft | Qt.AlignVCenter,
-            "Click or press a key to cancel",
+            t("hud.skip.cancel_hint"),
             8.5,
             QFont.Normal,
             QColor(176, 192, 212, 210),
             s,
+            fit_width=True,
         )
         self._draw_hud_text(
             painter,
@@ -1906,6 +1998,7 @@ class VoiceOverlay(_DraggableHudOverlay):
     SCALE_KEY = "voice_scale"
     ENABLED_KEY = "voice_hud_enabled"
     HUD_TITLE = "Voice HUD"
+    HUD_TITLE_KEY = "hud.title.voice"
 
     def __init__(self, overlay: "TruePovOverlay"):
         self.active_speakers: list[VoiceSpeaker] = []
@@ -2067,15 +2160,15 @@ class VoiceOverlay(_DraggableHudOverlay):
             if not self.overlay.edit_mode:
                 return
             speakers = [
-                VoiceSpeaker(0, "You", 3, VOICE_PLAYER_RGB["blue"], True, True, 1.0, False, 0.0, "Long A"),
-                VoiceSpeaker(1, "Teammate", 3, VOICE_PLAYER_RGB["purple"], False, False, 1.0, False, 0.0, ""),
+                VoiceSpeaker(0, t("hud.voice.sample_you"), 3, VOICE_PLAYER_RGB["blue"], True, True, 1.0, False, 0.0, "Long A"),
+                VoiceSpeaker(1, t("hud.voice.sample_teammate"), 3, VOICE_PLAYER_RGB["purple"], False, False, 1.0, False, 0.0, ""),
             ]
             if (
                 bool(self.overlay.cfg.get("voice_enemy_reaction", False))
                 and str(self.overlay.cfg.get("voice_mode", "team")) == "team"
             ):
                 speakers.append(
-                    VoiceSpeaker(2, "Enemy", 2, VOICE_PLAYER_RGB["yellow"], False, False, 1.0, True, 0.68, "")
+                    VoiceSpeaker(2, t("hud.voice.sample_enemy"), 2, VOICE_PLAYER_RGB["yellow"], False, False, 1.0, True, 0.68, "")
                 )
 
         painter = QPainter(self)
@@ -2089,7 +2182,7 @@ class VoiceOverlay(_DraggableHudOverlay):
         now = time.monotonic()
 
         font = QFont()
-        font.setFamilies(HUD_FONT_FAMILIES)
+        font.setFamilies(hud_font_families())
         font.setWeight(QFont.Bold)
         font.setPixelSize(max(7, int(round(14.0 * s))))
         font.setStyleStrategy(QFont.PreferAntialias)
@@ -2097,7 +2190,7 @@ class VoiceOverlay(_DraggableHudOverlay):
         max_text_w_px = (self.BASE_W - 67.0) * s
 
         badge_font = QFont()
-        badge_font.setFamilies(HUD_FONT_FAMILIES)
+        badge_font.setFamilies(hud_font_families())
         badge_font.setWeight(QFont.Bold)
         badge_font.setPixelSize(max(6, int(round(8.5 * s))))
         badge_font.setStyleStrategy(QFont.PreferAntialias)
@@ -2121,7 +2214,7 @@ class VoiceOverlay(_DraggableHudOverlay):
             place_w = fm.horizontalAdvance(place_txt) / s if place_txt else 0.0
             place_gap = 5.0 if place_txt else 0.0
             if is_reaction:
-                badge_text = "ENEMY"
+                badge_text = t("hud.voice.enemy_badge")
                 badge_w = badge_fm.horizontalAdvance(badge_text) / s + 9.0
                 max_name_w_px = max(24.0, self.BASE_W - 61.0 - badge_w - 14.0) * s
                 elided = fm.elidedText(name, Qt.ElideRight, max_name_w_px)
@@ -2264,13 +2357,14 @@ class VoiceOverlay(_DraggableHudOverlay):
         if self.overlay.edit_mode and not self.overlay.has_voice:
             self._draw_hud_text(
                 painter,
-                QRectF(self.BASE_W - 108.0, 2.0, 102.0, 14.0),
+                QRectF(self.BASE_W - 184.0, 2.0, 178.0, 14.0),
                 Qt.AlignRight | Qt.AlignTop,
-                "No voice data",
+                t("hud.voice.no_data"),
                 9.0,
                 QFont.Normal,
                 QColor("#e5a95c"),
                 s,
+                fit_width=True,
             )
 
         self._draw_edit_chrome(
@@ -2290,6 +2384,7 @@ class UtilityChatOverlay(_DraggableHudOverlay):
     SCALE_KEY = "utility_chat_scale"
     ENABLED_KEY = "utility_chat_enabled"
     HUD_TITLE = "Utility Chat"
+    HUD_TITLE_KEY = "hud.title.utility_chat"
 
     def __init__(self, overlay: "TruePovOverlay"):
         self.active_messages: list[UtilityChatMessage] = []
@@ -2305,9 +2400,9 @@ class UtilityChatOverlay(_DraggableHudOverlay):
             if not self.overlay.edit_mode:
                 return
             msgs = [
-                UtilityChatMessage(3, VOICE_PLAYER_RGB["blue"], "Player", "inc", 1.0, "Long A"),
-                UtilityChatMessage(3, VOICE_PLAYER_RGB["yellow"], "Teammate", "flash", 1.0, "Under A"),
-                UtilityChatMessage(3, VOICE_PLAYER_RGB["green"], "Teammate", "he", 1.0, "Bombsite B"),
+                UtilityChatMessage(3, VOICE_PLAYER_RGB["blue"], t("hud.utility_chat.sample_player"), "inc", 1.0, "Long A"),
+                UtilityChatMessage(3, VOICE_PLAYER_RGB["yellow"], t("hud.utility_chat.sample_teammate"), "flash", 1.0, "Under A"),
+                UtilityChatMessage(3, VOICE_PLAYER_RGB["green"], t("hud.utility_chat.sample_teammate"), "he", 1.0, "Bombsite B"),
             ]
 
         painter = QPainter(self)
@@ -2320,7 +2415,7 @@ class UtilityChatOverlay(_DraggableHudOverlay):
         painter.scale(1.0 / s, 1.0 / s)
 
         font = QFont()
-        font.setFamilies(HUD_FONT_FAMILIES)
+        font.setFamilies(hud_font_families())
         font.setWeight(QFont.Bold)
         font.setPixelSize(max(5, int(round(12.5 * s))))
         font.setStyleStrategy(QFont.PreferAntialias)
@@ -2362,7 +2457,8 @@ class UtilityChatOverlay(_DraggableHudOverlay):
             sh_col = QColor(0, 0, 0, max(5, int(round(215 * alpha))))
             team_tag = "[CT]" if team_num == 3 else "[T]"
             team_col = QColor(154, 194, 236, a255) if team_num == 3 else QColor(232, 196, 118, a255)
-            nade_txt, nade_base = UTILITY_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
+            _, nade_base = UTILITY_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
+            nade_txt = t(f"hud.utility_chat.{nade_code}") if nade_code in UTILITY_CHAT_STYLES else t("hud.utility_chat.fallback")
             nade_col = QColor(nade_base.red(), nade_base.green(), nade_base.blue(), a255)
             place_txt = f" @{place}" if place else ""
             place_col = QColor(118, 224, 104, a255)

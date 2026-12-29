@@ -49,6 +49,18 @@ from tools.demo_extractor import (
     resolve_demo_file,
 )
 from tools.web_overlay_server import WEB_OVERLAY_URL, start_web_overlay_server
+from truepov.i18n import (
+    DEFAULT_LANGUAGE,
+    SUPPORTED_LANGUAGES,
+    get_language,
+    normalize_language,
+    register_language_listener,
+    set_language,
+    t,
+    ui_font_css,
+    ui_font_families,
+    unregister_language_listener,
+)
 from truepov.launcher_core import (
     GITHUB_LATEST_RELEASE_URL,
     GSI_CFG_CONTENT,
@@ -84,6 +96,7 @@ from truepov.ui_theme import (
     FastTooltipStyle,
     STATUS_ERROR,
     STATUS_WARN,
+    StyledComboBox,
 )
 from truepov_overlay import (
     DEFAULT_HUD_LAYOUT_CFG,
@@ -265,12 +278,9 @@ def ensure_gsi_installed(cs2_dir: Path | None = None):
 
 _FastTooltipStyle = FastTooltipStyle
 
-_DROP_BANNER_IDLE_TITLE = "Drop demo here or click to open"
-_DROP_BANNER_IDLE_SUBTITLE = ".dem · .dem.zst · .zip"
-
-
 def _banner_font(pixel_size: int, weight: QFont.Weight | None = None) -> QFont:
-    font = QFont("Segoe UI")
+    font = QFont()
+    font.setFamilies(ui_font_families())
     font.setPixelSize(pixel_size)
     if weight is not None:
         font.setWeight(weight)
@@ -283,8 +293,9 @@ class DemoDropBanner(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedHeight(96)
-        self._title = _DROP_BANNER_IDLE_TITLE
-        self._subtitle = _DROP_BANNER_IDLE_SUBTITLE
+        self._idle = True
+        self._title = t("launcher.drop_idle_title")
+        self._subtitle = t("launcher.drop_idle_subtitle")
         self._match_line = ""
         self._bg_pixmap: QPixmap | None = None
         self._drag_active = False
@@ -299,9 +310,19 @@ class DemoDropBanner(QWidget):
         self._copy_reset_timer.setInterval(1500)
         self._copy_reset_timer.timeout.connect(self._clear_copied_hint)
         self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(t("launcher.drop_idle_tooltip"))
 
     def _is_idle(self) -> bool:
-        return not self._parsing and not self._is_error and self._title == _DROP_BANNER_IDLE_TITLE
+        return bool(self._idle and not self._parsing and not self._is_error)
+
+    def retranslate(self):
+        if self._is_idle():
+            self._title = t("launcher.drop_idle_title")
+            self._subtitle = t("launcher.drop_idle_subtitle")
+            self.setToolTip(t("launcher.drop_idle_tooltip"))
+        elif self._is_error:
+            self.setToolTip(f"{self._title}\n{t('launcher.error_copy_hint')}")
+        self.update()
 
     def _clear_copied_hint(self):
         if self._copied_error:
@@ -314,6 +335,7 @@ class DemoDropBanner(QWidget):
             self.update()
 
     def set_parsing(self, filename: str, pct: int = 0):
+        self._idle = False
         self._title = filename
         self._subtitle = ""
         self._match_line = ""
@@ -341,6 +363,7 @@ class DemoDropBanner(QWidget):
         match_line: str = "",
         is_error: bool = False,
     ):
+        self._idle = False
         self._parsing = False
         self._progress = 0
         self._is_error = bool(is_error)
@@ -356,10 +379,10 @@ class DemoDropBanner(QWidget):
             self._bg_pixmap = None
         if self._is_error:
             self.setCursor(Qt.PointingHandCursor)
-            self.setToolTip(f"{title}\nClick to copy")
+            self.setToolTip(f"{title}\n{t('launcher.error_copy_hint')}")
         elif self._is_idle():
             self.setCursor(Qt.PointingHandCursor)
-            self.setToolTip("Drop a demo file or click to browse")
+            self.setToolTip(t("launcher.drop_idle_tooltip"))
         else:
             self.unsetCursor()
             tip_parts = [p for p in (title, match_line, subtitle) if p]
@@ -459,13 +482,13 @@ class DemoDropBanner(QWidget):
                 Qt.AlignCenter | Qt.TextWordWrap,
                 self._title,
             )
-            hint = "Copied" if self._copied_error else "Click to copy"
+            hint = t("launcher.error_copied_hint") if self._copied_error else t("launcher.error_copy_hint")
             draw_line(_banner_font(10), "#b88a8e", h - 24.0, 16.0, hint)
             return
 
         if self._parsing:
             draw_line(_banner_font(13, QFont.DemiBold), "#f0f4f8", mid - 22.0, 22.0, self._title, elide=True)
-            draw_line(_banner_font(11), "#b8c6d8", mid + 2.0, 20.0, f"Parsing... {self._progress}%")
+            draw_line(_banner_font(11), "#b8c6d8", mid + 2.0, 20.0, t("launcher.parsing_progress", pct=self._progress))
             return
 
         if self._match_line:
@@ -517,8 +540,29 @@ class LauncherWindow(QWidget):
         if not icon.isNull():
             self.setWindowIcon(icon)
         self.setMinimumWidth(420)
-        self.setStyleSheet(
-            """
+        self.cfg = {
+            "insecure": True,
+            "extra_args": "",
+            "last_demo_dir": "",
+            "language": DEFAULT_LANGUAGE,
+        }
+        self._allow_raw_netcon = False
+        self._allow_extra_args = False
+        if LAUNCHER_CFG_PATH.exists():
+            try:
+                loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self.cfg["insecure"] = bool(loaded.get("insecure", True))
+                    self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
+                    self.cfg["last_demo_dir"] = str(loaded.get("last_demo_dir", ""))
+                    self.cfg["language"] = normalize_language(loaded.get("language", DEFAULT_LANGUAGE))
+                    self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
+                    self._allow_extra_args = bool(loaded.get("allow_extra_args", False))
+            except (OSError, ValueError):
+                pass
+        set_language(str(self.cfg["language"]))
+
+        self._base_qss = """
             QWidget { background: #15171a; color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 12px; }
             QPushButton {
                 background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
@@ -537,6 +581,16 @@ class LauncherWindow(QWidget):
             QLineEdit { background: #16191e; border: 1px solid #2e343f; border-radius: 4px; padding: 4px 8px; color: #dcdfe4; }
             QLineEdit:hover { border-color: #3f4857; }
             QLineEdit:focus { border-color: #487bb0; }
+            QComboBox#langCombo {
+                background: #181b21; border: 1px solid #272d37; border-radius: 4px;
+                color: #9aa4b2; font-size: 11px; padding: 1px 20px 1px 7px; min-height: 18px;
+            }
+            QComboBox#langCombo:hover, QComboBox#langCombo:focus { border-color: #487bb0; color: #dcdfe4; }
+            QComboBox#langCombo::drop-down { border: none; width: 16px; }
+            QComboBox#langCombo QAbstractItemView {
+                background: #1a1d22; border: 1px solid #303640; color: #dcdfe4;
+                selection-background-color: #335d8a; selection-color: #f0f4f8; outline: 0;
+            }
             QFrame#updateBanner { background: #1b2a3a; border: 1px solid #35587c; border-radius: 6px; }
             QFrame#updateBanner QLabel { background: transparent; border: none; color: #dbe8f5; font-size: 11px; font-weight: 600; }
             QPushButton#updateDownloadBtn {
@@ -554,22 +608,7 @@ class LauncherWindow(QWidget):
             QPushButton#updateDismissBtn:pressed { background: #1f3042; color: #ffffff; }
             QPushButton#updateDismissBtn:focus { color: #ffffff; border: 1px solid #8cc4ff; border-radius: 4px; }
             """
-        )
-
-        self.cfg = {"insecure": True, "extra_args": "", "last_demo_dir": ""}
-        self._allow_raw_netcon = False
-        self._allow_extra_args = False
-        if LAUNCHER_CFG_PATH.exists():
-            try:
-                loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    self.cfg["insecure"] = bool(loaded.get("insecure", True))
-                    self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
-                    self.cfg["last_demo_dir"] = str(loaded.get("last_demo_dir", ""))
-                    self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
-                    self._allow_extra_args = bool(loaded.get("allow_extra_args", False))
-            except (OSError, ValueError):
-                pass
+        self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css()))
 
         self._api_token = secrets.token_urlsafe(32)
         try:
@@ -581,7 +620,7 @@ class LauncherWindow(QWidget):
         self.event_bus = EventBroadcaster()
         self._event_prev: dict[str, object] = {}
         self._api_request.connect(self._on_api_request, Qt.QueuedConnection)
-        startup_warning: str | None = None
+        startup_warning_key: tuple[str, dict] | None = None
         try:
             self.http_server = start_local_http_server(
                 self.sync_state,
@@ -591,7 +630,7 @@ class LauncherWindow(QWidget):
             )
         except OSError:
             self.http_server = None
-            startup_warning = f"Port {LOCAL_HTTP_PORT} in use — GSI disabled"
+            startup_warning_key = ("launcher.status.port_in_use", {"port": LOCAL_HTTP_PORT})
         self.web_overlay_server = start_web_overlay_server()
         self._write_api_info()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
@@ -613,7 +652,9 @@ class LauncherWindow(QWidget):
         self._launch_started_ts = 0.0
         self._demo_not_yet_watched = False
         self._last_status_pair: tuple[str, str] | None = None
-        self._status_full_text = "Ready"
+        self._status_full_text = t("launcher.status.ready")
+        self._status_spec: tuple[str, dict, str] | None = ("launcher.status.ready", {}, _STATUS_COLOR)
+        self._latest_update_tag: str | None = None
         self._last_edit_mode_active: bool | None = None
 
         root = QVBoxLayout(self)
@@ -628,21 +669,21 @@ class LauncherWindow(QWidget):
         self.update_lbl = QLabel("")
         banner_row.addWidget(self.update_lbl)
         banner_row.addStretch(1)
-        dl_btn = QPushButton("Download")
-        dl_btn.setObjectName("updateDownloadBtn")
-        dl_btn.setAutoDefault(True)
-        dl_btn.setCursor(Qt.PointingHandCursor)
-        dl_btn.setToolTip("Open truepov.app")
-        dl_btn.clicked.connect(lambda: webbrowser.open(UPDATE_DOWNLOAD_URL))
-        banner_row.addWidget(dl_btn)
-        dismiss_btn = QPushButton("×")
-        dismiss_btn.setObjectName("updateDismissBtn")
-        dismiss_btn.setAutoDefault(True)
-        dismiss_btn.setFixedSize(20, 20)
-        dismiss_btn.setCursor(Qt.PointingHandCursor)
-        dismiss_btn.setToolTip("Dismiss")
-        dismiss_btn.clicked.connect(self._dismiss_update_banner)
-        banner_row.addWidget(dismiss_btn)
+        self.dl_btn = QPushButton(t("launcher.download"))
+        self.dl_btn.setObjectName("updateDownloadBtn")
+        self.dl_btn.setAutoDefault(True)
+        self.dl_btn.setCursor(Qt.PointingHandCursor)
+        self.dl_btn.setToolTip(t("launcher.download_tooltip"))
+        self.dl_btn.clicked.connect(lambda: webbrowser.open(UPDATE_DOWNLOAD_URL))
+        banner_row.addWidget(self.dl_btn)
+        self.dismiss_btn = QPushButton("×")
+        self.dismiss_btn.setObjectName("updateDismissBtn")
+        self.dismiss_btn.setAutoDefault(True)
+        self.dismiss_btn.setFixedSize(20, 20)
+        self.dismiss_btn.setCursor(Qt.PointingHandCursor)
+        self.dismiss_btn.setToolTip(t("launcher.dismiss"))
+        self.dismiss_btn.clicked.connect(self._dismiss_update_banner)
+        banner_row.addWidget(self.dismiss_btn)
         self.update_banner.setVisible(False)
         root.addWidget(self.update_banner)
 
@@ -652,27 +693,27 @@ class LauncherWindow(QWidget):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
-        pick_btn = QPushButton("Open Demo")
-        pick_btn.setProperty("class", "sec")
-        pick_btn.setAutoDefault(True)
-        pick_btn.setCursor(Qt.PointingHandCursor)
-        pick_btn.setToolTip("Open demo file (Ctrl+O)")
-        pick_btn.clicked.connect(self._pick_file)
-        btn_row.addWidget(pick_btn)
+        self.pick_btn = QPushButton(t("launcher.open_demo"))
+        self.pick_btn.setProperty("class", "sec")
+        self.pick_btn.setAutoDefault(True)
+        self.pick_btn.setCursor(Qt.PointingHandCursor)
+        self.pick_btn.setToolTip(t("launcher.open_demo_tooltip"))
+        self.pick_btn.clicked.connect(self._pick_file)
+        btn_row.addWidget(self.pick_btn)
 
-        self.watch_btn = QPushButton("Watch")
+        self.watch_btn = QPushButton(t("launcher.watch"))
         self.watch_btn.setAutoDefault(True)
         self.watch_btn.setCursor(Qt.PointingHandCursor)
-        self.watch_btn.setToolTip("Launch CS2 and play the loaded demo")
+        self.watch_btn.setToolTip(t("launcher.watch_tooltip"))
         self.watch_btn.setEnabled(False)
         self.watch_btn.clicked.connect(self._on_watch_clicked)
         btn_row.addWidget(self.watch_btn)
 
-        self.settings_btn = QPushButton("Settings")
+        self.settings_btn = QPushButton(t("launcher.settings"))
         self.settings_btn.setProperty("class", "sec")
         self.settings_btn.setAutoDefault(True)
         self.settings_btn.setCursor(Qt.PointingHandCursor)
-        self.settings_btn.setToolTip("Open overlay settings & layout (Ctrl+,)")
+        self.settings_btn.setToolTip(t("launcher.settings_tooltip"))
         self.settings_btn.setEnabled(True)
         self.settings_btn.clicked.connect(self._toggle_overlay_settings)
         btn_row.addWidget(self.settings_btn)
@@ -682,23 +723,19 @@ class LauncherWindow(QWidget):
         opt_row.setSpacing(8)
         self.chk_insecure = DarkCheckBox("-insecure")
         self.chk_insecure.setChecked(bool(self.cfg["insecure"]))
-        self.chk_insecure.setToolTip(
-            "Launch CS2 with -insecure (ignored when switching demos in running CS2). Recommended."
-        )
+        self.chk_insecure.setToolTip(t("launcher.insecure_tooltip"))
         self.chk_insecure.toggled.connect(lambda v: self._save_launcher_cfg("insecure", bool(v)))
         opt_row.addWidget(self.chk_insecure)
 
         opt_row.addSpacing(4)
-        lbl_args = QLabel("Args")
-        lbl_args.setStyleSheet("color: #9aa4b2;")
-        opt_row.addWidget(lbl_args)
+        self.lbl_args = QLabel(t("launcher.args_label"))
+        self.lbl_args.setStyleSheet("color: #9aa4b2;")
+        opt_row.addWidget(self.lbl_args)
         self.args_edit = QLineEdit(self.cfg["extra_args"])
         self.args_edit.setAcceptDrops(False)
         self.args_edit.setPlaceholderText("-novid +exec autoexec")
-        self.args_edit.setToolTip(
-            "Extra CS2 launch arguments (ignored when switching demos in running CS2)"
-        )
-        lbl_args.setBuddy(self.args_edit)
+        self.args_edit.setToolTip(t("launcher.args_tooltip"))
+        self.lbl_args.setBuddy(self.args_edit)
         self.args_edit.editingFinished.connect(
             lambda: self._save_launcher_cfg("extra_args", self.args_edit.text().strip())
         )
@@ -712,7 +749,18 @@ class LauncherWindow(QWidget):
         self.version_lbl = QLabel(self._app_version or "dev")
         self.version_lbl.setStyleSheet("color: #636b78; font-size: 11px;")
         footer_row.addWidget(self.version_lbl)
-        self.status_lbl = QLabel("Ready")
+        self.lang_combo = StyledComboBox()
+        self.lang_combo.setObjectName("langCombo")
+        self.lang_combo.setSizeAdjustPolicy(StyledComboBox.AdjustToContents)
+        self.lang_combo.setToolTip(t("launcher.language_tooltip"))
+        for code, native_name in SUPPORTED_LANGUAGES:
+            self.lang_combo.addItem(native_name, code)
+        lang_idx = self.lang_combo.findData(get_language())
+        if lang_idx >= 0:
+            self.lang_combo.setCurrentIndex(lang_idx)
+        self.lang_combo.currentIndexChanged.connect(self._on_lang_combo_changed)
+        footer_row.addWidget(self.lang_combo)
+        self.status_lbl = QLabel(t("launcher.status.ready"))
         self.status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.status_lbl.setStyleSheet(f"color: {_STATUS_COLOR}; font-size: 11px;")
@@ -728,6 +776,7 @@ class LauncherWindow(QWidget):
         self.watch_finished.connect(self._on_watch_finished)
         self.version_loaded.connect(self._on_version_loaded)
         self.update_available.connect(self._on_update_available)
+        register_language_listener(self._on_language_changed)
 
         if app is not None:
             app.aboutToQuit.connect(self._cleanup_resources)
@@ -741,8 +790,8 @@ class LauncherWindow(QWidget):
             ensure_gsi_installed()
         except OSError:
             pass
-        if startup_warning:
-            self._set_status(startup_warning, _WARN_COLOR)
+        if startup_warning_key:
+            self._set_status_key(startup_warning_key[0], _WARN_COLOR, **startup_warning_key[1])
         if _parse_version(self._app_version) is not None:
             self._start_update_check()
         elif not getattr(sys, "frozen", False):
@@ -797,6 +846,10 @@ class LauncherWindow(QWidget):
             return
         self._app_version = ver
         self.version_lbl.setText(ver)
+        self.version_lbl.adjustSize()
+        if self.layout() is not None:
+            self.layout().activate()
+        self._refresh_status_elision()
         if _parse_version(ver) is not None:
             self._start_update_check()
 
@@ -810,7 +863,58 @@ class LauncherWindow(QWidget):
         try:
             atomic_write_text(LAUNCHER_CFG_PATH, json.dumps(to_write, indent=2))
         except OSError:
-            self._set_status("Failed to save launcher config", _WARN_COLOR)
+            self._set_status_key("launcher.status.save_cfg_failed", _WARN_COLOR)
+
+    def _on_lang_combo_changed(self, idx: int):
+        code = self.lang_combo.itemData(idx)
+        if isinstance(code, str) and code:
+            self._set_language(code)
+
+    def _set_language(self, code: str, *, emit_event: bool = True):
+        norm = normalize_language(code)
+        changed = str(self.cfg.get("language", DEFAULT_LANGUAGE)) != norm
+        if changed:
+            self._save_launcher_cfg("language", norm)
+        set_language(norm)
+        self._on_language_changed(norm)
+        if changed and emit_event:
+            self._emit_settings_changed()
+
+    def _on_language_changed(self, code: str):
+        if self._closing:
+            return
+        self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css(code)))
+        lang_idx = self.lang_combo.findData(code)
+        if lang_idx >= 0 and self.lang_combo.currentIndex() != lang_idx:
+            self.lang_combo.blockSignals(True)
+            self.lang_combo.setCurrentIndex(lang_idx)
+            self.lang_combo.blockSignals(False)
+        self.lang_combo.setToolTip(t("launcher.language_tooltip"))
+        self.dl_btn.setText(t("launcher.download"))
+        self.dl_btn.setToolTip(t("launcher.download_tooltip"))
+        self.dismiss_btn.setToolTip(t("launcher.dismiss"))
+        if self._latest_update_tag:
+            self.update_lbl.setText(t("launcher.update_available", tag=self._latest_update_tag))
+        self.pick_btn.setText(t("launcher.open_demo"))
+        self.pick_btn.setToolTip(t("launcher.open_demo_tooltip"))
+        self.watch_btn.setText(t("launcher.watch"))
+        self.watch_btn.setToolTip(t("launcher.watch_tooltip"))
+        self.settings_btn.setText(t("launcher.settings"))
+        self.settings_btn.setToolTip(t("launcher.settings_tooltip"))
+        self.chk_insecure.setToolTip(t("launcher.insecure_tooltip"))
+        self.lbl_args.setText(t("launcher.args_label"))
+        self.args_edit.setToolTip(t("launcher.args_tooltip"))
+        self.drop_banner.retranslate()
+        if self._status_spec is not None:
+            s_key, s_kw, s_col = self._status_spec
+            self._last_status_pair = None
+            self._set_status(t(s_key, **s_kw), s_col, keep_spec=True)
+        min_w = max(420, self.layout().sizeHint().width() if self.layout() is not None else 420)
+        if self.minimumWidth() != min_w:
+            self.setMinimumWidth(min_w)
+        if self.width() < min_w:
+            self.resize(min_w, self.height())
+        self._sync_fixed_height()
 
     def _flush_args_edit(self):
         val = self.args_edit.text().strip()
@@ -822,7 +926,9 @@ class LauncherWindow(QWidget):
         elided = QFontMetrics(self.status_lbl.font()).elidedText(self._status_full_text, Qt.ElideRight, avail)
         self.status_lbl.setText(elided)
 
-    def _set_status(self, text: str, color: str = _STATUS_COLOR):
+    def _set_status(self, text: str, color: str = _STATUS_COLOR, *, keep_spec: bool = False):
+        if not keep_spec:
+            self._status_spec = None
         pair = (text, color)
         if self._last_status_pair == pair:
             return
@@ -831,6 +937,10 @@ class LauncherWindow(QWidget):
         self.status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.status_lbl.setToolTip(text)
         self._refresh_status_elision()
+
+    def _set_status_key(self, key: str, color: str = _STATUS_COLOR, **kwargs: object):
+        self._status_spec = (key, dict(kwargs), color)
+        self._set_status(t(key, **kwargs), color, keep_spec=True)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -866,7 +976,7 @@ class LauncherWindow(QWidget):
                 self.load_demo(p)
                 return
         if event.mimeData().hasUrls():
-            self._set_status("Unsupported file type", _WARN_COLOR)
+            self._set_status_key("launcher.status.unsupported_file", _WARN_COLOR)
 
     def _pick_file(self):
         start_dir = str(self.cfg.get("last_demo_dir", "") or "").strip()
@@ -876,7 +986,10 @@ class LauncherWindow(QWidget):
             else:
                 start_dir = str(APP_DIR)
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open Demo", start_dir, "CS2 Demo (*.dem *.dem.zst *.zip)"
+            self,
+            t("launcher.file_dialog_title"),
+            start_dir,
+            t("launcher.file_dialog_filter"),
         )
         if path:
             p = Path(path)
@@ -905,7 +1018,7 @@ class LauncherWindow(QWidget):
         self.watch_btn.setEnabled(False)
         self.settings_btn.setEnabled(False)
         self.drop_banner.set_parsing(dem_input.name, 0)
-        self._set_status("Parsing... 0%")
+        self._set_status_key("launcher.parsing_progress", pct=0)
         self._emit_parse_event(parsing=True, progress=0)
 
         max_pct = [0]
@@ -930,7 +1043,7 @@ class LauncherWindow(QWidget):
         if gen != self._load_gen:
             return
         self.drop_banner.set_progress(pct)
-        self._set_status(f"Parsing... {pct}%")
+        self._set_status_key("launcher.parsing_progress", pct=pct)
         self._emit_parse_event(parsing=True, progress=pct)
 
     def _on_parse_error(self, gen: int, err: str):
@@ -943,7 +1056,7 @@ class LauncherWindow(QWidget):
         self.watch_btn.setEnabled(False)
         self.settings_btn.setEnabled(True)
         self.drop_banner.set_state(err, "", None, is_error=True)
-        self._set_status("Parse failed", _ERROR_COLOR)
+        self._set_status_key("launcher.status.parse_failed", _ERROR_COLOR)
         self._emit_parse_event(parsing=False, progress=0, error=err)
 
     def _on_demo_ready(self, gen: int, parsed_data: object, raw_dem_str: str, cache_json_str: str = ""):
@@ -985,7 +1098,7 @@ class LauncherWindow(QWidget):
         ):
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
             self._overlay_loaded_gen = gen
-        self._set_status("Ready")
+        self._set_status_key("launcher.status.ready")
         self._emit_parse_event(parsing=False, progress=100)
 
         pending = self._pending_remote_watch
@@ -1019,6 +1132,7 @@ class LauncherWindow(QWidget):
             self.netcon,
             web_overlay_server=self.web_overlay_server,
             on_quit_callback=self._cleanup_resources,
+            on_language_changed=self._set_language,
         )
 
     def _ensure_overlay_for_ready_demo(self, force_reload: bool = False) -> bool:
@@ -1100,13 +1214,18 @@ class LauncherWindow(QWidget):
         self._watch_in_progress = False
         self.watch_btn.setEnabled(self._ready_assets is not None)
         if not ok:
-            self._set_status(detail, _WARN_COLOR)
+            if detail == _CS2_RUNNING_WITHOUT_TRUEPOV_MSG:
+                self._set_status_key("launcher.status.close_cs2_first", _WARN_COLOR)
+            elif detail.startswith("Launch failed: "):
+                self._set_status_key("launcher.status.launch_failed", _WARN_COLOR, error=detail[len("Launch failed: "):])
+            else:
+                self._set_status(detail, _WARN_COLOR)
             return
         self._ever_watched_current_demo = False
         self._demo_not_yet_watched = False
         self._watch_state = "launching"
         self._launch_started_ts = time.monotonic()
-        self._set_status("Switching demo..." if detail == "switching" else "Launching CS2...")
+        self._set_status_key("launcher.status.switching_demo" if detail == "switching" else "launcher.status.launching_cs2")
 
     def _on_watch_finished(self, gen: int, ok: bool, detail: str):
         if self._closing or gen != self._watch_gen:
@@ -1124,15 +1243,16 @@ class LauncherWindow(QWidget):
             and (time.monotonic() - self._launch_started_ts) < 25.0
             and not self.netcon.is_connected()
         ):
-            _, msg = self._watch_failed("CS2 is still starting...")
-            return (None, msg)
+            self._set_status_key("launcher.status.cs2_starting", _WARN_COLOR)
+            return (None, "CS2 is still starting...")
 
         cs2_dir = find_cs2_dir()
         if cs2_dir is None:
-            _, msg = self._watch_failed("CS2 not found")
-            return (None, msg)
+            self._set_status_key("launcher.status.cs2_not_found", _WARN_COLOR)
+            return (None, "CS2 not found")
 
         if not self._ensure_overlay_for_ready_demo(force_reload=True) or self.overlay is None:
+            self._set_status_key("launcher.status.overlay_init_failed", _WARN_COLOR)
             return (None, "Failed to initialize overlay")
         if self.overlay.edit_mode:
             self.overlay._toggle_edit_mode()
@@ -1142,7 +1262,7 @@ class LauncherWindow(QWidget):
         self._watch_gen += 1
         gen = self._watch_gen
         self.watch_btn.setEnabled(False)
-        self._set_status("Staging demo...")
+        self._set_status_key("launcher.status.staging_demo")
         return (
             {
                 "gen": gen,
@@ -1222,27 +1342,27 @@ class LauncherWindow(QWidget):
                 self.netcon.sync_radar_cvar(radar_on, in_menu=False)
             self._ever_watched_current_demo = True
             self._watch_state = "watching"
-            self._set_status("Watching demo")
+            self._set_status_key("launcher.status.watching_demo")
         elif netcon_ok or gsi_ok:
             if self._watch_state == "watching" and activity == "menu":
                 self.netcon.restore_radar()
                 self.netcon.restore_voice()
             if self._watch_state == "launching" or (self._watch_state == "watching" and activity == "menu"):
                 self._watch_state = "connected"
-                self._set_status("CS2 connected")
+                self._set_status_key("launcher.status.cs2_connected")
         elif self._watch_state == "launching" and self._launch_started_ts > 0.0:
             elapsed = time.monotonic() - self._launch_started_ts
             if elapsed > 45.0:
                 self._watch_state = "idle"
                 self.watch_btn.setEnabled(self._ready_assets is not None)
-                self._set_status("CS2 launch timed out", _WARN_COLOR)
+                self._set_status_key("launcher.status.cs2_launch_timeout", _WARN_COLOR)
             elif elapsed > 10.0 and not _is_cs2_running():
                 self._watch_state = "idle"
                 self.watch_btn.setEnabled(self._ready_assets is not None)
-                self._set_status("CS2 closed")
+                self._set_status_key("launcher.status.cs2_closed")
         elif self._watch_state in ("connected", "watching") and not _is_cs2_running():
             self._watch_state = "idle"
-            self._set_status("CS2 closed")
+            self._set_status_key("launcher.status.cs2_closed")
 
     def _toggle_overlay_settings(self):
         if not self._ensure_overlay_for_settings():
@@ -1391,6 +1511,8 @@ class LauncherWindow(QWidget):
             self.args_edit.setText(val_s)
             self.args_edit.blockSignals(False)
             self._save_launcher_cfg("extra_args", val_s)
+        if "language" in clean_launcher:
+            self._set_language(str(clean_launcher["language"]), emit_event=False)
 
         if clean_overlay:
             if self.overlay is not None:
@@ -2298,7 +2420,8 @@ class LauncherWindow(QWidget):
     def _on_update_available(self, latest_tag: str):
         if self._closing:
             return
-        self.update_lbl.setText(f"Update available: {latest_tag}")
+        self._latest_update_tag = latest_tag
+        self.update_lbl.setText(t("launcher.update_available", tag=latest_tag))
         self.update_banner.setVisible(True)
         self._sync_fixed_height()
 
@@ -2311,6 +2434,7 @@ class LauncherWindow(QWidget):
             return
         self._cleaned_up = True
         self._closing = True
+        unregister_language_listener(self._on_language_changed)
         self._flush_args_edit()
         self._status_timer.stop()
         self._release_spec_lock()

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 import truepov_launcher as tl
 import truepov_overlay as to
 from tools import web_overlay_server as wos
+from truepov.i18n import get_language, set_language, t
 from truepov.models import SyncState
 from truepov.ui_theme import DarkCheckBox
 
@@ -141,11 +142,93 @@ class UiBehaviorTests(unittest.TestCase):
     def test_web_overlay_setup_html_consistency(self):
         html = wos._WEB_OVERLAY_SETUP_HTML.decode("utf-8")
         for label in ("Radar", "Keystrokes", "Velocity / Strafe", "Utility Hit", "Voice HUD", "Skip Banner", "Utility Chat"):
-            self.assertIn(f'label: "{label}"', html)
+            self.assertIn(f'"label": "{label}"', html)
         self.assertIn("syncActivePreset", html)
         self.assertIn('id="empty-hint"', html)
-        self.assertIn('copyBtn.textContent = "Copied"', html)
+        self.assertIn('id="lang-select"', html)
+        self.assertIn('copied: "Copied"', html)
+        self.assertIn("copyBtn.textContent = I18N.copied", html)
         self.assertNotIn("Copied!", html)
+
+        for code in ("ko", "ru", "de", "ja"):
+            loc_html = wos.render_web_overlay_setup_html(code).decode("utf-8")
+            self.assertIn(f'<html lang="{code}">', loc_html)
+            self.assertIn(t("web_setup.heading", lang=code), loc_html)
+
+    def test_live_language_switching_across_launcher_and_settings(self):
+        prev_lang = get_language()
+        set_language("en")
+        try:
+            with (
+                mock.patch.object(tl, "start_local_http_server", return_value=None),
+                mock.patch.object(tl, "start_web_overlay_server", return_value=None),
+                mock.patch.object(tl, "NetconWorker", return_value=mock.Mock()),
+                mock.patch.object(tl, "ensure_gsi_installed"),
+                mock.patch.object(tl, "atomic_write_text"),
+                mock.patch.object(tl, "_fetch_latest_release_tag", return_value=None),
+                mock.patch("truepov.overlay.start_web_overlay_server", return_value=None),
+                mock.patch("truepov.overlay.save_overlay_cfg_file"),
+            ):
+                win = tl.LauncherWindow()
+                data, pm, lpm = to.load_preview_overlay_assets()
+                sync = SyncState()
+                netcon = mock.Mock()
+                netcon.is_connected.return_value = False
+                netcon.send_cmd.return_value = False
+                netcon.set_voice_indices.return_value = False
+                mock_web = mock.Mock()
+                mock_web.url = "http://127.0.0.1:8767"
+                mock_web.client_count.return_value = 0
+                mock_web.has_clients.return_value = False
+                ov = to.TruePovOverlay(
+                    data,
+                    pm,
+                    lpm,
+                    sync,
+                    netcon,
+                    web_overlay_server=mock_web,
+                    on_language_changed=win._set_language,
+                )
+                try:
+                    sw = ov.settings_win
+                    # Start in English
+                    win._set_language("en")
+                    self.assertEqual(get_language(), "en")
+                    self.assertEqual(win.status_lbl.text(), t("launcher.status.ready", lang="en"))
+                    self.assertEqual(sw._left_tab_btns[0].text(), t("settings.tab.radar", lang="en"))
+
+                    # Switch from Launcher -> propagates to Settings, DemoRemote, Voice, DropBanner
+                    win._set_language("ko")
+                    self.assertEqual(get_language(), "ko")
+                    self.assertEqual(win.cfg["language"], "ko")
+                    self.assertEqual(win.lang_combo.currentData(), "ko")
+                    self.assertEqual(win.status_lbl.text(), t("launcher.status.ready", lang="ko"))
+                    self.assertEqual(win.drop_banner._title, t("launcher.drop_idle_title", lang="ko"))
+                    self.assertEqual(sw.cmb_language.currentData(), "ko")
+                    self.assertEqual(sw._left_tab_btns[0].text(), t("settings.tab.radar", lang="ko"))
+                    self.assertEqual(sw.remote_panel.btn_round_lead_auto.text(), t("remote.auto", lang="ko"))
+                    self.assertEqual(sw.voice_panel.card_mixer.title_label.text(), t("voice.card.mixer", lang="ko"))
+                    self.assertEqual(sw.voice_panel.lbl_pl_col.text(), t("voice.col.player", lang="ko"))
+
+                    # Switch from Settings combo -> propagates back to Launcher
+                    de_idx = sw.cmb_language.findData("de")
+                    self.assertGreaterEqual(de_idx, 0)
+                    sw.cmb_language.setCurrentIndex(de_idx)
+                    self.assertEqual(get_language(), "de")
+                    self.assertEqual(win.cfg["language"], "de")
+                    self.assertEqual(win.lang_combo.currentData(), "de")
+                    self.assertEqual(win.status_lbl.text(), t("launcher.status.ready", lang="de"))
+
+                    # Error state on DropBanner is preserved across language switches
+                    win.drop_banner.set_state("Custom parse error", "", None, is_error=True)
+                    win._set_language("ja")
+                    self.assertEqual(win.drop_banner._title, "Custom parse error")
+                finally:
+                    ov.quit_overlay()
+                    win._cleanup_resources()
+                    win.close()
+        finally:
+            set_language(prev_lang)
 
 
 if __name__ == "__main__":

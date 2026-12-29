@@ -20,6 +20,7 @@ from truepov.config import (
     resolve_player_record,
     validate_overlay_cfg_updates,
 )
+from truepov.i18n import LANGUAGE_CODES, is_supported_language
 
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Kran2K/cs2-truepov/releases/latest"
 UPDATE_DOWNLOAD_URL = "https://truepov.app/"
@@ -272,7 +273,7 @@ def validate_settings_payload(
     for k, v in payload.items():
         if k in ("launcher", "overlay"):
             continue
-        if k in ("insecure", "extra_args", "allow_raw_netcon", "allow_extra_args"):
+        if k in ("insecure", "extra_args", "language", "allow_raw_netcon", "allow_extra_args"):
             launcher_updates[k] = v
         else:
             overlay_updates[k] = v
@@ -290,6 +291,11 @@ def validate_settings_payload(
                 errors.append("'extra_args' must be a string.")
             else:
                 clean_launcher["extra_args"] = v.strip()
+        elif k == "language":
+            if not is_supported_language(v):
+                errors.append(f"'language' must be one of {list(LANGUAGE_CODES)}.")
+            else:
+                clean_launcher["language"] = str(v).strip()
         elif k in ("allow_raw_netcon", "allow_extra_args"):
             errors.append(f"'{k}' can only be configured manually in launcher_config.json.")
         else:
