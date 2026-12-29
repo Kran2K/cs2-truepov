@@ -1390,12 +1390,14 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         if len(parts) < 2:
             return None
         try:
-            x = round(float(parts[0]), 1)
-            y = round(float(parts[1]), 1)
-            z = round(float(parts[2]), 1) if len(parts) >= 3 else 0.0
+            fx = float(parts[0])
+            fy = float(parts[1])
+            fz = float(parts[2]) if len(parts) >= 3 else 0.0
         except ValueError:
             return None
-        return (x, y, z)
+        if not (math.isfinite(fx) and math.isfinite(fy) and math.isfinite(fz)):
+            return None
+        return (round(fx, 1), round(fy, 1), round(fz, 1))
 
     @staticmethod
     def _extract_pose(p_obj: dict, prev_yaw: float) -> tuple[float, float, float, float] | None:
@@ -1412,7 +1414,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             if len(fparts) >= 2:
                 try:
                     fx, fy = float(fparts[0]), float(fparts[1])
-                    if abs(fx) > 1e-6 or abs(fy) > 1e-6:
+                    if math.isfinite(fx) and math.isfinite(fy) and (abs(fx) > 1e-6 or abs(fy) > 1e-6):
                         yaw = round(math.degrees(math.atan2(fy, fx)), 1)
                 except ValueError:
                     pass
@@ -7028,7 +7030,6 @@ class TruePovOverlay(QWidget):
         self._lock_save_segments = {}
         self._lock_cancelled_save_skips = set()
         self._lock_cancelled_death_skips = set()
-        self._cancelled_halftime_skips = set()
         self._skip_cancel_active_id = None
         self._skip_cancel_prev_down.clear()
         self._lock_last_kill_idx = None
@@ -7211,7 +7212,7 @@ class TruePovOverlay(QWidget):
         if ri < 0 or ri >= len(self.rounds):
             return float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
         freeze_end = int(self.rounds[ri].get("freeze_end_tick", int(self.rounds[ri]["start_tick"]) + 192))
-        return max(0.0, (freeze_end - self._round_entry_tick(ri)) / self.tickrate)
+        return max(0.0, (freeze_end - self._round_entry_tick(ri)) / max(1.0, self.tickrate))
 
     def _jump_locked_to(
         self,
@@ -7317,6 +7318,9 @@ class TruePovOverlay(QWidget):
         if not self.rounds:
             self._last_jump_status = "no_rounds"
             return None
+        if delta == 0:
+            self._last_jump_status = "ok"
+            return None
         n_rounds = len(self.rounds)
         now = time.monotonic()
         if self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until:
@@ -7338,7 +7342,7 @@ class TruePovOverlay(QWidget):
         if delta < 0 and cur_ri <= 0:
             self._last_jump_status = "at_first"
             return None
-        target_ri = min(n_rounds - 1, cur_ri + 1) if delta > 0 else max(0, cur_ri - 1)
+        target_ri = max(0, min(n_rounds - 1, cur_ri + delta))
         target_tick = self._round_entry_tick(target_ri)
         if not self._jump_locked_to(target_tick, now):
             return None
@@ -7375,6 +7379,9 @@ class TruePovOverlay(QWidget):
         if not self._lock_enabled or self._lock_target_idx is None or not self._lock_kills:
             self._last_jump_status = "no_kill"
             return None
+        if delta == 0:
+            self._last_jump_status = "ok"
+            return None
         now = time.monotonic()
         kills = self._lock_kills
         lead_ticks = int(round(PLAYER_LOCK_KILL_LEAD_SEC * self.tickrate))
@@ -7389,18 +7396,18 @@ class TruePovOverlay(QWidget):
             )
         )
         if ki_active:
-            target_ki = ki + (1 if delta > 0 else -1)
+            target_ki = ki + delta
             if target_ki < 0 or target_ki >= len(kills):
                 self._last_jump_status = "no_kill"
                 return None
         elif delta > 0:
-            pos = bisect.bisect_right(kills, cur_tick + 32)
+            pos = bisect.bisect_right(kills, cur_tick + 32) + (delta - 1)
             if pos >= len(kills):
                 self._last_jump_status = "no_kill"
                 return None
             target_ki = pos
         else:
-            pos = bisect.bisect_left(kills, cur_tick - 32) - 1
+            pos = bisect.bisect_left(kills, cur_tick - 32) + delta
             if pos < 0:
                 self._last_jump_status = "no_kill"
                 return None
@@ -7412,8 +7419,8 @@ class TruePovOverlay(QWidget):
         self,
         enabled: bool,
         target_sid: str = "",
-        death_delay_sec: float = PLAYER_LOCK_DEATH_DELAY_DEFAULT,
-        round_lead: str | int | float = PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+        death_delay_sec: float | None = None,
+        round_lead: str | int | float | None = None,
         save_skip: bool | None = None,
         enemy_save_skip: bool | None = None,
         halftime_skip: bool | None = None,
@@ -7422,38 +7429,44 @@ class TruePovOverlay(QWidget):
         prev_sid = self._lock_target_sid
         prev_lead_pair = (self._lock_round_lead_auto, self._lock_round_lead)
 
-        self._lock_enabled = bool(enabled)
-        self._lock_target_sid = str(target_sid or "")
-        self._lock_death_delay = max(
-            float(PLAYER_LOCK_DEATH_DELAY_MIN),
-            min(float(PLAYER_LOCK_DEATH_DELAY_MAX), float(death_delay_sec)),
-        )
+        want_enabled = bool(enabled)
+        self._lock_target_sid = str(target_sid or "") if want_enabled else ""
+        if death_delay_sec is not None:
+            self._lock_death_delay = max(
+                float(PLAYER_LOCK_DEATH_DELAY_MIN),
+                min(float(PLAYER_LOCK_DEATH_DELAY_MAX), float(death_delay_sec)),
+            )
         if save_skip is not None:
             self._lock_save_skip = bool(save_skip)
         if enemy_save_skip is not None:
             self._lock_enemy_save_skip = bool(enemy_save_skip)
         if halftime_skip is not None:
             self._halftime_skip = bool(halftime_skip)
-        norm_lead = _normalize_round_lead(round_lead)
-        self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
-        self._lock_round_lead = (
-            float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
-            if self._lock_round_lead_auto
-            else float(norm_lead)
-        )
+        if round_lead is not None:
+            norm_lead = _normalize_round_lead(round_lead)
+            self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
+            self._lock_round_lead = (
+                float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
+                if self._lock_round_lead_auto
+                else float(norm_lead)
+            )
         if (self._lock_round_lead_auto, self._lock_round_lead) != prev_lead_pair:
             self._round_entry_cache_key = None
 
         target_changed = self._lock_target_sid != prev_sid
-        enabled_changed = self._lock_enabled != prev_enabled
-        if target_changed or (self._lock_enabled and not self._lock_rounds and bool(self._lock_target_sid)):
+        if target_changed or (want_enabled and not prev_enabled) or (want_enabled and not self._lock_rounds and bool(self._lock_target_sid)):
             self._rebuild_lock_schedule()
+
+        self._lock_enabled = bool(want_enabled and self._lock_target_idx is not None)
+        enabled_changed = self._lock_enabled != prev_enabled
 
         if target_changed or enabled_changed:
             self._lock_last_enforce_ts = 0.0
             self._lock_last_mode_ts = 0.0
             if self._lock_enabled and self._lock_target_idx is not None:
-                self.pov_idx = self._lock_target_idx
+                if self.pov_idx != self._lock_target_idx:
+                    self.pov_idx = self._lock_target_idx
+                    self._reset_trueview_live_state(clear_detected=False)
                 self._last_frame_floor = -1
                 if self.frames:
                     cur_floor = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
@@ -7594,7 +7607,9 @@ class TruePovOverlay(QWidget):
         if not self.calib_mode and self.next_round_overlay.isVisible():
             self.next_round_overlay.hide()
 
-    def _on_manual_seek(self, new_tick: int):
+    def _on_manual_seek(self, new_tick: int, *, clear_pending: bool = False):
+        if clear_pending:
+            self._lock_pending_target_tick = None
         self._lock_auto_jumped_target = None
         self._lock_auto_jump_retries = 0
         self._death_skip_shown_key = None
@@ -7611,7 +7626,7 @@ class TruePovOverlay(QWidget):
             for ri, dt in self._lock_cancelled_death_skips
             if ri == cur_ri and new_tick >= dt + delay_ticks
         }
-        if 0 <= cur_ri < len(self._lock_rounds) and self._lock_death_delay > 0.0:
+        if 0 <= cur_ri < len(self._lock_rounds):
             _, _, d_tick, ever_alive, _ = self._lock_rounds[cur_ri]
             if ever_alive and d_tick is not None and new_tick >= int(d_tick) + delay_ticks:
                 new_cancelled_death.add((cur_ri, int(d_tick)))
@@ -7651,7 +7666,7 @@ class TruePovOverlay(QWidget):
             if cur_ri != fin["ri"] or new_tick < fin_dt + delay_ticks:
                 self._lock_final_pause_cancelled = False
                 self._lock_final_paused = False
-            elif self._lock_death_delay > 0.0 and new_tick >= fin_dt + delay_ticks:
+            elif new_tick >= fin_dt + delay_ticks:
                 self._lock_final_pause_cancelled = True
 
     def _advance_pending_auto_jump_state(self, cur_tick: int, now: float) -> bool:
@@ -7682,7 +7697,8 @@ class TruePovOverlay(QWidget):
         p_names: dict[str, str],
         in_freeze_lead: bool = False,
     ) -> bool:
-        if target_tick == self._lock_auto_jumped_target:
+        is_retry = target_tick == self._lock_auto_jumped_target
+        if is_retry:
             if (
                 self._lock_pending_target_tick is not None
                 or self._lock_auto_jump_retries >= 1
@@ -7690,13 +7706,15 @@ class TruePovOverlay(QWidget):
                 or in_freeze_lead
             ):
                 return False
+        if not self._jump_locked_to(target_tick, now, obs_slots, p_names):
+            return False
+        if is_retry:
             self._lock_auto_jump_retries += 1
         else:
             self._lock_auto_jumped_target = target_tick
             self._lock_auto_jump_retries = 0
         self._lock_auto_jumped_ts = now
         self._lock_last_kill_idx = None
-        self._jump_locked_to(target_tick, now, obs_slots, p_names)
         return True
 
     def _compute_smoothstep_fade(
@@ -7883,11 +7901,9 @@ class TruePovOverlay(QWidget):
                         delay_ticks = int(round(self._lock_death_delay * self.tickrate))
                         _enforce_final(only_if_enemy=True)
                         if cur_tick >= fin["death_tick"] + delay_ticks:
-                            self.netcon.send_cmd("demo_pause")
-                            self._lock_final_paused = True
-                            self.next_round_overlay.active_skip = None
-                            if self.next_round_overlay.isVisible():
-                                self.next_round_overlay.hide()
+                            if self.netcon.send_cmd("demo_pause"):
+                                self._lock_final_paused = True
+                                self._clear_skip_banner()
                     elif self._lock_final_pause_cancelled:
                         _enforce_final(only_if_enemy=False)
 
@@ -8143,7 +8159,8 @@ class TruePovOverlay(QWidget):
         ):
             return
         cur_tick = int(round(self._exact_tick))
-        if not self._lock_enabled and not self._advance_pending_auto_jump_state(cur_tick, now):
+        lock_advancing = bool(self._lock_enabled and self._lock_target_idx is not None and self._lock_rounds)
+        if not lock_advancing and not self._advance_pending_auto_jump_state(cur_tick, now):
             return
         if self._lock_pending_target_tick is not None or now < self._lock_jump_cooldown_until:
             return
@@ -8219,20 +8236,26 @@ class TruePovOverlay(QWidget):
             self._skip_cancel_active_id = None
             self._skip_cancel_prev_down.clear()
 
-    def skip_death_wait_now(self):
+    def skip_death_wait_now(self) -> bool:
         info = self.next_round_overlay.active_skip or self._get_active_death_skip()
         if info is None:
-            return
+            return False
+        if info[5] == "match_end_pause":
+            if not self.netcon.send_cmd("demo_pause"):
+                return False
+            self._lock_final_paused = True
+            self._clear_skip_banner()
+            return True
         next_entry = info[1]
         now = time.monotonic()
+        if not self._jump_locked_to(next_entry, now):
+            return False
         self._lock_auto_jumped_target = next_entry
         self._lock_auto_jumped_ts = now
         self._lock_auto_jump_retries = 0
         self._lock_last_kill_idx = None
-        self._jump_locked_to(next_entry, now)
-        self.next_round_overlay.active_skip = None
-        if not self.calib_mode and self.next_round_overlay.isVisible():
-            self.next_round_overlay.hide()
+        self._clear_skip_banner()
+        return True
 
     def _init_demo_state(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
         self._is_preview = bool(data.get("is_preview", False))
@@ -8241,7 +8264,12 @@ class TruePovOverlay(QWidget):
         self._radar_mipmaps = _build_radar_mipmaps(radar_pixmap)
         self._lower_mipmaps = _build_radar_mipmaps(lower_pixmap)
         self.frames = data["frames"]
-        self.tickrate = float(data.get("tickrate", 64))
+        raw_tr = data.get("tickrate", 64)
+        try:
+            tr_val = float(raw_tr)
+            self.tickrate = tr_val if (math.isfinite(tr_val) and tr_val > 0.0) else 64.0
+        except (TypeError, ValueError):
+            self.tickrate = 64.0
         self.overview = dict(data["overview"])
         self.players = data["players"]
         self.sid_to_idx = {str(p["steamid"]): p["idx"] for p in self.players}
@@ -8391,6 +8419,7 @@ class TruePovOverlay(QWidget):
         self._hud_voice_data_key = None
         self._hud_nade_data_key = None
         self._hud_paint_sigs.clear()
+        self._web_overlay_layer_sigs.clear()
         self._desktop_radar_sig = None
         self._lower_floor_blend = 0.0
         self._lower_floor_initialized = False
@@ -8426,13 +8455,27 @@ class TruePovOverlay(QWidget):
     def _build_c4_timeline(self, c4_timeline: list | None = None):
         self.c4_per_frame: list[tuple[str, float, float, float, int, tuple[int, ...]] | None] = [None] * len(self.frames)
         if c4_timeline:
-            c4_ticks = [int(ev[0]) for ev in c4_timeline]
+            ordered = sorted(c4_timeline, key=lambda ev: int(ev[0]))
+            c4_ticks = [int(ev[0]) for ev in ordered]
+            c4_round_floors: list[int] = []
+            for ri, r in enumerate(self.rounds[:-1]):
+                next_r = self.rounds[ri + 1]
+                next_fe = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
+                raw_end = max(int(r["start_tick"]), int(r["end_tick"]) - 128)
+                hint_nrs = r.get("next_round_start_tick")
+                if hint_nrs is not None and raw_end < int(hint_nrs) < next_fe:
+                    c4_round_floors.append(int(hint_nrs))
+                else:
+                    c4_round_floors.append(raw_end + 1)
+            c4_round_floors.sort()
             for fi, (t, _, p_states) in enumerate(self.frames):
                 pos = bisect.bisect_right(c4_ticks, t) - 1
                 if pos < 0:
                     continue
-                ev_tick, st, bx, by, bz, c_idx, sp_idxs = c4_timeline[pos]
-                if int(ev_tick) < self._current_round_start_tick(t):
+                ev_tick, st, bx, by, bz, c_idx, sp_idxs = ordered[pos]
+                floor_pos = bisect.bisect_right(c4_round_floors, t) - 1
+                floor_tick = c4_round_floors[floor_pos] if floor_pos >= 0 else 0
+                if int(ev_tick) < floor_tick:
                     continue
                 if st == "none":
                     continue
@@ -8443,7 +8486,11 @@ class TruePovOverlay(QWidget):
                 self.c4_per_frame[fi] = (st, float(bx), float(by), float(bz), int(c_idx), tuple(int(s) for s in sp_idxs))
             return
 
-        plant_ticks = {e["tick"]: e["user_sid"] for e in self.bomb_events if e["type"] == "bomb_planted"}
+        plant_ticks = {
+            e["tick"]: e["user_sid"]
+            for e in self.bomb_events
+            if e.get("type", "bomb_planted") == "bomb_planted"
+        }
         last_xyz: tuple[float, float, float] | None = None
         last_state = "none"
         last_carrier = -1
@@ -8486,6 +8533,10 @@ class TruePovOverlay(QWidget):
                     last_carrier = -1
             elif last_state == "carried":
                 last_state = "dropped"
+                last_carrier = -1
+            elif last_state == "planted":
+                last_xyz = None
+                last_state = "none"
                 last_carrier = -1
 
             if last_xyz is not None and last_state != "none":
@@ -8690,6 +8741,8 @@ class TruePovOverlay(QWidget):
         if pov_pose is None or not self._frame_ticks:
             return
         gx, gy = float(pov_pose[0]), float(pov_pose[1])
+        if not (math.isfinite(gx) and math.isfinite(gy)):
+            return
         lo = max(0, bisect.bisect_left(self._frame_ticks, world_tick - 2.0))
         hi = min(len(self._frame_ticks), bisect.bisect_right(self._frame_ticks, world_tick + TRUEVIEW_MAX_LEAD_TICKS + 2.0))
         samples: list[tuple[float, float, float]] = []
@@ -8728,7 +8781,7 @@ class TruePovOverlay(QWidget):
             return
 
         best_d, best_t = min(segs, key=lambda item: item[0])
-        if best_d > TRUEVIEW_LIVE_MAX_ERR:
+        if not (math.isfinite(best_d) and math.isfinite(best_t)) or best_d > TRUEVIEW_LIVE_MAX_ERR:
             return
         if any(d <= 4.0 and abs(st - best_t) > 1.5 for d, st in segs):
             return
@@ -8866,7 +8919,7 @@ class TruePovOverlay(QWidget):
                                 tiebreak=True,
                                 ref_f=exp_f,
                             )
-                            if ft_err < 40.0:
+                            if ft_err < 40.0 and (cand_err >= 12.0 or ft_err <= 25.0):
                                 return ft_i, ft_err
                     break
             return cand_i, cand_err
@@ -8890,6 +8943,8 @@ class TruePovOverlay(QWidget):
                     if p0 is not None and p1 is not None:
                         vx = p1[1] - p0[1]
                         vy = p1[2] - p0[2]
+                        if vx * vx + vy * vy > 250.0 * 250.0:
+                            continue
                         dx = gx - p0[1]
                         dy = gy - p0[2]
                         num += dx * vx + dy * vy
@@ -8939,7 +8994,9 @@ class TruePovOverlay(QWidget):
         best_i, best_err = best_in_range(max(0, cur - win(320)), min(n_frames, cur + win(320)), 1, tiebreak=True)
         if best_err > 55.0:
             c_i, _ = best_in_range(0, n_frames, win(8), tiebreak=False)
-            best_i, best_err = best_in_range(max(0, c_i - win(16)), min(n_frames, c_i + win(16) + 1), 1, tiebreak=False)
+            g_i, g_err = best_in_range(max(0, c_i - win(16)), min(n_frames, c_i + win(16) + 1), 1, tiebreak=False)
+            if g_err < best_err:
+                best_i, best_err = g_i, g_err
         if best_err < 250.0:
             best_i, best_err = refine_freezetime_match(best_i, best_err)
             f_m, e_m = refine_subframe(best_i, best_err)
@@ -9476,8 +9533,8 @@ class TruePovOverlay(QWidget):
                 self.cfg.get("voice_mode"),
                 self.cfg.get("voice_enemy_reaction"),
                 self.cfg.get("voice_enemy_reaction_sec"),
-                len(self._voice_muted),
-                len(self._voice_solo),
+                frozenset(self._voice_muted),
+                frozenset(self._voice_solo),
                 self._voice_spectating_player,
             )
             if force or voice_data_key != self._hud_voice_data_key:
@@ -10341,7 +10398,7 @@ class TruePovOverlay(QWidget):
                     pending = self._lock_pending_target_tick
                     is_auto_landing = pending is not None and (pending - 96) <= new_tick <= (pending + 450)
                     if self._pos_match_ts > 0.0 and not is_auto_landing:
-                        self._on_manual_seek(int(round(new_tick)))
+                        self._on_manual_seek(int(round(new_tick)), clear_pending=True)
                 self.exact_frame = matched
                 self._anchor_tick = new_tick
                 self._anchor_ts = anchor_ts
@@ -10492,6 +10549,7 @@ class TruePovOverlay(QWidget):
                             gsi_phase_ends_in,
                             gsi_phase_fresh,
                             pos_change_ts,
+                            obs_sid,
                         )
                     self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
                 else:
