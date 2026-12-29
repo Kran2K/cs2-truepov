@@ -8,7 +8,10 @@ from unittest import mock
 
 from truepov_overlay import (
     DEFAULT_OVERLAY_CFG,
+    DeathSkip,
+    FinalRoundPause,
     GSIHandler,
+    LockRoundEntry,
     STEAMID64_BASE,
     SyncState,
     TruePovOverlay,
@@ -85,7 +88,10 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     ov._cancelled_halftime_skips = set()
     ov._lock_schedules = {
         0: (
-            [(100, 1000, 500, True, 1050), (1100, 2000, 1600, True, None)],
+            [
+                LockRoundEntry(100, 1000, 500, True, 1050),
+                LockRoundEntry(1100, 2000, 1600, True, None),
+            ],
             [400, 700, 1500],
             {},
             {"ri": 1, "death_tick": 1600, "r_end": 2000, "pov_team": 3, "won": False, "priority_sids": []},
@@ -131,7 +137,7 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
 class LockAndSyncBugTests(unittest.TestCase):
     def test_skip_death_wait_now_pauses_on_match_end_pause_instead_of_rewinding(self):
         ov = _make_stub_overlay(netcon_ok=True)
-        ov.next_round_overlay.active_skip = (1, 1600, 0.5, 1.5, 3.0, "match_end_pause", "Pausing Demo", None, 1.0)
+        ov.next_round_overlay.active_skip = FinalRoundPause(1, 1600, 0.5, 1.5, 3.0, "Pausing Demo", 1.0)
         ok = ov.skip_death_wait_now()
         self.assertTrue(ok)
         ov.netcon.send_cmd.assert_called_once_with("demo_pause")
@@ -140,7 +146,7 @@ class LockAndSyncBugTests(unittest.TestCase):
 
     def test_skip_death_wait_now_returns_false_and_preserves_state_when_disconnected(self):
         ov = _make_stub_overlay(netcon_ok=False)
-        ov.next_round_overlay.active_skip = (1, 1200, 0.5, 1.5, 3.0, "death_skip", "Next Round", (0, 500), 1.0)
+        ov.next_round_overlay.active_skip = DeathSkip(1, 1200, 0.5, 1.5, 3.0, "Next Round", (0, 500), 1.0)
         ok = ov.skip_death_wait_now()
         self.assertFalse(ok)
         self.assertIsNone(ov._lock_auto_jumped_target)

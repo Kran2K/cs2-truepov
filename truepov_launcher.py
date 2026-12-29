@@ -71,6 +71,7 @@ from truepov_overlay import (
     load_overlay_cfg_file,
     load_preview_overlay_assets,
     normalize_overlay_cfg,
+    resolve_player_record,
     save_overlay_cfg_file,
     start_gsi_server,
     validate_overlay_cfg_updates,
@@ -161,21 +162,7 @@ def _save_presets(presets: dict[str, dict]) -> None:
 
 
 def _resolve_demo_player(data: dict, query: str) -> dict | None:
-    q = str(query or "").strip()
-    players = data.get("players", [])
-    if not q or not players:
-        return None
-    for p in players:
-        if str(p.get("steamid", "")) == q:
-            return p
-    ql = q.lower()
-    for p in players:
-        if str(p.get("name", "")).strip().lower() == ql:
-            return p
-    partial = [p for p in players if ql in str(p.get("name", "")).lower()]
-    if len(partial) == 1:
-        return partial[0]
-    return None
+    return resolve_player_record(data.get("players", []), query)
 
 
 def _tick_to_round_num(rounds: list[dict], tick: int) -> int | None:
@@ -206,27 +193,8 @@ def _split_launch_args(raw: str) -> list[str]:
     return cleaned
 
 
-def get_app_version_fast() -> str | None:
-    """Return embedded release tag without spawning git."""
-    candidates: list[Path] = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidates.append(Path(meipass) / "version.txt")
-    candidates.append(APP_DIR / "_internal" / "version.txt")
-    candidates.append(APP_DIR / "version.txt")
-    for p in candidates:
-        try:
-            if p.is_file():
-                txt = p.read_text(encoding="utf-8").strip()
-                if txt:
-                    return txt
-        except OSError:
-            pass
-    return None
-
-
-def get_app_version() -> str | None:
-    """Return embedded release tag or git tag when running from source."""
+def get_app_version(*, allow_git: bool = True) -> str | None:
+    """Return embedded release tag or (optionally) git tag when running from source."""
     candidates: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -242,7 +210,7 @@ def get_app_version() -> str | None:
         except OSError:
             pass
 
-    if not getattr(sys, "frozen", False):
+    if allow_git and not getattr(sys, "frozen", False):
         try:
             res = subprocess.run(
                 ["git", "describe", "--tags", "--abbrev=0"],
@@ -258,6 +226,10 @@ def get_app_version() -> str | None:
         except Exception:
             pass
     return None
+
+
+def get_app_version_fast() -> str | None:
+    return get_app_version(allow_git=False)
 
 
 def _parse_version(ver: str | None) -> tuple[tuple[int, int, int], int, tuple] | None:
@@ -692,7 +664,6 @@ class LauncherWindow(QWidget):
     parse_error = Signal(int, str)
     watch_finished = Signal(int, bool, str)
     version_loaded = Signal(str)
-    remote_control = Signal(dict)
     update_available = Signal(str)
     _api_request = Signal(object)
 
@@ -780,13 +751,11 @@ class LauncherWindow(QWidget):
         self.sync_state = SyncState()
         self.event_bus = EventBroadcaster()
         self._event_prev: dict[str, object] = {}
-        self.remote_control.connect(self._on_remote_control)
         self._api_request.connect(self._on_api_request, Qt.QueuedConnection)
         startup_warning: str | None = None
         try:
             self.gsi_server = start_gsi_server(
                 self.sync_state,
-                control_callback=self.remote_control.emit,
                 api_handler=self._handle_http_api,
                 api_token=self._api_token,
                 event_broadcaster=self.event_bus,
@@ -2433,17 +2402,8 @@ class LauncherWindow(QWidget):
     def _ctl_cancel_skip(self, action: str, payload: dict) -> tuple[int, dict]:
         if self.overlay is None:
             return _api_error(409, _NO_OVERLAY_MSG)
-        info = self.overlay.next_round_overlay.active_skip
-        mode = info[5] if info is not None else None
-        if mode in ("save_skip", "enemy_save_skip"):
-            self.overlay.cancel_save_skip_now()
-        elif mode == "halftime_skip":
-            self.overlay.cancel_halftime_skip_now()
-        elif mode == "match_end_pause":
-            self.overlay.cancel_final_pause_now()
-        elif mode == "death_skip":
-            self.overlay.cancel_death_skip_now()
-        return (200, {"ok": True, "cancelled": mode})
+        cancelled = self.overlay.cancel_active_skip()
+        return (200, {"ok": True, "cancelled": cancelled})
 
     def _ctl_skip_now(self, action: str, payload: dict) -> tuple[int, dict]:
         if self.overlay is None:
@@ -2503,9 +2463,6 @@ class LauncherWindow(QWidget):
     def _ctl_quit(self, action: str, payload: dict) -> tuple[int, dict]:
         QTimer.singleShot(50, self.close)
         return (200, {"ok": True, "action": "quit"})
-
-    def _on_remote_control(self, payload: dict):
-        self._handle_control_action(payload)
 
     def _start_update_check(self):
         current = self._app_version

@@ -207,7 +207,9 @@ class LauncherApiAndIoTests(unittest.TestCase):
         code, body = lw._ctl_skip_now(win, "skip_now", {})
         self.assertEqual((code, body), (200, {"ok": True, "skipped": False}))
 
-        ov.next_round_overlay.active_skip = (2, 1000, 3.0, 5.0, "", "death_skip", "", "", "")
+        ov.next_round_overlay.active_skip = truepov_overlay.DeathSkip(
+            2, 1000, 0.5, 3.0, 5.0, "Next Round", (1, 900), 1.0
+        )
         ov.skip_death_wait_ok = False
         code, body = lw._ctl_skip_now(win, "skip_now", {})
         self.assertEqual(code, 409)

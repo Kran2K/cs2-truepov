@@ -21,6 +21,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal, TypeAlias, assert_never
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
@@ -183,14 +184,15 @@ VOICE_MAX_ROWS = 10
 VOICE_REACTION_SEC_MIN = 1
 VOICE_REACTION_SEC_MAX = 15
 VOICE_REACTION_SEC_DEFAULT = 3
-VOICE_PLAYER_COLORS: dict[str, QColor] = {
-    "yellow": QColor(246, 238, 72),
-    "purple": QColor(186, 128, 245),
-    "green": QColor(42, 206, 148),
-    "blue": QColor(126, 206, 252),
-    "orange": QColor(255, 166, 62),
-    "gray": QColor(218, 224, 232),
+VOICE_PLAYER_RGB: dict[str, tuple[int, int, int]] = {
+    "yellow": (246, 238, 72),
+    "purple": (186, 128, 245),
+    "green": (42, 206, 148),
+    "blue": (126, 206, 252),
+    "orange": (255, 166, 62),
+    "gray": (218, 224, 232),
 }
+VOICE_PLAYER_COLORS: dict[str, QColor] = {k: QColor(*rgb) for k, rgb in VOICE_PLAYER_RGB.items()}
 NADE_CHAT_FADE_IN_SEC = 0.5
 NADE_CHAT_HOLD_SEC = 14.0
 NADE_CHAT_FADE_OUT_END_SEC = 15.0
@@ -633,6 +635,23 @@ def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
     return cfg
 
 
+def resolve_player_record(players: list[dict], query: str) -> dict | None:
+    q = str(query or "").strip()
+    if not q or not players:
+        return None
+    for p in players:
+        if str(p.get("steamid", "")) == q:
+            return p
+    ql = q.lower()
+    for p in players:
+        if str(p.get("name", "")).strip().lower() == ql:
+            return p
+    partial = [p for p in players if ql in str(p.get("name", "")).lower()]
+    if len(partial) == 1:
+        return partial[0]
+    return None
+
+
 def load_overlay_cfg_file() -> dict[str, object]:
     raw = None
     if CONFIG_PATH.exists():
@@ -931,6 +950,179 @@ def _is_cs2_pid(pid: int) -> bool:
         kernel32.CloseHandle(h)
 
 
+@dataclass(frozen=True, slots=True)
+class DeathSkip:
+    target_round_idx: int
+    target_tick: int
+    progress: float
+    remaining_sec: float
+    total_sec: float
+    label: str
+    cancel_key: tuple[int, int]
+    fade_alpha: float
+    mode: Literal["death_skip"] = "death_skip"
+
+
+@dataclass(frozen=True, slots=True)
+class SaveSkip:
+    target_round_idx: int
+    target_tick: int
+    progress: float
+    remaining_sec: float
+    total_sec: float
+    mode: Literal["save_skip", "enemy_save_skip"]
+    label: str
+    cancel_key: tuple[int, int]
+    fade_alpha: float
+
+
+@dataclass(frozen=True, slots=True)
+class HalftimeSkip:
+    target_round_idx: int
+    target_tick: int
+    progress: float
+    remaining_sec: float
+    total_sec: float
+    label: str
+    cancel_key: tuple[int, int]
+    fade_alpha: float
+    mode: Literal["halftime_skip"] = "halftime_skip"
+
+
+@dataclass(frozen=True, slots=True)
+class FinalRoundPause:
+    target_round_idx: int
+    target_tick: int
+    progress: float
+    remaining_sec: float
+    total_sec: float
+    label: str
+    fade_alpha: float
+    mode: Literal["match_end_pause"] = "match_end_pause"
+
+
+SkipBanner: TypeAlias = DeathSkip | SaveSkip | HalftimeSkip | FinalRoundPause
+
+
+@dataclass(frozen=True, slots=True)
+class UtilityHitCard:
+    kind: Literal["flash", "he", "fire"]
+    start_tick: int
+    count: int
+    primary_val: float
+    bar_frac: float
+    fade_alpha: float
+    kills: int
+    is_burning: bool
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceSpeaker:
+    player_idx: int
+    name: str
+    team_num: int
+    dot_rgb: tuple[int, int, int]
+    is_alive: bool
+    is_pov: bool
+    alpha: float
+    is_reaction: bool
+    reaction_frac: float
+    place: str
+
+
+@dataclass(frozen=True, slots=True)
+class NadeChatMessage:
+    team_num: int
+    dot_rgb: tuple[int, int, int]
+    name: str
+    nade_code: str
+    alpha: float
+    place: str
+
+
+@dataclass(frozen=True, slots=True)
+class LockRoundEntry:
+    start_tick: int
+    end_tick: int
+    death_tick: int | None
+    ever_alive: bool
+    next_round_start: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class SaveSegment:
+    trigger_tick: int
+    execute_tick: int
+    source: Literal["self", "enemy"]
+
+
+def _skip_banner_cancel_key(banner: SkipBanner) -> tuple[int, int] | None:
+    match banner:
+        case DeathSkip() | SaveSkip() | HalftimeSkip():
+            return banner.cancel_key
+        case FinalRoundPause():
+            return None
+        case _:
+            assert_never(banner)
+
+
+def _skip_banner_paint_sig(banner: SkipBanner | None) -> tuple | None:
+    if banner is None:
+        return None
+    return (
+        banner.mode,
+        banner.target_round_idx,
+        banner.target_tick,
+        round(banner.progress, 2),
+        round(banner.remaining_sec, 2),
+        round(banner.total_sec, 2),
+        banner.label,
+        _skip_banner_cancel_key(banner),
+        round(banner.fade_alpha, 2),
+    )
+
+
+def _utility_hits_paint_sig(cards: list[UtilityHitCard]) -> tuple:
+    return tuple(
+        (
+            c.kind,
+            c.start_tick,
+            c.count,
+            round(c.primary_val, 1),
+            round(c.bar_frac, 2),
+            round(c.fade_alpha, 2),
+            c.kills,
+            c.is_burning,
+        )
+        for c in cards
+    )
+
+
+def _voice_speakers_paint_sig(speakers: list[VoiceSpeaker]) -> tuple:
+    return tuple(
+        (
+            s.player_idx,
+            s.name,
+            s.team_num,
+            s.dot_rgb,
+            s.is_alive,
+            s.is_pov,
+            round(s.alpha, 2),
+            s.is_reaction,
+            round(s.reaction_frac, 2),
+            s.place,
+        )
+        for s in speakers
+    )
+
+
+def _nade_chat_paint_sig(msgs: list[NadeChatMessage]) -> tuple:
+    return tuple(
+        (m.team_num, m.dot_rgb, m.name, m.nade_code, round(m.alpha, 2), m.place)
+        for m in msgs
+    )
+
+
 @dataclass
 class SyncState:
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -939,13 +1131,9 @@ class SyncState:
     activity: str = ""
     observed_steamid: str = ""
     round_num: int = 0
-    gsi_prev_poses: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     gsi_live_poses: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
-    gsi_prev_ts: float = 0.0
     gsi_pos_seq: int = 0
     gsi_last_change_ts: float = 0.0
-    gsi_bomb: tuple[str, float, float, float, str] | None = None
-    gsi_has_weapons: bool = False
     gsi_phase: str = ""
     gsi_phase_ends_in: float = -1.0
     gsi_phase_ts: float = 0.0
@@ -1163,7 +1351,6 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
 
 class GSIHandler(http.server.BaseHTTPRequestHandler):
     sync_state: SyncState = None
-    control_callback = None
     api_handler = None
     api_token: str | None = None
     event_broadcaster: EventBroadcaster | None = None
@@ -1443,18 +1630,6 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                     pass
         return (*pos, yaw)
 
-    @staticmethod
-    def _has_c4_weapon(p_obj: dict) -> bool:
-        weapons = p_obj.get("weapons")
-        if not isinstance(weapons, dict):
-            return False
-        for w in weapons.values():
-            if not isinstance(w, dict):
-                continue
-            if str(w.get("name", "")).lower() == "weapon_c4" or str(w.get("type", "")).lower() == "c4":
-                return True
-        return False
-
     @classmethod
     def _ingest_player(
         cls,
@@ -1464,8 +1639,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         pose_map: dict[str, tuple[float, float, float, float]],
         obs_slots: dict[str, int],
         p_names: dict[str, str],
-    ) -> tuple[bool, bool]:
-        """Merge one GSI player entry without overwriting existing keys. Returns (has_weapons, carries_c4)."""
+    ) -> None:
         slot_raw = p_obj.get("observer_slot")
         if slot_raw is not None and sid_s not in obs_slots:
             try:
@@ -1475,28 +1649,14 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         pname_raw = p_obj.get("name")
         if pname_raw and sid_s not in p_names:
             p_names[sid_s] = str(pname_raw)
-        has_weapons = isinstance(p_obj.get("weapons"), dict)
         st = p_obj.get("state") or {}
         if st.get("health", 1) <= 0:
-            return (has_weapons, False)
-        carries_c4 = cls._has_c4_weapon(p_obj)
+            return
         if sid_s not in pose_map:
             prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
             pose = cls._extract_pose(p_obj, prev_yaw)
             if pose is not None:
                 pose_map[sid_s] = pose
-        return (has_weapons, carries_c4)
-
-    @staticmethod
-    def _normalize_bomb_state(raw_state) -> str:
-        raw_st = str(raw_state).lower()
-        if raw_st in ("carried", "planting"):
-            return "carried"
-        if raw_st == "dropped":
-            return "dropped"
-        if raw_st in ("planted", "defusing"):
-            return "planted"
-        return "none"
 
     def do_POST(self):
         parsed_path = urllib.parse.urlsplit(self.path).path
@@ -1526,10 +1686,6 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             return
 
-        if parsed_path == "/control" and self.control_callback is not None:
-            self.control_callback(payload)
-            return
-
         now = time.monotonic()
         with self.sync_state.lock:
             self.sync_state.gsi_connected = True
@@ -1547,25 +1703,15 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
 
             prev_poses = self.sync_state.gsi_live_poses
             allp = payload.get("allplayers") or {}
-            has_weapons_data = False
-            c4_weapon_sid = ""
             obs_slots: dict[str, int] = {}
             p_names: dict[str, str] = {}
             for p_sid, p_obj in allp.items():
                 if not isinstance(p_obj, dict):
                     continue
-                sid_s = str(p_sid)
-                has_w, has_c4 = self._ingest_player(sid_s, p_obj, prev_poses, pose_map, obs_slots, p_names)
-                has_weapons_data = has_weapons_data or has_w
-                if has_c4 and not c4_weapon_sid:
-                    c4_weapon_sid = sid_s
+                self._ingest_player(str(p_sid), p_obj, prev_poses, pose_map, obs_slots, p_names)
 
             if sid:
-                sid_s = str(sid)
-                has_w, has_c4 = self._ingest_player(sid_s, player, prev_poses, pose_map, obs_slots, p_names)
-                has_weapons_data = has_weapons_data or has_w
-                if has_c4 and not c4_weapon_sid:
-                    c4_weapon_sid = sid_s
+                self._ingest_player(str(sid), player, prev_poses, pose_map, obs_slots, p_names)
 
             if obs_slots:
                 self.sync_state.gsi_observer_slots = obs_slots
@@ -1573,33 +1719,11 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                 self.sync_state.gsi_player_names = p_names
 
             if pose_map and pose_map != prev_poses:
-                self.sync_state.gsi_prev_poses = prev_poses
-                self.sync_state.gsi_prev_ts = self.sync_state.gsi_last_change_ts
                 self.sync_state.gsi_live_poses = pose_map
                 self.sync_state.gsi_last_change_ts = now
                 self.sync_state.gsi_pos_seq += 1
 
             bomb_obj = payload.get("bomb")
-            parsed_bomb = None
-            if isinstance(bomb_obj, dict):
-                b_state = self._normalize_bomb_state(bomb_obj.get("state", ""))
-                b_sid = str(bomb_obj.get("player", "") or "")
-                if b_state == "dropped" and c4_weapon_sid:
-                    b_state = "carried"
-                    b_sid = c4_weapon_sid
-                elif b_state == "carried" and c4_weapon_sid:
-                    b_sid = c4_weapon_sid
-                b_pos_str = bomb_obj.get("position")
-                if b_state != "none" and b_pos_str:
-                    b_pos = self._parse_vec3(str(b_pos_str))
-                    if b_pos is not None:
-                        parsed_bomb = (b_state, *b_pos, b_sid)
-            elif c4_weapon_sid and c4_weapon_sid in pose_map:
-                cx, cy, cz, _ = pose_map[c4_weapon_sid]
-                parsed_bomb = ("carried", cx, cy, cz, c4_weapon_sid)
-            self.sync_state.gsi_bomb = parsed_bomb
-            self.sync_state.gsi_has_weapons = has_weapons_data
-
             pc = payload.get("phase_countdowns")
             cur_phase = str(pc.get("phase", "")) if isinstance(pc, dict) else ""
             ends_raw = pc.get("phase_ends_in") if isinstance(pc, dict) else None
@@ -1632,7 +1756,6 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
 
 def start_gsi_server(
     sync_state: SyncState,
-    control_callback=None,
     api_handler=None,
     api_token: str | None = None,
     event_broadcaster: EventBroadcaster | None = None,
@@ -1647,7 +1770,6 @@ def start_gsi_server(
         request_queue_size = 64
 
     BoundHandler.sync_state = sync_state
-    BoundHandler.control_callback = staticmethod(control_callback) if control_callback else None
     BoundHandler.api_handler = staticmethod(api_handler) if api_handler else None
     BoundHandler.api_token = api_token
     BoundHandler.event_broadcaster = event_broadcaster
@@ -3182,7 +3304,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
 
     def __init__(self, overlay: "TruePovOverlay"):
         super().__init__(overlay)
-        self.active_hits: list[tuple[str, int, int, float, float, float, int, bool]] = []
+        self.active_hits: list[UtilityHitCard] = []
 
     def _draw_flash_icon(self, painter: QPainter, cx: float, cy: float, alpha: int):
         star = QPolygonF(
@@ -3255,9 +3377,15 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         s: float,
         cy: float,
         card_h: float,
-        info: tuple[str, int, int, float, float, float, int, bool],
+        card_data: UtilityHitCard,
     ):
-        kind, _, count, primary_val, bar_frac, fade_alpha, kills, is_burning = info
+        kind = card_data.kind
+        count = card_data.count
+        primary_val = card_data.primary_val
+        bar_frac = card_data.bar_frac
+        fade_alpha = card_data.fade_alpha
+        kills = card_data.kills
+        is_burning = card_data.is_burning
         if fade_alpha <= 0.01:
             return
 
@@ -3359,9 +3487,9 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             cards = [
-                ("flash", 0, 2, 3.4, 0.68, 1.0, 0, False),
-                ("he", 1, 2, 118.0, 0.78, 1.0, 1, False),
-                ("fire", 2, 2, 64.0, 1.0, 1.0, 0, True),
+                UtilityHitCard("flash", 0, 2, 3.4, 0.68, 1.0, 0, False),
+                UtilityHitCard("he", 1, 2, 118.0, 0.78, 1.0, 1, False),
+                UtilityHitCard("fire", 2, 2, 64.0, 1.0, 1.0, 0, True),
             ]
 
         painter = QPainter(self)
@@ -3395,7 +3523,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
     HUD_TITLE = ""
 
     def __init__(self, overlay: "TruePovOverlay"):
-        self.active_skip: tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None = None
+        self.active_skip: SkipBanner | None = None
         self._hovered: bool = False
         super().__init__(overlay)
         self.setWindowFlag(Qt.WindowTransparentForInput, False)
@@ -3442,15 +3570,7 @@ class NextRoundOverlay(_DraggableHudOverlay):
         if self.overlay.calib_mode:
             super().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
-            mode = self.active_skip[5] if self.active_skip is not None else None
-            if mode in ("save_skip", "enemy_save_skip"):
-                self.overlay.cancel_save_skip_now()
-            elif mode == "halftime_skip":
-                self.overlay.cancel_halftime_skip_now()
-            elif mode == "match_end_pause":
-                self.overlay.cancel_final_pause_now()
-            else:
-                self.overlay.cancel_death_skip_now()
+            self.overlay.cancel_active_skip()
 
     def mouseMoveEvent(self, event):
         if self.overlay.calib_mode:
@@ -3474,10 +3594,12 @@ class NextRoundOverlay(_DraggableHudOverlay):
         if info is None:
             if not self.overlay.calib_mode:
                 return
-            info = (1, 0, 0.38, 1.9, 3.0, "death_skip", "Next Round", None, 1.0)
+            info = DeathSkip(1, 0, 0.38, 1.9, 3.0, "Next Round", (0, 0), 1.0)
 
-        _, _, progress, rem_sec, _, mode, label, _, fade_alpha = info
-        draw_alpha = 1.0 if self.overlay.calib_mode else max(0.0, min(1.0, float(fade_alpha)))
+        progress = info.progress
+        rem_sec = info.remaining_sec
+        label = info.label
+        draw_alpha = 1.0 if self.overlay.calib_mode else max(0.0, min(1.0, float(info.fade_alpha)))
         if draw_alpha <= 0.01:
             return
 
@@ -3536,22 +3658,27 @@ class NextRoundOverlay(_DraggableHudOverlay):
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(240, 244, 248, 245))
         eyebrow: str | None = None
-        if mode in ("save_skip", "enemy_save_skip", "halftime_skip"):
-            painter.drawPolygon(QPolygonF([QPointF(10.0, 21.6), QPointF(16.5, 26.0), QPointF(10.0, 30.4)]))
-            painter.drawPolygon(QPolygonF([QPointF(16.5, 21.6), QPointF(23.0, 26.0), QPointF(16.5, 30.4)]))
-            eyebrow = {
-                "halftime_skip": "Halftime",
-                "enemy_save_skip": "Enemy Save Round",
-            }.get(mode, "Save Round")
-            disp_label = "Cancel Skip" if hovered else label
-        elif mode == "match_end_pause":
-            painter.drawRoundedRect(QRectF(12.0, 21.0, 3.2, 10.0), 1.0, 1.0)
-            painter.drawRoundedRect(QRectF(17.6, 21.0, 3.2, 10.0), 1.0, 1.0)
-            eyebrow = "Match Ended"
-            disp_label = "Cancel Pause" if hovered else label
-        else:
-            painter.drawPolygon(QPolygonF([QPointF(12.0, 21.2), QPointF(20.5, 26.0), QPointF(12.0, 30.8)]))
-            disp_label = "Cancel Skip" if hovered else label
+        match info:
+            case SaveSkip(mode=save_mode):
+                painter.drawPolygon(QPolygonF([QPointF(10.0, 21.6), QPointF(16.5, 26.0), QPointF(10.0, 30.4)]))
+                painter.drawPolygon(QPolygonF([QPointF(16.5, 21.6), QPointF(23.0, 26.0), QPointF(16.5, 30.4)]))
+                eyebrow = "Enemy Save Round" if save_mode == "enemy_save_skip" else "Save Round"
+                disp_label = "Cancel Skip" if hovered else label
+            case HalftimeSkip():
+                painter.drawPolygon(QPolygonF([QPointF(10.0, 21.6), QPointF(16.5, 26.0), QPointF(10.0, 30.4)]))
+                painter.drawPolygon(QPolygonF([QPointF(16.5, 21.6), QPointF(23.0, 26.0), QPointF(16.5, 30.4)]))
+                eyebrow = "Halftime"
+                disp_label = "Cancel Skip" if hovered else label
+            case FinalRoundPause():
+                painter.drawRoundedRect(QRectF(12.0, 21.0, 3.2, 10.0), 1.0, 1.0)
+                painter.drawRoundedRect(QRectF(17.6, 21.0, 3.2, 10.0), 1.0, 1.0)
+                eyebrow = "Match Ended"
+                disp_label = "Cancel Pause" if hovered else label
+            case DeathSkip():
+                painter.drawPolygon(QPolygonF([QPointF(12.0, 21.2), QPointF(20.5, 26.0), QPointF(12.0, 30.8)]))
+                disp_label = "Cancel Skip" if hovered else label
+            case _:
+                assert_never(info)
 
         sub_max_w = (self.BASE_W - 50.0) if self.overlay.calib_mode else (self.BASE_W - 36.0)
         if eyebrow is not None:
@@ -3618,7 +3745,7 @@ class VoiceOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Voice"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        self.active_speakers: list[tuple[int, str, int, QColor, bool, bool, float, bool, float, str]] = []
+        self.active_speakers: list[VoiceSpeaker] = []
         super().__init__(overlay)
 
     def is_enabled(self) -> bool:
@@ -3777,15 +3904,15 @@ class VoiceOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             speakers = [
-                (0, "You", 3, VOICE_PLAYER_COLORS["blue"], True, True, 1.0, False, 0.0, "Long A"),
-                (1, "Teammate", 3, VOICE_PLAYER_COLORS["purple"], False, False, 1.0, False, 0.0, ""),
+                VoiceSpeaker(0, "You", 3, VOICE_PLAYER_RGB["blue"], True, True, 1.0, False, 0.0, "Long A"),
+                VoiceSpeaker(1, "Teammate", 3, VOICE_PLAYER_RGB["purple"], False, False, 1.0, False, 0.0, ""),
             ]
             if (
                 bool(self.overlay.cfg.get("voice_enemy_reaction", False))
                 and str(self.overlay.cfg.get("voice_mode", "team")) == "team"
             ):
                 speakers.append(
-                    (2, "Enemy", 2, VOICE_PLAYER_COLORS["yellow"], False, False, 1.0, True, 0.68, "")
+                    VoiceSpeaker(2, "Enemy", 2, VOICE_PLAYER_RGB["yellow"], False, False, 1.0, True, 0.68, "")
                 )
 
         painter = QPainter(self)
@@ -3814,7 +3941,17 @@ class VoiceOverlay(_DraggableHudOverlay):
         badge_fm = QFontMetricsF(badge_font)
 
         max_rows = 5 if self.overlay.calib_mode else VOICE_MAX_ROWS
-        for idx, (p_idx, name, team_num, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac, place) in enumerate(speakers[:max_rows]):
+        for idx, spk in enumerate(speakers[:max_rows]):
+            p_idx = spk.player_idx
+            name = spk.name
+            team_num = spk.team_num
+            dot_r, dot_g, dot_b = spk.dot_rgb
+            is_alive = spk.is_alive
+            is_pov = spk.is_pov
+            alpha = spk.alpha
+            is_reaction = spk.is_reaction
+            reaction_frac = spk.reaction_frac
+            place = spk.place
             ry = base_y - (idx + 1) * row_h
             team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
             place_txt = f"@{place}" if (not is_reaction and is_alive and place) else ""
@@ -3882,7 +4019,7 @@ class VoiceOverlay(_DraggableHudOverlay):
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(0, 0, 0, max(10, int(175 * alpha))))
             painter.drawEllipse(QPointF(dot_c.x() + 0.9, dot_c.y() + 0.9), 3.6, 3.6)
-            painter.setBrush(QColor(dot_col.red(), dot_col.green(), dot_col.blue(), max(20, int(250 * alpha))))
+            painter.setBrush(QColor(dot_r, dot_g, dot_b, max(20, int(250 * alpha))))
             painter.setPen(QPen(QColor(0, 0, 0, max(15, int(150 * alpha))), 0.8))
             painter.drawEllipse(dot_c, 3.6, 3.6)
 
@@ -3991,7 +4128,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
     HUD_TITLE = "Utility Chat"
 
     def __init__(self, overlay: "TruePovOverlay"):
-        self.active_messages: list[tuple[int, QColor, str, str, float, str]] = []
+        self.active_messages: list[NadeChatMessage] = []
         super().__init__(overlay)
 
     def paintEvent(self, event):
@@ -4004,9 +4141,9 @@ class NadeChatOverlay(_DraggableHudOverlay):
             if not self.overlay.calib_mode:
                 return
             msgs = [
-                (3, VOICE_PLAYER_COLORS["blue"], "Player", "inc", 1.0, "Long A"),
-                (3, VOICE_PLAYER_COLORS["yellow"], "Teammate", "flash", 1.0, "Under A"),
-                (3, VOICE_PLAYER_COLORS["green"], "Teammate", "he", 1.0, "Bombsite B"),
+                NadeChatMessage(3, VOICE_PLAYER_RGB["blue"], "Player", "inc", 1.0, "Long A"),
+                NadeChatMessage(3, VOICE_PLAYER_RGB["yellow"], "Teammate", "flash", 1.0, "Under A"),
+                NadeChatMessage(3, VOICE_PLAYER_RGB["green"], "Teammate", "he", 1.0, "Bombsite B"),
             ]
 
         painter = QPainter(self)
@@ -4046,7 +4183,13 @@ class NadeChatOverlay(_DraggableHudOverlay):
 
         n_msgs = min(NADE_CHAT_MAX_ROWS, len(msgs))
         shown = msgs[-n_msgs:]
-        for idx, (team_num, dot_col, name, nade_code, raw_alpha, place) in enumerate(reversed(shown)):
+        for idx, msg in enumerate(reversed(shown)):
+            team_num = msg.team_num
+            dot_r_c, dot_g_c, dot_b_c = msg.dot_rgb
+            name = msg.name
+            nade_code = msg.nade_code
+            raw_alpha = msg.alpha
+            place = msg.place
             alpha = max(0.0, min(1.0, float(raw_alpha)))
             if alpha <= 0.01:
                 continue
@@ -4085,7 +4228,7 @@ class NadeChatOverlay(_DraggableHudOverlay):
             painter.setBrush(sh_col)
             painter.drawEllipse(QPointF(dot_cx + sh_off, dot_cy + sh_off), dot_r, dot_r)
             painter.setPen(QPen(QColor(0, 0, 0, max(5, int(round(135 * alpha)))), max(0.6, 0.8 * s)))
-            painter.setBrush(QColor(dot_col.red(), dot_col.green(), dot_col.blue(), a255))
+            painter.setBrush(QColor(dot_r_c, dot_g_c, dot_b_c, a255))
             painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
             x += dot_d + dot_pad
 
@@ -6610,14 +6753,10 @@ class TruePovOverlay(QWidget):
         self._lock_target_idx: int | None = None
         self._lock_target_name: str = ""
         self._lock_target_accid: int | None = None
-        self._lock_death_delay: float = float(self.cfg["player_lock_delay"])
-        self._lock_save_skip: bool = bool(self.cfg["player_lock_save_skip"])
-        self._lock_enemy_save_skip: bool = bool(self.cfg["player_lock_enemy_save_skip"])
-        self._halftime_skip: bool = bool(self.cfg["halftime_skip"])
         self._halftime_scoreboard_targets: dict[int, tuple[int, int]] = {}
         self._halftime_segments: dict[int, tuple[int, int, int]] = {}
         self._cancelled_halftime_skips: set[int] = set()
-        self._lock_save_segments: dict[int, list[tuple[int, int, int, str, str]]] = {}
+        self._lock_save_segments: dict[int, list[SaveSegment]] = {}
         self._lock_cancelled_save_skips: set[tuple[int, int]] = set()
         self._lock_cancelled_death_skips: set[tuple[int, int]] = set()
         self._skip_cancel_active_id: tuple | None = None
@@ -6631,20 +6770,13 @@ class TruePovOverlay(QWidget):
         self._lock_final_spec_attempt: int = 0
         self._lock_final_pause_cancelled: bool = False
         self._lock_final_paused: bool = False
-        init_round_lead = self.cfg["player_lock_round_lead"]
-        self._lock_round_lead_auto: bool = init_round_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
-        self._lock_round_lead: float = (
-            float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
-            if self._lock_round_lead_auto
-            else float(init_round_lead)
-        )
         self._round_entry_cache_key: tuple | None = None
         self._round_entry_cache: list[int] = []
         self._round_facts: list[dict] = []
-        self._lock_schedules: dict[int, tuple[list, list[int], dict, dict | None]] = {}
+        self._lock_schedules: dict[int, tuple[list[LockRoundEntry], list[int], dict[int, list[SaveSegment]], dict | None]] = {}
         self._round_next_starts: list[int | None] = []
         self._round_start_ticks: list[int] = []
-        self._lock_rounds: list[tuple[int, int, int | None, bool, int | None]] = []
+        self._lock_rounds: list[LockRoundEntry] = []
         self._lock_kills: list[int] = []
         self._lock_last_kill_idx: int | None = None
         self._lock_jump_cooldown_until: float = 0.0
@@ -6810,52 +6942,64 @@ class TruePovOverlay(QWidget):
         )
         return cleaned.strip()
 
-    def _infer_round_winner(self, ri: int) -> tuple[int, str, int | None, int, int]:
-        if 0 <= ri < len(self._round_facts):
-            rf = self._round_facts[ri]
-            return (
-                int(rf.get("winner", 0)),
-                str(rf.get("reason", "unknown")),
-                rf.get("plant_tick"),
-                int(rf.get("ct_end", 0)),
-                int(rf.get("t_end", 0)),
-            )
-        if ri < 0 or ri >= len(self.rounds) or not self.frames:
-            return (0, "unknown", None, 0, 0)
-        r = self.rounds[ri]
-        tr = max(1.0, self.tickrate)
-        fe = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
-        re_act = int(r["end_tick"]) - 128
-        plants = [
-            int(e["tick"])
-            for e in self.bomb_events
-            if e.get("type", "bomb_planted") == "bomb_planted" and fe <= int(e["tick"]) <= re_act
-        ]
-        plant_t = plants[-1] if plants else None
-        fi_end = min(len(self.frames) - 1, max(0, bisect.bisect_right(self._frame_ticks, re_act + 12) - 1))
-        p_end = self.frames[fi_end][2]
-        ct_end = sum(1 for p in p_end if int(p[5]) == 3 and int(p[6]) == 1)
-        t_end = sum(1 for p in p_end if int(p[5]) == 2 and int(p[6]) == 1)
-        if plant_t is not None:
-            dt_plant = (re_act - plant_t) / tr
-            if dt_plant >= 39.0:
-                winner, reason = 2, "exploded"
-            elif ct_end == 0:
-                winner, reason = 2, "t_elim_postplant"
-            else:
-                winner, reason = 3, "defused"
-        else:
-            if t_end == 0 and ct_end > 0:
-                winner, reason = 3, "ct_elim"
-            elif ct_end == 0 and t_end > 0:
-                winner, reason = 2, "t_elim"
-            elif ct_end > 0 and t_end > 0:
-                winner, reason = 3, "time_expired"
-            else:
-                winner, reason = 0, "unknown"
-        return (winner, reason, plant_t, ct_end, t_end)
+    @property
+    def _lock_death_delay(self) -> float:
+        return float(self.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
 
-    def _compute_round_save_segments(self, ri: int, t_idx: int) -> list[tuple[int, int, int, str, str]]:
+    @_lock_death_delay.setter
+    def _lock_death_delay(self, value: float) -> None:
+        clamped = max(
+            PLAYER_LOCK_DEATH_DELAY_MIN,
+            min(PLAYER_LOCK_DEATH_DELAY_MAX, int(round(float(value)))),
+        )
+        self.cfg["player_lock_delay"] = clamped
+
+    @property
+    def _lock_save_skip(self) -> bool:
+        return bool(self.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT))
+
+    @_lock_save_skip.setter
+    def _lock_save_skip(self, value: bool) -> None:
+        self.cfg["player_lock_save_skip"] = bool(value)
+
+    @property
+    def _lock_enemy_save_skip(self) -> bool:
+        return bool(self.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT))
+
+    @_lock_enemy_save_skip.setter
+    def _lock_enemy_save_skip(self, value: bool) -> None:
+        self.cfg["player_lock_enemy_save_skip"] = bool(value)
+
+    @property
+    def _halftime_skip(self) -> bool:
+        return bool(self.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT))
+
+    @_halftime_skip.setter
+    def _halftime_skip(self, value: bool) -> None:
+        self.cfg["halftime_skip"] = bool(value)
+
+    @property
+    def _lock_round_lead_auto(self) -> bool:
+        norm = _normalize_round_lead(self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT))
+        return norm == PLAYER_LOCK_ROUND_LEAD_AUTO
+
+    @_lock_round_lead_auto.setter
+    def _lock_round_lead_auto(self, value: bool) -> None:
+        if value:
+            self.cfg["player_lock_round_lead"] = PLAYER_LOCK_ROUND_LEAD_AUTO
+        elif self._lock_round_lead_auto:
+            self.cfg["player_lock_round_lead"] = PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC
+
+    @property
+    def _lock_round_lead(self) -> float:
+        norm = _normalize_round_lead(self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT))
+        return float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC) if norm == PLAYER_LOCK_ROUND_LEAD_AUTO else float(norm)
+
+    @_lock_round_lead.setter
+    def _lock_round_lead(self, value: str | int | float) -> None:
+        self.cfg["player_lock_round_lead"] = _normalize_round_lead(value)
+
+    def _compute_round_save_segments(self, ri: int, t_idx: int) -> list[SaveSegment]:
         if ri < 0 or ri + 1 >= len(self.rounds) or ri >= len(self._round_facts):
             return []
         r = self.rounds[ri]
@@ -6885,7 +7029,7 @@ class TruePovOverlay(QWidget):
             return []
 
         is_enemy_save = pov_team == winner
-        source = "enemy" if is_enemy_save else "self"
+        source: Literal["self", "enemy"] = "enemy" if is_enemy_save else "self"
 
         combat_death_tick = int(death_tick) if death_tick is not None else None
         if combat_death_tick is not None and reason == "exploded" and combat_death_tick >= re_act - 8:
@@ -6894,40 +7038,32 @@ class TruePovOverlay(QWidget):
         if combat_death_tick is not None:
             return []
 
-        cands: list[int] = []
         if not is_enemy_save:
             if pov_team == 3 and reason == "exploded" and plant_t is not None:
-                cands.append(int(plant_t))
+                save_gate = int(plant_t)
             else:
                 return []
         else:
             if pov_team == 2 and reason == "exploded" and plant_t is not None and ct_end > 0:
-                cands.append(int(plant_t))
+                save_gate = int(plant_t)
             elif pov_team == 3 and reason == "time_expired" and t_end > 0:
-                cands.append(
-                    int(en_outnumbered_tick) if en_outnumbered_tick is not None else (fe + int(30.0 * tr))
-                )
+                save_gate = int(en_outnumbered_tick) if en_outnumbered_tick is not None else (fe + int(30.0 * tr))
             else:
                 return []
-        if not cands:
-            return []
-        save_gate = min(cands)
 
         end_tick_lim = re_act
 
-        combat: list[tuple[int, str]] = []
+        combat_ticks: list[int] = []
         if 0 <= t_idx < len(self.kills):
             for tk in self.kills[t_idx]:
                 if fe <= int(tk) <= end_tick_lim:
-                    combat.append((int(tk), "kill"))
-        if combat_death_tick is not None and fe <= combat_death_tick <= re_act + 16:
-            combat.append((int(combat_death_tick), "death"))
+                    combat_ticks.append(int(tk))
 
         def _collect_fight_ticks(ticks_list: list[int]):
             lo = bisect.bisect_left(ticks_list, fe)
             hi = bisect.bisect_right(ticks_list, end_tick_lim)
             for tk in ticks_list[lo:hi]:
-                combat.append((int(tk), "fight"))
+                combat_ticks.append(int(tk))
 
         if 0 <= t_idx < len(self._shot_ticks):
             _collect_fight_ticks(self._shot_ticks[t_idx])
@@ -6939,7 +7075,6 @@ class TruePovOverlay(QWidget):
             _collect_fight_ticks(self._he_hit_ticks[t_idx])
         if 0 <= t_idx < len(self._fire_hit_ticks):
             _collect_fight_ticks(self._fire_hit_ticks[t_idx])
-        combat.sort(key=lambda x: x[0])
 
         nade_ticks_p: list[int] = []
         n_lo = bisect.bisect_left(self._nade_throw_ticks, fe)
@@ -6962,8 +7097,8 @@ class TruePovOverlay(QWidget):
                     if fe <= bt <= end_tick_lim:
                         team_act_ticks.append(bt)
 
-        activity = sorted(
-            [c[0] for c in combat]
+        activity = (
+            combat_ticks
             + nade_ticks_p
             + [int(tk) for tk in spot_ticks if int(tk) <= end_tick_lim]
             + team_act_ticks
@@ -6977,21 +7112,21 @@ class TruePovOverlay(QWidget):
         trig = last_act + grace
         exec_t = trig + cd
         if (re_act - exec_t) >= min_skip_end:
-            return [(trig, exec_t, -1, "next_round", source)]
+            return [SaveSegment(trigger_tick=trig, execute_tick=exec_t, source=source)]
         return []
 
     def _build_player_lock_schedule(
         self,
         t_idx: int,
     ) -> tuple[
-        list[tuple[int, int, int | None, bool, int | None]],
+        list[LockRoundEntry],
         list[int],
-        dict[int, list[tuple[int, int, int, str, str]]],
+        dict[int, list[SaveSegment]],
         dict | None,
     ]:
-        lock_rounds: list[tuple[int, int, int | None, bool, int | None]] = []
+        lock_rounds: list[LockRoundEntry] = []
         lock_kills = list(self.kills[t_idx]) if 0 <= t_idx < len(self.kills) else []
-        lock_save_segments: dict[int, list[tuple[int, int, int, str, str]]] = {}
+        lock_save_segments: dict[int, list[SaveSegment]] = {}
         t_key = str(t_idx)
 
         for ri, r in enumerate(self.rounds):
@@ -7002,7 +7137,15 @@ class TruePovOverlay(QWidget):
             pf = rf.get("players", {}).get(t_key) if rf is not None else None
             death_tick = int(pf["death_tick"]) if (pf and pf.get("death_tick") is not None) else None
             ever_alive = bool(pf.get("ever_alive", False)) if pf else False
-            lock_rounds.append((r_start, r_end, death_tick, ever_alive, next_rs))
+            lock_rounds.append(
+                LockRoundEntry(
+                    start_tick=r_start,
+                    end_tick=r_end,
+                    death_tick=death_tick,
+                    ever_alive=ever_alive,
+                    next_round_start=next_rs,
+                )
+            )
             segs = self._compute_round_save_segments(ri, t_idx)
             if segs:
                 lock_save_segments[ri] = segs
@@ -7010,8 +7153,8 @@ class TruePovOverlay(QWidget):
         final_info: dict | None = None
         if lock_rounds and len(self._round_facts) >= len(lock_rounds):
             last_ri = len(lock_rounds) - 1
-            _, r_end, death_tick, ever_alive, _ = lock_rounds[last_ri]
-            if ever_alive and death_tick is not None:
+            last_round = lock_rounds[last_ri]
+            if last_round.ever_alive and last_round.death_tick is not None:
                 rf_last = self._round_facts[last_ri]
                 winner = int(rf_last.get("winner", 0))
                 players_facts = rf_last.get("players", {})
@@ -7029,14 +7172,17 @@ class TruePovOverlay(QWidget):
                         if not sid:
                             continue
                         k_list = self.kills[pid] if 0 <= pid < len(self.kills) else ()
-                        last_k = max((int(kt) for kt in k_list if int(death_tick) <= int(kt) <= r_end), default=-1)
+                        last_k = max(
+                            (int(kt) for kt in k_list if int(last_round.death_tick) <= int(kt) <= last_round.end_tick),
+                            default=-1,
+                        )
                         end_al = 1 if p_fact.get("end_alive") else 0
                         scored_tm.append(((end_al, last_k, last_tk), sid))
                 scored_tm.sort(key=lambda item: item[0], reverse=True)
                 final_info = {
                     "ri": last_ri,
-                    "death_tick": int(death_tick),
-                    "r_end": int(r_end),
+                    "death_tick": int(last_round.death_tick),
+                    "r_end": int(last_round.end_tick),
                     "pov_team": pov_team,
                     "won": bool(winner != 0 and pov_team == winner),
                     "priority_sids": [sid for _, sid in scored_tm],
@@ -7097,40 +7243,6 @@ class TruePovOverlay(QWidget):
             self._lock_final_round_info = fi_copy
         else:
             self._lock_final_round_info = None
-
-    def _infer_next_round_start_tick(self, ri: int) -> int | None:
-        if ri < 0 or ri + 1 >= len(self.rounds):
-            return None
-        r = self.rounds[ri]
-        next_r = self.rounds[ri + 1]
-        raw_end = max(int(r["start_tick"]), int(r["end_tick"]) - 128)
-        next_fe = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
-        if r.get("next_round_start_tick") is not None:
-            nrs = int(r["next_round_start_tick"])
-            if raw_end < nrs <= next_fe:
-                return nrs
-
-        i0 = bisect.bisect_left(self._frame_ticks, raw_end)
-        i1 = bisect.bisect_right(self._frame_ticks, next_fe)
-        prev_map: dict[int, tuple[float, float, int]] | None = None
-        for fi in range(i0, min(i1, len(self.frames))):
-            cur_map = {p[0]: (p[1], p[2], int(p[6])) for p in self.frames[fi][2]}
-            if prev_map is not None:
-                revives = 0
-                teleports = 0
-                for pid, (x, y, a) in cur_map.items():
-                    pm = prev_map.get(pid)
-                    if pm is None:
-                        continue
-                    px, py, pa = pm
-                    if pa == 0 and a == 1:
-                        revives += 1
-                    elif a == 1 and pa == 1 and (x - px) ** 2 + (y - py) ** 2 > 250.0 * 250.0:
-                        teleports += 1
-                if revives >= 1 or teleports >= 2:
-                    return int(self.frames[fi][0])
-            prev_map = cur_map
-        return next_fe
 
     def _current_round_start_tick(self, tick: int) -> int:
         if not self._round_start_ticks:
@@ -7258,13 +7370,16 @@ class TruePovOverlay(QWidget):
                         obs_slots = dict(self.sync_state.gsi_observer_slots)
                     if p_names is None:
                         p_names = dict(self.sync_state.gsi_player_names)
-            spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, 0)
-            cmds.append("spec_autodirector 0")
-            if self._lock_target_accid is not None:
-                cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
-            if spec_cmd:
-                cmds.append(spec_cmd)
-            cmds.append("spec_mode 2")
+            cmds.extend(
+                self._build_spec_commands(
+                    self._lock_target_sid,
+                    self._lock_target_name,
+                    obs_slots,
+                    p_names,
+                    attempt=0,
+                    lock_accid=self._lock_target_accid,
+                )
+            )
         sent = bool(self.netcon.send_cmd("; ".join(cmds)))
         if not sent:
             self._last_jump_status = "disconnected"
@@ -7458,10 +7573,7 @@ class TruePovOverlay(QWidget):
         want_enabled = bool(enabled)
         self._lock_target_sid = str(target_sid or "") if want_enabled else ""
         if death_delay_sec is not None:
-            self._lock_death_delay = max(
-                float(PLAYER_LOCK_DEATH_DELAY_MIN),
-                min(float(PLAYER_LOCK_DEATH_DELAY_MAX), float(death_delay_sec)),
-            )
+            self._lock_death_delay = float(death_delay_sec)
         if save_skip is not None:
             self._lock_save_skip = bool(save_skip)
         if enemy_save_skip is not None:
@@ -7469,13 +7581,7 @@ class TruePovOverlay(QWidget):
         if halftime_skip is not None:
             self._halftime_skip = bool(halftime_skip)
         if round_lead is not None:
-            norm_lead = _normalize_round_lead(round_lead)
-            self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
-            self._lock_round_lead = (
-                float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
-                if self._lock_round_lead_auto
-                else float(norm_lead)
-            )
+            self.cfg["player_lock_round_lead"] = _normalize_round_lead(round_lead)
         if (self._lock_round_lead_auto, self._lock_round_lead) != prev_lead_pair:
             self._round_entry_cache_key = None
 
@@ -7503,13 +7609,14 @@ class TruePovOverlay(QWidget):
                 with self.sync_state.lock:
                     obs_slots = dict(self.sync_state.gsi_observer_slots)
                     p_names = dict(self.sync_state.gsi_player_names)
-                spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, 0)
-                cmds = ["spec_autodirector 0"]
-                if self._lock_target_accid is not None:
-                    cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
-                if spec_cmd:
-                    cmds.append(spec_cmd)
-                cmds.append("spec_mode 2")
+                cmds = self._build_spec_commands(
+                    self._lock_target_sid,
+                    self._lock_target_name,
+                    obs_slots,
+                    p_names,
+                    attempt=0,
+                    lock_accid=self._lock_target_accid,
+                )
                 self.netcon.send_cmd("; ".join(cmds))
             elif prev_enabled:
                 self.netcon.send_cmd("spec_lock_to_accountid 0")
@@ -7537,6 +7644,28 @@ class TruePovOverlay(QWidget):
         if strat == 1:
             return f"spec_player {10 if slot == 0 else slot}"
         return f"spec_player {slot}"
+
+    def _build_spec_commands(
+        self,
+        target_sid: str,
+        target_name: str,
+        obs_slots: dict[str, int],
+        p_names: dict[str, str],
+        attempt: int = 0,
+        *,
+        lock_accid: int | None = None,
+        force_lock_zero: bool = False,
+    ) -> list[str]:
+        spec_cmd = self._build_spec_cmd_for(target_sid, target_name, obs_slots, p_names, attempt)
+        cmds = ["spec_autodirector 0"]
+        if lock_accid is not None:
+            cmds.append(f"spec_lock_to_accountid {lock_accid}")
+        elif force_lock_zero:
+            cmds.append("spec_lock_to_accountid 0")
+        if spec_cmd:
+            cmds.append(spec_cmd)
+        cmds.append("spec_mode 2")
+        return cmds
 
     def _build_spec_player_cmd(self, obs_slots: dict[str, int], p_names: dict[str, str], attempt: int) -> str:
         return self._build_spec_cmd_for(self._lock_target_sid, self._lock_target_name, obs_slots, p_names, attempt)
@@ -7601,12 +7730,15 @@ class TruePovOverlay(QWidget):
         self._lock_final_spec_sid = tm_sid
         if obs_sid != tm_sid:
             if now - self._lock_last_enforce_ts >= 0.15:
-                spec_cmd = self._build_spec_cmd_for(tm_sid, tm_name, obs_slots, p_names, self._lock_final_spec_attempt)
-                cmds = ["spec_autodirector 0"]
-                cmds.append(f"spec_lock_to_accountid {tm_accid if tm_accid is not None else 0}")
-                if spec_cmd:
-                    cmds.append(spec_cmd)
-                cmds.append("spec_mode 2")
+                cmds = self._build_spec_commands(
+                    tm_sid,
+                    tm_name,
+                    obs_slots,
+                    p_names,
+                    attempt=self._lock_final_spec_attempt,
+                    lock_accid=tm_accid,
+                    force_lock_zero=True,
+                )
                 self.netcon.send_cmd("; ".join(cmds))
                 self._lock_last_enforce_ts = now
                 self._lock_last_mode_ts = now
@@ -7620,7 +7752,7 @@ class TruePovOverlay(QWidget):
     def _find_lock_round_index(self, cur_tick: int) -> int:
         ri = 0
         for idx_r, item in enumerate(self._lock_rounds):
-            round_floor = min(item[0], self._round_entry_tick(idx_r)) - 64
+            round_floor = min(item.start_tick, self._round_entry_tick(idx_r)) - 64
             if round_floor <= cur_tick:
                 ri = idx_r
             else:
@@ -7653,15 +7785,15 @@ class TruePovOverlay(QWidget):
             if ri == cur_ri and new_tick >= dt + delay_ticks
         }
         if 0 <= cur_ri < len(self._lock_rounds):
-            _, _, d_tick, ever_alive, _ = self._lock_rounds[cur_ri]
-            if ever_alive and d_tick is not None and new_tick >= int(d_tick) + delay_ticks:
-                new_cancelled_death.add((cur_ri, int(d_tick)))
+            lr = self._lock_rounds[cur_ri]
+            if lr.ever_alive and lr.death_tick is not None and new_tick >= int(lr.death_tick) + delay_ticks:
+                new_cancelled_death.add((cur_ri, int(lr.death_tick)))
         self._lock_cancelled_death_skips = new_cancelled_death
 
         # Reconcile save/enemy save skip cancellations; guard against silent skip past exec_t.
         save_exec_by_key: dict[tuple[int, int], int] = {
-            (cur_ri, trig): exec_t
-            for trig, exec_t, _, _, _ in self._lock_save_segments.get(cur_ri, ())
+            (cur_ri, seg.trigger_tick): seg.execute_tick
+            for seg in self._lock_save_segments.get(cur_ri, ())
         }
         new_cancelled_save: set[tuple[int, int]] = {
             key
@@ -7793,13 +7925,14 @@ class TruePovOverlay(QWidget):
             self._lock_final_spec_sid = ""
             if obs_sid != self._lock_target_sid:
                 if now - self._lock_last_enforce_ts >= 0.12:
-                    spec_cmd = self._build_spec_player_cmd(obs_slots, p_names, self._lock_spec_attempt)
-                    cmds = ["spec_autodirector 0"]
-                    if self._lock_spec_attempt == 0 and self._lock_target_accid is not None:
-                        cmds.append(f"spec_lock_to_accountid {self._lock_target_accid}")
-                    if spec_cmd:
-                        cmds.append(spec_cmd)
-                    cmds.append("spec_mode 2")
+                    cmds = self._build_spec_commands(
+                        self._lock_target_sid,
+                        self._lock_target_name,
+                        obs_slots,
+                        p_names,
+                        attempt=self._lock_spec_attempt,
+                        lock_accid=self._lock_target_accid if self._lock_spec_attempt == 0 else None,
+                    )
                     self.netcon.send_cmd("; ".join(cmds))
                     self._lock_last_enforce_ts = now
                     self._lock_last_mode_ts = now
@@ -7838,7 +7971,11 @@ class TruePovOverlay(QWidget):
                 jump_target_ri = 0
         else:
             ri = self._find_lock_round_index(cur_tick)
-            r_start, r_end, death_tick, ever_alive, next_round_start = self._lock_rounds[ri]
+            lr = self._lock_rounds[ri]
+            r_start = lr.start_tick
+            death_tick = lr.death_tick
+            ever_alive = lr.ever_alive
+            next_round_start = lr.next_round_start
             if ri + 1 < len(self._lock_rounds):
                 next_ri = ri + 1
                 next_entry = self._round_entry_tick(next_ri)
@@ -7874,28 +8011,24 @@ class TruePovOverlay(QWidget):
                     jump_target_ri = next_ri
 
             if jump_target is None and (self._lock_save_skip or self._lock_enemy_save_skip) and target_alive_now:
-                for trig, exec_t, raw_target, kind, source in self._lock_save_segments.get(ri, ()):
-                    if (source == "self" and not self._lock_save_skip) or (
-                        source == "enemy" and not self._lock_enemy_save_skip
+                for seg in self._lock_save_segments.get(ri, ()):
+                    if (seg.source == "self" and not self._lock_save_skip) or (
+                        seg.source == "enemy" and not self._lock_enemy_save_skip
                     ):
                         continue
-                    if (ri, trig) in self._lock_cancelled_save_skips or cur_tick < exec_t:
+                    if (ri, seg.trigger_tick) in self._lock_cancelled_save_skips or cur_tick < seg.execute_tick:
                         continue
-                    if kind == "next_round":
-                        if ri + 1 >= len(self._lock_rounds):
+                    if ri + 1 >= len(self._lock_rounds):
+                        continue
+                    dest_t, dest_is_ht, dest_raw_end = self._round_post_skip_target(ri)
+                    if dest_is_ht:
+                        if cur_tick >= dest_raw_end:
                             continue
-                        dest_t, dest_is_ht, dest_raw_end = self._round_post_skip_target(ri)
-                        if dest_is_ht:
-                            if cur_tick >= dest_raw_end:
-                                continue
-                            dest_ri = None
-                        else:
-                            if _in_freeze_lead(ri + 1, 1.5):
-                                continue
-                            dest_ri = ri + 1
+                        dest_ri = None
                     else:
-                        dest_t = raw_target
-                        dest_ri = ri
+                        if _in_freeze_lead(ri + 1, 1.5):
+                            continue
+                        dest_ri = ri + 1
                     if (dest_t - cur_tick) > 128:
                         jump_target = dest_t
                         jump_target_ri = dest_ri
@@ -7937,7 +8070,7 @@ class TruePovOverlay(QWidget):
             in_lead = jump_target_ri is not None and _in_freeze_lead(jump_target_ri, 2.0)
             self._trigger_auto_jump(jump_target, now, obs_slots, p_names, in_freeze_lead=in_lead)
 
-    def _get_active_death_skip(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
+    def _get_active_death_skip(self) -> DeathSkip | None:
         if (
             not self._lock_enabled
             or self._lock_target_idx is None
@@ -7955,10 +8088,11 @@ class TruePovOverlay(QWidget):
         if ri + 1 >= len(self._lock_rounds):
             self._death_skip_shown_key = None
             return None
-        _, _, death_tick, ever_alive, _ = self._lock_rounds[ri]
-        if not ever_alive or death_tick is None:
+        lr = self._lock_rounds[ri]
+        if not lr.ever_alive or lr.death_tick is None:
             self._death_skip_shown_key = None
             return None
+        death_tick = lr.death_tick
         key = (ri, int(death_tick))
         if key in self._lock_cancelled_death_skips:
             self._death_skip_shown_key = None
@@ -7988,9 +8122,18 @@ class TruePovOverlay(QWidget):
         )
         label = "Halftime" if is_ht else "Next Round"
         target_ri = ri if is_ht else next_ri
-        return (target_ri, target_tick, progress, rem_sec, float(self._lock_death_delay), "death_skip", label, key, fade_alpha)
+        return DeathSkip(
+            target_round_idx=target_ri,
+            target_tick=target_tick,
+            progress=progress,
+            remaining_sec=rem_sec,
+            total_sec=float(self._lock_death_delay),
+            label=label,
+            cancel_key=key,
+            fade_alpha=fade_alpha,
+        )
 
-    def _get_active_final_pause(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
+    def _get_active_final_pause(self) -> FinalRoundPause | None:
         fin = self._lock_final_round_info
         if (
             not self._lock_enabled
@@ -8024,13 +8167,21 @@ class TruePovOverlay(QWidget):
         progress, rem_sec, fade_alpha = self._compute_smoothstep_fade(
             elapsed_ticks, total_ticks, self._final_pause_shown_ts, now
         )
-        return (ri, death_tick, progress, rem_sec, float(self._lock_death_delay), "match_end_pause", "Pausing Demo", None, fade_alpha)
+        return FinalRoundPause(
+            target_round_idx=ri,
+            target_tick=death_tick,
+            progress=progress,
+            remaining_sec=rem_sec,
+            total_sec=float(self._lock_death_delay),
+            label="Pausing Demo",
+            fade_alpha=fade_alpha,
+        )
 
     def cancel_final_pause_now(self):
         self._lock_final_pause_cancelled = True
         self._clear_skip_banner()
 
-    def _get_active_save_skip(self) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
+    def _get_active_save_skip(self) -> SaveSkip | None:
         if (
             not self._lock_enabled
             or not (self._lock_save_skip or self._lock_enemy_save_skip)
@@ -8044,36 +8195,43 @@ class TruePovOverlay(QWidget):
         cur_tick = int(round(self._exact_tick))
         ri = self._find_lock_round_index(cur_tick)
         segs = self._lock_save_segments.get(ri)
-        if not segs:
+        if not segs or ri + 1 >= len(self._lock_rounds):
             return None
         fade_sec = float(SAVE_SKIP_FADE_IN_SEC)
         count_sec = float(SAVE_SKIP_COUNTDOWN_SEC)
-        for trig, exec_t, raw_target, kind, source in segs:
-            if (source == "self" and not self._lock_save_skip) or (
-                source == "enemy" and not self._lock_enemy_save_skip
+        for seg in segs:
+            if (seg.source == "self" and not self._lock_save_skip) or (
+                seg.source == "enemy" and not self._lock_enemy_save_skip
             ):
                 continue
-            if (ri, trig) in self._lock_cancelled_save_skips:
+            if (ri, seg.trigger_tick) in self._lock_cancelled_save_skips:
                 continue
-            if not (trig <= self._exact_tick < exec_t):
+            if not (seg.trigger_tick <= self._exact_tick < seg.execute_tick):
                 continue
-            if kind == "next_round":
-                if ri + 1 >= len(self._lock_rounds):
-                    continue
-                target_tick, is_ht, raw_end = self._round_post_skip_target(ri)
-                if is_ht and (cur_tick >= raw_end or (target_tick - exec_t) <= 128):
-                    continue
-                target_ri = ri if is_ht else ri + 1
-                label = "Skip to Halftime" if is_ht else SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
-            else:
-                target_ri = ri
-                target_tick = raw_target
-                label = SAVE_SKIP_LABELS.get(kind, "Skip to Next Round")
+            target_tick, is_ht, raw_end = self._round_post_skip_target(ri)
+            if is_ht and (cur_tick >= raw_end or (target_tick - seg.execute_tick) <= 128):
+                continue
             if self._lock_auto_jumped_target == target_tick or (target_tick - cur_tick) <= 128:
                 continue
-            progress, rem_sec, fade_alpha = self._compute_fade_countdown(trig, exec_t, fade_sec, count_sec)
-            mode = "enemy_save_skip" if source == "enemy" else "save_skip"
-            return (target_ri, target_tick, progress, rem_sec, count_sec, mode, label, (ri, trig), fade_alpha)
+            target_ri = ri if is_ht else ri + 1
+            label = "Skip to Halftime" if is_ht else SAVE_SKIP_LABELS.get("next_round", "Skip to Next Round")
+            progress, rem_sec, fade_alpha = self._compute_fade_countdown(
+                seg.trigger_tick, seg.execute_tick, fade_sec, count_sec
+            )
+            mode: Literal["save_skip", "enemy_save_skip"] = (
+                "enemy_save_skip" if seg.source == "enemy" else "save_skip"
+            )
+            return SaveSkip(
+                target_round_idx=target_ri,
+                target_tick=target_tick,
+                progress=progress,
+                remaining_sec=rem_sec,
+                total_sec=count_sec,
+                mode=mode,
+                label=label,
+                cancel_key=(ri, seg.trigger_tick),
+                fade_alpha=fade_alpha,
+            )
         return None
 
     def _build_halftime_scoreboard_targets(self):
@@ -8131,9 +8289,7 @@ class TruePovOverlay(QWidget):
             if (next_rs - exec_t) >= min_rem:
                 self._halftime_segments[ri] = (trig, exec_t, int(next_rs))
 
-    def _get_active_halftime_skip(
-        self,
-    ) -> tuple[int, int, float, float, float, str, str, tuple[int, int] | None, float] | None:
+    def _get_active_halftime_skip(self) -> HalftimeSkip | None:
         if (
             not self._halftime_skip
             or not self._halftime_segments
@@ -8155,14 +8311,23 @@ class TruePovOverlay(QWidget):
             if self._lock_auto_jumped_target == target_tick or (target_tick - cur_tick) <= 128:
                 continue
             progress, rem_sec, fade_alpha = self._compute_fade_countdown(trig, exec_t, fade_sec, count_sec)
-            return (target_ri, target_tick, progress, rem_sec, count_sec, "halftime_skip", "Skip to Next Round", (ri, trig), fade_alpha)
+            return HalftimeSkip(
+                target_round_idx=target_ri,
+                target_tick=target_tick,
+                progress=progress,
+                remaining_sec=rem_sec,
+                total_sec=count_sec,
+                label="Skip to Next Round",
+                cancel_key=(ri, trig),
+                fade_alpha=fade_alpha,
+            )
         return None
 
     def cancel_halftime_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_halftime_skip()
-        if info is None or info[5] != "halftime_skip" or info[7] is None:
+        if not isinstance(info, HalftimeSkip):
             return
-        self._cancelled_halftime_skips.add(int(info[7][0]))
+        self._cancelled_halftime_skips.add(int(info.cancel_key[0]))
         self._clear_skip_banner()
 
     def _update_halftime_skip(
@@ -8203,18 +8368,35 @@ class TruePovOverlay(QWidget):
 
     def cancel_save_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_save_skip()
-        if info is None or info[5] not in ("save_skip", "enemy_save_skip") or info[7] is None:
+        if not isinstance(info, SaveSkip):
             return
-        self._lock_cancelled_save_skips.add(info[7])
+        self._lock_cancelled_save_skips.add(info.cancel_key)
         self._clear_skip_banner()
 
     def cancel_death_skip_now(self):
         info = self.next_round_overlay.active_skip or self._get_active_death_skip()
-        if info is None or info[5] != "death_skip" or info[7] is None:
+        if not isinstance(info, DeathSkip):
             return
-        self._lock_cancelled_death_skips.add(info[7])
+        self._lock_cancelled_death_skips.add(info.cancel_key)
         self._death_skip_shown_key = None
         self._clear_skip_banner()
+
+    def cancel_active_skip(self) -> str | None:
+        info = self.next_round_overlay.active_skip
+        if info is None:
+            return None
+        match info:
+            case SaveSkip():
+                self.cancel_save_skip_now()
+            case HalftimeSkip():
+                self.cancel_halftime_skip_now()
+            case FinalRoundPause():
+                self.cancel_final_pause_now()
+            case DeathSkip():
+                self.cancel_death_skip_now()
+            case _:
+                assert_never(info)
+        return info.mode
 
     def _excluded_hotkey_specs(self) -> list[tuple[int, int]]:
         specs: list[tuple[int, int]] = []
@@ -8229,7 +8411,7 @@ class TruePovOverlay(QWidget):
             self._skip_cancel_active_id = None
             self._skip_cancel_prev_down.clear()
             return
-        cur_id = (info[5], info[0], info[1], info[7])
+        cur_id = (info.mode, info.target_round_idx, info.target_tick, _skip_banner_cancel_key(info))
         ctrl_dn = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
         alt_dn = bool(user32.GetAsyncKeyState(0x12) & 0x8000)
         shift_dn = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
@@ -8250,15 +8432,7 @@ class TruePovOverlay(QWidget):
         overlay_focused = active_win is not None and active_win in (self, self.settings_win, *self._hud_overlays())
         focused = bool(cs_rect and cs_rect[4]) or overlay_focused
         if newly_pressed and focused:
-            mode = info[5]
-            if mode in ("save_skip", "enemy_save_skip"):
-                self.cancel_save_skip_now()
-            elif mode == "halftime_skip":
-                self.cancel_halftime_skip_now()
-            elif mode == "match_end_pause":
-                self.cancel_final_pause_now()
-            elif mode == "death_skip":
-                self.cancel_death_skip_now()
+            self.cancel_active_skip()
             self._skip_cancel_active_id = None
             self._skip_cancel_prev_down.clear()
 
@@ -8266,22 +8440,26 @@ class TruePovOverlay(QWidget):
         info = self.next_round_overlay.active_skip or self._get_active_death_skip()
         if info is None:
             return False
-        if info[5] == "match_end_pause":
-            if not self.netcon.send_cmd("demo_pause"):
-                return False
-            self._lock_final_paused = True
-            self._clear_skip_banner()
-            return True
-        next_entry = info[1]
-        now = time.monotonic()
-        if not self._jump_locked_to(next_entry, now):
-            return False
-        self._lock_auto_jumped_target = next_entry
-        self._lock_auto_jumped_ts = now
-        self._lock_auto_jump_retries = 0
-        self._lock_last_kill_idx = None
-        self._clear_skip_banner()
-        return True
+        match info:
+            case FinalRoundPause():
+                if not self.netcon.send_cmd("demo_pause"):
+                    return False
+                self._lock_final_paused = True
+                self._clear_skip_banner()
+                return True
+            case DeathSkip() | SaveSkip() | HalftimeSkip():
+                next_entry = info.target_tick
+                now = time.monotonic()
+                if not self._jump_locked_to(next_entry, now):
+                    return False
+                self._lock_auto_jumped_target = next_entry
+                self._lock_auto_jumped_ts = now
+                self._lock_auto_jump_retries = 0
+                self._lock_last_kill_idx = None
+                self._clear_skip_banner()
+                return True
+            case _:
+                assert_never(info)
 
     def _init_demo_state(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
         self._is_preview = bool(data.get("is_preview", False))
@@ -9308,11 +9486,11 @@ class TruePovOverlay(QWidget):
         fade_alpha = 1.0 if cur_sec <= vis_end else max(0.0, 1.0 - (cur_sec - vis_end) / fade_sec)
         if fade_alpha <= 0.01:
             return None
-        return ("flash", burst_start, count, display_dur, bar_frac, fade_alpha, 0, False)
+        return UtilityHitCard("flash", burst_start, count, display_dur, bar_frac, fade_alpha, 0, False)
 
     def _get_active_damage_card(
         self,
-        kind: str,
+        kind: Literal["he", "fire"],
         hits_by_player: list,
         ticks_by_player: list,
         p_idx: int,
@@ -9323,7 +9501,7 @@ class TruePovOverlay(QWidget):
         fade_sec: float,
         max_span_sec: float | None = None,
         burning_win_sec: float = 0.0,
-    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+    ) -> UtilityHitCard | None:
         if p_idx < 0 or p_idx >= len(hits_by_player):
             return None
         evs = hits_by_player[p_idx]
@@ -9371,18 +9549,14 @@ class TruePovOverlay(QWidget):
         fade_alpha = 1.0 if age_last <= hold_sec else max(0.0, 1.0 - (age_last - hold_sec) / fade_sec)
         if fade_alpha <= 0.01:
             return None
-        return (kind, start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), is_burning)
+        return UtilityHitCard(kind, start_tick, len(victims), float(total_dmg), bar_frac, fade_alpha, len(killed_victims), is_burning)
 
-    def _get_active_he_card(
-        self, p_idx: int, cur_tick: int
-    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+    def _get_active_he_card(self, p_idx: int, cur_tick: int) -> UtilityHitCard | None:
         return self._get_active_damage_card(
             "he", self._he_hits, self._he_hit_ticks, p_idx, cur_tick, gap_sec=0.6, hold_sec=2.6, fade_sec=0.5
         )
 
-    def _get_active_fire_card(
-        self, p_idx: int, cur_tick: int
-    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+    def _get_active_fire_card(self, p_idx: int, cur_tick: int) -> UtilityHitCard | None:
         return self._get_active_damage_card(
             "fire",
             self._fire_hits,
@@ -9396,16 +9570,14 @@ class TruePovOverlay(QWidget):
             burning_win_sec=0.45,
         )
 
-    def _get_active_utility_hits(
-        self, p_idx: int, cur_tick: int
-    ) -> list[tuple[str, int, int, float, float, float, int, bool]]:
-        cards: list[tuple[str, int, int, float, float, float, int, bool]] = []
+    def _get_active_utility_hits(self, p_idx: int, cur_tick: int) -> list[UtilityHitCard]:
+        cards: list[UtilityHitCard] = []
         for fn in (self._get_active_flash_card, self._get_active_he_card, self._get_active_fire_card):
             card = fn(p_idx, cur_tick)
             if card is not None:
                 cards.append(card)
         kind_order = {"flash": 0, "he": 1, "fire": 2}
-        cards.sort(key=lambda c: (c[1], kind_order.get(c[0], 9)))
+        cards.sort(key=lambda c: (c.start_tick, kind_order.get(c.kind, 9)))
         return cards
 
     def _compute_noise_circle(self, display_tick: int) -> tuple[float, float] | None:
@@ -9532,13 +9704,10 @@ class TruePovOverlay(QWidget):
             has_burn_pulse = (
                 self._is_playing
                 and not self.calib_mode
-                and any(h[7] for h in self.flash_overlay.active_hits)
+                and any(h.is_burning for h in self.flash_overlay.active_hits)
             )
             flash_sig = (
-                tuple(
-                    (h[0], h[1], h[2], round(h[3], 1), round(h[4], 2), round(h[5], 2), h[6], h[7])
-                    for h in self.flash_overlay.active_hits
-                ),
+                _utility_hits_paint_sig(self.flash_overlay.active_hits),
                 self.cfg.get("hud_alpha"),
                 self.cfg.get("flash_scale"),
                 self.calib_mode,
@@ -9574,10 +9743,7 @@ class TruePovOverlay(QWidget):
                 and bool(self.voice_overlay.active_speakers)
             )
             voice_sig = (
-                tuple(
-                    (s[0], s[1], s[2], s[3].rgba(), s[4], s[5], round(s[6], 2), s[7], round(s[8], 2), s[9])
-                    for s in self.voice_overlay.active_speakers
-                ),
+                _voice_speakers_paint_sig(self.voice_overlay.active_speakers),
                 self.cfg.get("hud_alpha"),
                 self.cfg.get("voice_scale"),
                 self.calib_mode,
@@ -9601,11 +9767,7 @@ class TruePovOverlay(QWidget):
                 or self._get_active_save_skip()
             )
             self.next_round_overlay.active_skip = skip_info
-            skip_norm = (
-                tuple(round(v, 2) if isinstance(v, float) else v for v in skip_info)
-                if skip_info is not None
-                else None
-            )
+            skip_norm = _skip_banner_paint_sig(skip_info)
             nr_sig = (
                 skip_norm,
                 self.cfg.get("hud_alpha"),
@@ -9627,10 +9789,7 @@ class TruePovOverlay(QWidget):
                 self._hud_nade_data_key = nade_data_key
                 self.nade_chat_overlay.active_messages = self._get_active_nade_chat(display_tick, render_tick)
             nade_sig = (
-                tuple(
-                    (m[0], m[1].rgba(), m[2], m[3], round(m[4], 2), m[5])
-                    for m in self.nade_chat_overlay.active_messages
-                ),
+                _nade_chat_paint_sig(self.nade_chat_overlay.active_messages),
                 self.cfg.get("hud_alpha"),
                 self.cfg.get("nade_chat_scale"),
                 self.calib_mode,
@@ -9686,7 +9845,7 @@ class TruePovOverlay(QWidget):
 
     def _get_active_nade_chat(
         self, cur_tick: int, cur_tick_f: float | None = None
-    ) -> list[tuple[int, QColor, str, str, float, str]]:
+    ) -> list[NadeChatMessage]:
         if not self.nade_throws or not self.frames:
             return []
         meta = self._get_player_frame_meta(float(cur_tick))
@@ -9698,7 +9857,7 @@ class TruePovOverlay(QWidget):
         max_age_ticks = int(math.ceil(NADE_CHAT_FADE_OUT_END_SEC * rate))
         lo = bisect.bisect_left(self._nade_throw_ticks, cur_tick - max_age_ticks)
         hi = bisect.bisect_right(self._nade_throw_ticks, cur_tick)
-        active: list[tuple[int, QColor, str, str, float, str]] = []
+        active: list[NadeChatMessage] = []
         for ev in self.nade_throws[lo:hi]:
             ev_tick, p_idx, nade_code, ev_team = int(ev[0]), int(ev[1]), str(ev[2]), int(ev[3])
             if ev_team != pov_team:
@@ -9719,9 +9878,9 @@ class TruePovOverlay(QWidget):
                 continue
             name = self._player_names.get(p_idx, "Player")
             p_color = meta[p_idx][2] if p_idx in meta else "gray"
-            dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
+            dot_rgb = VOICE_PLAYER_RGB.get(p_color, VOICE_PLAYER_RGB["gray"])
             place = self._get_place_at(p_idx, ev_tick)
-            active.append((ev_team, dot_col, name, nade_code, alpha, place))
+            active.append(NadeChatMessage(ev_team, dot_rgb, name, nade_code, alpha, place))
         return active[-NADE_CHAT_MAX_ROWS:]
 
     def _active_enemy_reaction_map(
@@ -9881,20 +10040,7 @@ class TruePovOverlay(QWidget):
         self._apply_voice_change()
 
     def resolve_player(self, query: str) -> dict | None:
-        q = str(query or "").strip()
-        if not q or not self.players:
-            return None
-        for p in self.players:
-            if str(p.get("steamid", "")) == q:
-                return p
-        ql = q.lower()
-        for p in self.players:
-            if str(p.get("name", "")).strip().lower() == ql:
-                return p
-        partial = [p for p in self.players if ql in str(p.get("name", "")).lower()]
-        if len(partial) == 1:
-            return partial[0]
-        return None
+        return resolve_player_record(self.players, query)
 
     def spectate_player(self, player_query: str) -> tuple[dict | None, str]:
         pl = self.resolve_player(player_query)
@@ -9984,23 +10130,8 @@ class TruePovOverlay(QWidget):
             else:
                 self.cfg[k] = val
 
-        if "player_lock_delay" in clean:
-            self._lock_death_delay = float(self.cfg["player_lock_delay"])
         if "player_lock_round_lead" in clean:
-            norm_lead = self.cfg["player_lock_round_lead"]
-            self._lock_round_lead_auto = norm_lead == PLAYER_LOCK_ROUND_LEAD_AUTO
-            self._lock_round_lead = (
-                float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
-                if self._lock_round_lead_auto
-                else float(norm_lead)
-            )
             self._round_entry_cache_key = None
-        if "player_lock_save_skip" in clean:
-            self._lock_save_skip = bool(self.cfg["player_lock_save_skip"])
-        if "player_lock_enemy_save_skip" in clean:
-            self._lock_enemy_save_skip = bool(self.cfg["player_lock_enemy_save_skip"])
-        if "halftime_skip" in clean:
-            self._halftime_skip = bool(self.cfg["halftime_skip"])
         if "sync_offset_ticks" in clean:
             self._last_frame_floor = -1
         if "trueview_sync" in clean:
@@ -10104,11 +10235,11 @@ class TruePovOverlay(QWidget):
         skip_info = self.next_round_overlay.active_skip
         active_skip = (
             {
-                "mode": skip_info[5],
-                "label": skip_info[6],
-                "target_round": int(skip_info[0]) + 1,
-                "target_tick": int(skip_info[1]),
-                "remaining_sec": round(float(skip_info[3]), 2),
+                "mode": skip_info.mode,
+                "label": skip_info.label,
+                "target_round": int(skip_info.target_round_idx) + 1,
+                "target_tick": int(skip_info.target_tick),
+                "remaining_sec": round(float(skip_info.remaining_sec), 2),
             }
             if skip_info is not None
             else None
@@ -10117,14 +10248,14 @@ class TruePovOverlay(QWidget):
         if self.has_voice and str(self.cfg.get("voice_mode", "team")) != "off":
             active_speakers = [
                 {
-                    "idx": int(s[0]),
-                    "name": str(s[1]),
-                    "steamid": sid_by_idx.get(int(s[0]), ""),
-                    "team": int(s[2]),
-                    "alive": bool(s[4]),
-                    "is_pov": bool(s[5]),
-                    "is_enemy_reaction": bool(s[7]),
-                    "place": str(s[9]),
+                    "idx": int(s.player_idx),
+                    "name": str(s.name),
+                    "steamid": sid_by_idx.get(int(s.player_idx), ""),
+                    "team": int(s.team_num),
+                    "alive": bool(s.is_alive),
+                    "is_pov": bool(s.is_pov),
+                    "is_enemy_reaction": bool(s.is_reaction),
+                    "place": str(s.place),
                 }
                 for s in self._get_active_speakers(cur_tick)
             ]
@@ -10208,7 +10339,7 @@ class TruePovOverlay(QWidget):
             alpha = max(0.0, 1.0 - (cur_tick - (iv_end + hold_ticks)) / float(fade_ticks))
         return (int(iv_start), alpha) if alpha > 0.02 else None
 
-    def _get_active_speakers(self, cur_tick: int) -> list[tuple[int, str, int, QColor, bool, bool, float, bool, float, str]]:
+    def _get_active_speakers(self, cur_tick: int) -> list[VoiceSpeaker]:
         allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)
         if (not use_all and not allowed) or not self.voice_intervals or not self.frames:
             return []
@@ -10220,7 +10351,7 @@ class TruePovOverlay(QWidget):
         hold_ticks = int(round(VOICE_HOLD_SEC * self.tickrate))
         fade_ticks = max(1, int(round(VOICE_FADE_SEC * self.tickrate)))
 
-        active: list[tuple[int, int, str, int, QColor, bool, bool, bool, float, bool, float, str]] = []
+        active: list[tuple[int, bool, VoiceSpeaker]] = []
         for p_idx, p_ivs in enumerate(self.voice_intervals):
             if not p_ivs or p_idx >= len(self._voice_starts):
                 continue
@@ -10242,22 +10373,24 @@ class TruePovOverlay(QWidget):
             if iv_state is None:
                 continue
             iv_start, alpha = iv_state
-            dot_col = VOICE_PLAYER_COLORS.get(p_color, VOICE_PLAYER_COLORS["gray"])
+            dot_rgb = VOICE_PLAYER_RGB.get(p_color, VOICE_PLAYER_RGB["gray"])
             name = self._player_names.get(p_idx, "Player")
             place = self._get_place_at(p_idx, cur_tick) if (is_alive and not is_reaction) else ""
-            active.append(
-                (iv_start, p_idx, name, p_team, dot_col, is_alive, is_pov, is_enemy, alpha, is_reaction, reaction_frac, place)
-            )
+            spk = VoiceSpeaker(p_idx, name, p_team, dot_rgb, is_alive, is_pov, alpha, is_reaction, reaction_frac, place)
+            active.append((iv_start, is_enemy, spk))
 
-        active.sort(key=lambda item: (item[0], item[1]))
+        active.sort(key=lambda item: (item[0], item[2].player_idx))
         if len(active) > VOICE_MAX_ROWS:
-            active.sort(key=lambda item: (0 if (item[9] or item[6]) else (2 if item[7] else 1), item[0], item[1]))
+            active.sort(
+                key=lambda item: (
+                    0 if (item[2].is_reaction or item[2].is_pov) else (2 if item[1] else 1),
+                    item[0],
+                    item[2].player_idx,
+                )
+            )
             active = active[:VOICE_MAX_ROWS]
-            active.sort(key=lambda item: (item[0], item[1]))
-        return [
-            (p_idx, name, p_team, dot_col, is_alive, is_pov, alpha, is_reaction, reaction_frac, place)
-            for _, p_idx, name, p_team, dot_col, is_alive, is_pov, _, alpha, is_reaction, reaction_frac, place in active
-        ]
+            active.sort(key=lambda item: (item[0], item[2].player_idx))
+        return [item[2] for item in active]
 
     def _get_radar_speaking_alphas(self, cur_tick: int) -> dict[int, float]:
         allowed, use_all = self._effective_voice_pidxs(cur_tick=cur_tick)
@@ -10856,7 +10989,7 @@ class TruePovOverlay(QWidget):
                 (
                     self.flash_overlay.width(),
                     self.flash_overlay.height(),
-                    tuple(self.flash_overlay.active_hits),
+                    _utility_hits_paint_sig(self.flash_overlay.active_hits),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("flash_scale"),
                     self.calib_mode,
@@ -10869,10 +11002,7 @@ class TruePovOverlay(QWidget):
                 (
                     self.voice_overlay.width(),
                     self.voice_overlay.height(),
-                    tuple(
-                        (s[0], s[1], s[2], s[3].rgba(), s[4], s[5], round(s[6], 2), s[7], round(s[8], 2), s[9])
-                        for s in self.voice_overlay.active_speakers
-                    ),
+                    _voice_speakers_paint_sig(self.voice_overlay.active_speakers),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("voice_scale"),
                     self.calib_mode,
@@ -10888,7 +11018,7 @@ class TruePovOverlay(QWidget):
                 (
                     self.next_round_overlay.width(),
                     self.next_round_overlay.height(),
-                    self.next_round_overlay.active_skip,
+                    _skip_banner_paint_sig(self.next_round_overlay.active_skip),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("next_round_scale"),
                     self.calib_mode,
@@ -10904,10 +11034,7 @@ class TruePovOverlay(QWidget):
                 (
                     self.nade_chat_overlay.width(),
                     self.nade_chat_overlay.height(),
-                    tuple(
-                        (m[0], m[1].rgba(), m[2], m[3], round(m[4], 2), m[5])
-                        for m in self.nade_chat_overlay.active_messages
-                    ),
+                    _nade_chat_paint_sig(self.nade_chat_overlay.active_messages),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("nade_chat_scale"),
                     self.calib_mode,

@@ -57,7 +57,88 @@ def parse_layers_mask(query: str) -> int:
             mask |= 1 << lid
     return mask
 
-_WEB_OVERLAY_HTML = """<!DOCTYPE html>
+_WEB_OVERLAY_DECODER_JS = """
+  function createOverlayDecoder(canvas, maxLayers) {
+    const ctx = canvas.getContext("2d");
+    const layers = [];
+    for (let i = 0; i < maxLayers; i++) {
+      const lc = document.createElement("canvas");
+      layers.push({ canvas: lc, ctx: lc.getContext("2d"), x: 0, y: 0, w: 0, h: 0 });
+    }
+    return {
+      clear() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      },
+      reset() {
+        for (const L of layers) {
+          L.w = 0;
+          L.h = 0;
+        }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      },
+      applyFrame(buf) {
+        if (!(buf instanceof ArrayBuffer) || buf.byteLength < 6) return null;
+        const dv = new DataView(buf);
+        const canvasW = dv.getUint16(0, true);
+        const canvasH = dv.getUint16(2, true);
+        const visibleMask = dv.getUint8(4);
+        const updatedCount = dv.getUint8(5);
+        let off = 6;
+
+        if (canvasW > 0 && canvasH > 0 && (canvas.width !== canvasW || canvas.height !== canvasH)) {
+          canvas.width = canvasW;
+          canvas.height = canvasH;
+        }
+
+        for (let i = 0; i < updatedCount; i++) {
+          if (off + 10 > buf.byteLength) break;
+          const lid = dv.getUint8(off);
+          const hasPixels = dv.getUint8(off + 1);
+          const x = dv.getInt16(off + 2, true);
+          const y = dv.getInt16(off + 4, true);
+          const w = dv.getUint16(off + 6, true);
+          const h = dv.getUint16(off + 8, true);
+          off += 10;
+
+          const L = lid < layers.length ? layers[lid] : null;
+          if (L !== null) {
+            L.x = x;
+            L.y = y;
+          }
+          if (hasPixels === 1) {
+            const nBytes = w * h * 4;
+            if (off + nBytes > buf.byteLength) break;
+            if (L !== null && w > 0 && h > 0) {
+              if (L.canvas.width !== w || L.canvas.height !== h) {
+                L.canvas.width = w;
+                L.canvas.height = h;
+              }
+              L.ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, off, nBytes), w, h), 0, 0);
+              L.w = w;
+              L.h = h;
+            }
+            off += nBytes;
+          }
+        }
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (visibleMask !== 0) {
+          for (let lid = 0; lid < layers.length; lid++) {
+            if ((visibleMask & (1 << lid)) !== 0) {
+              const L = layers[lid];
+              if (L.w > 0 && L.h > 0) {
+                ctx.drawImage(L.canvas, L.x, L.y);
+              }
+            }
+          }
+        }
+        return { canvasW, canvasH };
+      }
+    };
+  }
+"""
+
+_WEB_OVERLAY_HTML = ("""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -81,19 +162,10 @@ html, body {
 <canvas id="c" width="1920" height="1080"></canvas>
 <script>
 (() => {
-  const c = document.getElementById("c");
-  const ctx = c.getContext("2d");
-  const layers = [];
-  for (let i = 0; i < 7; i++) {
-    const lc = document.createElement("canvas");
-    layers.push({ canvas: lc, ctx: lc.getContext("2d"), x: 0, y: 0, w: 0, h: 0 });
-  }
+""" + _WEB_OVERLAY_DECODER_JS + """
+  const decoder = createOverlayDecoder(document.getElementById("c"), 7);
   let ws = null;
   let retryTimer = null;
-
-  function clearMain() {
-    ctx.clearRect(0, 0, c.width, c.height);
-  }
 
   function scheduleReconnect() {
     if (retryTimer !== null) return;
@@ -113,68 +185,12 @@ html, body {
     ws = sock;
 
     sock.onmessage = (ev) => {
-      if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 6) return;
-      const buf = ev.data;
-      const dv = new DataView(buf);
-      const canvasW = dv.getUint16(0, true);
-      const canvasH = dv.getUint16(2, true);
-      const visibleMask = dv.getUint8(4);
-      const updatedCount = dv.getUint8(5);
-      let off = 6;
-
-      if (canvasW > 0 && canvasH > 0 && (c.width !== canvasW || c.height !== canvasH)) {
-        c.width = canvasW;
-        c.height = canvasH;
-      }
-
-      for (let i = 0; i < updatedCount; i++) {
-        if (off + 10 > buf.byteLength) break;
-        const lid = dv.getUint8(off);
-        const hasPixels = dv.getUint8(off + 1);
-        const x = dv.getInt16(off + 2, true);
-        const y = dv.getInt16(off + 4, true);
-        const w = dv.getUint16(off + 6, true);
-        const h = dv.getUint16(off + 8, true);
-        off += 10;
-
-        const L = lid < 7 ? layers[lid] : null;
-        if (L !== null) {
-          L.x = x;
-          L.y = y;
-        }
-        if (hasPixels === 1) {
-          const nBytes = w * h * 4;
-          if (off + nBytes > buf.byteLength) break;
-          if (L !== null && w > 0 && h > 0) {
-            if (L.canvas.width !== w || L.canvas.height !== h) {
-              L.canvas.width = w;
-              L.canvas.height = h;
-            }
-            const img = new ImageData(new Uint8ClampedArray(buf, off, nBytes), w, h);
-            L.ctx.putImageData(img, 0, 0);
-            L.w = w;
-            L.h = h;
-          }
-          off += nBytes;
-        }
-      }
-
-      ctx.clearRect(0, 0, c.width, c.height);
-      if (visibleMask !== 0) {
-        for (let lid = 0; lid < 7; lid++) {
-          if ((visibleMask & (1 << lid)) !== 0) {
-            const L = layers[lid];
-            if (L.w > 0 && L.h > 0) {
-              ctx.drawImage(L.canvas, L.x, L.y);
-            }
-          }
-        }
-      }
+      decoder.applyFrame(ev.data);
     };
 
     sock.onclose = () => {
       if (ws === sock) ws = null;
-      clearMain();
+      decoder.clear();
       scheduleReconnect();
     };
 
@@ -188,9 +204,9 @@ html, body {
 </script>
 </body>
 </html>
-""".encode("utf-8")
+""").encode("utf-8")
 
-_WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
+_WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -400,6 +416,7 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
 </div>
 <script>
 (() => {
+""" + _WEB_OVERLAY_DECODER_JS + """
   const LAYER_DEFS = [
     { id: 0, alias: "radar", label: "POV Radar" },
     { id: 1, alias: "keys", label: "Keystrokes" },
@@ -414,13 +431,7 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
   const urlOut = document.getElementById("url-out");
   const copyBtn = document.getElementById("copy-btn");
   const connStatus = document.getElementById("conn-status");
-  const canvas = document.getElementById("preview");
-  const ctx = canvas.getContext("2d");
-
-  const offscreen = LAYER_DEFS.map(() => {
-    const c = document.createElement("canvas");
-    return { canvas: c, ctx: c.getContext("2d"), x: 0, y: 0, w: 0, h: 0 };
-  });
+  const decoder = createOverlayDecoder(document.getElementById("preview"), LAYER_DEFS.length);
 
   const checkboxes = new Map();
   for (const def of LAYER_DEFS) {
@@ -466,10 +477,6 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
     connStatus.className = ok ? "status ok" : "status";
   }
 
-  function clearCanvas() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-  }
-
   function closeWs() {
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
@@ -487,11 +494,7 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
 
   function connect() {
     closeWs();
-    for (const L of offscreen) {
-      L.w = 0;
-      L.h = 0;
-    }
-    clearCanvas();
+    decoder.reset();
     setStatus("Connecting...", false);
     const sock = new WebSocket("ws://" + location.host + "/ws" + activeQuery);
     sock.binaryType = "arraybuffer";
@@ -502,61 +505,10 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
     };
 
     sock.onmessage = (ev) => {
-      if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 6) return;
-      const buf = ev.data;
-      const dv = new DataView(buf);
-      const cw = dv.getUint16(0, true);
-      const ch = dv.getUint16(2, true);
-      const vmask = dv.getUint8(4);
-      const count = dv.getUint8(5);
-      let off = 6;
-
-      if (cw > 0 && ch > 0 && (canvas.width !== cw || canvas.height !== ch)) {
-        canvas.width = cw;
-        canvas.height = ch;
+      const res = decoder.applyFrame(ev.data);
+      if (res !== null) {
+        setStatus(`Live · ${res.canvasW}x${res.canvasH}`, true);
       }
-
-      for (let i = 0; i < count; i++) {
-        if (off + 10 > buf.byteLength) break;
-        const lid = dv.getUint8(off);
-        const hasPx = dv.getUint8(off + 1);
-        const x = dv.getInt16(off + 2, true);
-        const y = dv.getInt16(off + 4, true);
-        const w = dv.getUint16(off + 6, true);
-        const h = dv.getUint16(off + 8, true);
-        off += 10;
-
-        const L = lid < offscreen.length ? offscreen[lid] : null;
-        if (L !== null) {
-          L.x = x;
-          L.y = y;
-        }
-        if (hasPx === 1) {
-          const nBytes = w * h * 4;
-          if (off + nBytes > buf.byteLength) break;
-          if (L !== null && w > 0 && h > 0) {
-            if (L.canvas.width !== w || L.canvas.height !== h) {
-              L.canvas.width = w;
-              L.canvas.height = h;
-            }
-            L.ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, off, nBytes), w, h), 0, 0);
-            L.w = w;
-            L.h = h;
-          }
-          off += nBytes;
-        }
-      }
-
-      clearCanvas();
-      if (vmask !== 0) {
-        for (let lid = 0; lid < offscreen.length; lid++) {
-          if ((vmask & (1 << lid)) !== 0) {
-            const L = offscreen[lid];
-            if (L.w > 0 && L.h > 0) ctx.drawImage(L.canvas, L.x, L.y);
-          }
-        }
-      }
-      setStatus(`Live · ${cw}x${ch}`, true);
     };
 
     sock.onclose = () => {
@@ -619,7 +571,7 @@ _WEB_OVERLAY_SETUP_HTML = """<!DOCTYPE html>
 </script>
 </body>
 </html>
-""".encode("utf-8")
+""").encode("utf-8")
 
 
 def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
