@@ -265,52 +265,11 @@ def _build_overlay_settings_schema(ov: dict[str, object]) -> dict[str, object]:
     return {"type": "object", "properties": props}
 
 
-def build_openapi_spec() -> dict[str, object]:
-    ov: dict[str, object] = {
-        "GSI_PORT": _ov_cfg.GSI_PORT,
-        "PLAYER_LOCK_DEATH_DELAY_MIN": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
-        "PLAYER_LOCK_DEATH_DELAY_MAX": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
-        "PLAYER_LOCK_DEATH_DELAY_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_DEFAULT,
-        "PLAYER_LOCK_ROUND_LEAD_AUTO": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO,
-        "PLAYER_LOCK_ROUND_LEAD_MIN": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN,
-        "PLAYER_LOCK_ROUND_LEAD_MAX": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX,
-        "PLAYER_LOCK_ROUND_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_DEFAULT,
-        "PLAYER_LOCK_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_SAVE_SKIP_DEFAULT,
-        "PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
-        "HALFTIME_SKIP_DEFAULT": _ov_cfg.HALFTIME_SKIP_DEFAULT,
-        "KEYSTROKE_STYLES": _ov_cfg.KEYSTROKE_STYLES,
-        "KEYSTROKE_STYLE_KEYS": _ov_cfg.KEYSTROKE_STYLE_KEYS,
-        "KEYSTROKE_STYLE_DEFAULT": _ov_cfg.KEYSTROKE_STYLE_DEFAULT,
-        "STRAFE_STYLES": _ov_cfg.STRAFE_STYLES,
-        "STRAFE_WIDTH_MIN": _ov_cfg.STRAFE_WIDTH_MIN,
-        "STRAFE_WIDTH_MAX": _ov_cfg.STRAFE_WIDTH_MAX,
-        "STRAFE_WIDTH_DEFAULT": _ov_cfg.STRAFE_WIDTH_DEFAULT,
-        "STRAFE_TIME_MIN": _ov_cfg.STRAFE_TIME_MIN,
-        "STRAFE_TIME_MAX": _ov_cfg.STRAFE_TIME_MAX,
-        "STRAFE_TIME_DEFAULT": _ov_cfg.STRAFE_TIME_DEFAULT,
-        "SYNC_OFFSET_TICKS_MIN": _ov_cfg.SYNC_OFFSET_TICKS_MIN,
-        "SYNC_OFFSET_TICKS_MAX": _ov_cfg.SYNC_OFFSET_TICKS_MAX,
-        "SYNC_OFFSET_TICKS_DEFAULT": _ov_cfg.SYNC_OFFSET_TICKS_DEFAULT,
-        "TRUEVIEW_SYNC_DEFAULT": _ov_cfg.TRUEVIEW_SYNC_DEFAULT,
-        "VOICE_MODES": _ov_cfg.VOICE_MODES,
-        "VOICE_REACTION_SEC_MIN": _ov_cfg.VOICE_REACTION_SEC_MIN,
-        "VOICE_REACTION_SEC_MAX": _ov_cfg.VOICE_REACTION_SEC_MAX,
-        "VOICE_REACTION_SEC_DEFAULT": _ov_cfg.VOICE_REACTION_SEC_DEFAULT,
-        "DEFAULT_HUD_LAYOUT_CFG": _ov_cfg.DEFAULT_HUD_LAYOUT_CFG,
-        "DEFAULT_OVERLAY_CFG": _ov_cfg.DEFAULT_OVERLAY_CFG,
-        "_OVERLAY_FLOAT_BOUNDS": _ov_cfg._OVERLAY_FLOAT_BOUNDS,
-        "_OVERLAY_INT_BOUNDS": _ov_cfg._OVERLAY_INT_BOUNDS,
-        "_OVERLAY_BOOL_KEYS": _ov_cfg._OVERLAY_BOOL_KEYS,
-        "_OVERLAY_STR_ENUMS": _ov_cfg._OVERLAY_STR_ENUMS,
-        "_OVERLAY_HOTKEY_KEYS": _ov_cfg._OVERLAY_HOTKEY_KEYS,
-        "HUD_COLOR_PRESETS": [(cid, label) for cid, label, _ in _ov_cfg.HUD_COLOR_PRESET_SPECS],
-    }
-    routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH)
-
-    gsi_port = int(_ov_cfg.GSI_PORT)
-    web_port = int(_web_overlay.WEB_OVERLAY_PORT)
-    layout_keys = list(_ov_cfg.DEFAULT_HUD_LAYOUT_CFG.keys())
-    layer_aliases: dict[str, int] = _web_overlay._LAYER_ALIASES
+def _build_api_descriptions(
+    gsi_port: int,
+    web_port: int,
+    layer_aliases: dict[str, int],
+) -> tuple[str, str, str]:
     aliases_by_id: dict[int, list[str]] = {}
     for alias, lid in layer_aliases.items():
         aliases_by_id.setdefault(lid, []).append(alias)
@@ -328,79 +287,6 @@ def build_openapi_spec() -> dict[str, object]:
         f"| `{lid}` | {layer_names.get(lid, '')} | {', '.join(f'`{a}`' for a in aliases_by_id.get(lid, []))} |"
         for lid in sorted(aliases_by_id)
     )
-
-    err_responses = {
-        "400": {"$ref": "#/components/responses/ErrorResponse"},
-        "401": {"$ref": "#/components/responses/ErrorResponse"},
-        "403": {"$ref": "#/components/responses/ErrorResponse"},
-        "404": {"$ref": "#/components/responses/ErrorResponse"},
-        "405": {"$ref": "#/components/responses/ErrorResponse"},
-        "409": {"$ref": "#/components/responses/ErrorResponse"},
-        "413": {"$ref": "#/components/responses/ErrorResponse"},
-        "415": {"$ref": "#/components/responses/ErrorResponse"},
-        "500": {"$ref": "#/components/responses/ErrorResponse"},
-        "503": {"$ref": "#/components/responses/ErrorResponse"},
-        "504": {"$ref": "#/components/responses/ErrorResponse"},
-    }
-
-    settings_update_examples = {
-        "flat": {
-            "summary": "Flat top-level keys",
-            "value": {
-                "radar_scale": 0.55,
-                "rotate": False,
-                "radar_utility": True,
-                "bg_alpha": 0.45,
-                "hud_color": 12,
-                "insecure": True,
-            },
-        },
-        "nested": {
-            "summary": "Nested launcher/overlay objects",
-            "value": {
-                "launcher": {"extra_args": "-novid -windowed"},
-                "overlay": {"voice_mode": "team", "player_lock_delay": 3, "halftime_skip": True},
-            },
-        },
-    }
-
-    settings_write_op = {
-        "summary": "Update launcher and/or overlay settings",
-        "description": (
-            "Accepts either nested `{launcher, overlay}` objects or flat top-level keys "
-            "(`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). "
-            "Out-of-range numeric values are clamped and persisted immediately. "
-            "Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, "
-            "`allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. "
-            "Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
-        ),
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/json": {
-                    "schema": {"$ref": "#/components/schemas/SettingsUpdateRequest"},
-                    "examples": settings_update_examples,
-                }
-            },
-        },
-        "responses": {
-            "200": {
-                "description": "Updated settings",
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": "#/components/schemas/SettingsResponse"},
-                    }
-                },
-            },
-            "400": err_responses["400"],
-            "401": err_responses["401"],
-            "403": err_responses["403"],
-            "413": err_responses["413"],
-            "415": err_responses["415"],
-            "503": err_responses["503"],
-            "504": err_responses["504"],
-        },
-    }
 
     info_description = f"""Local HTTP/JSON control, settings, telemetry, and Server-Sent Events (SSE) API exposed by the TruePOV launcher on `127.0.0.1:{gsi_port}` (alongside CS2 Game State Integration on `POST /`).
 
@@ -476,6 +362,87 @@ Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`
 | `focus` / `restore` | — | `{ok, action}` |
 | `minimize` | — | `{ok, action}` |
 | `quit` | — | `{ok, action}` |"""
+
+    return (info_description, sse_description, control_description)
+
+
+def _build_api_paths(
+    layout_keys: list[str],
+    sse_description: str,
+    control_description: str,
+) -> dict[str, object]:
+    err_responses = {
+        "400": {"$ref": "#/components/responses/ErrorResponse"},
+        "401": {"$ref": "#/components/responses/ErrorResponse"},
+        "403": {"$ref": "#/components/responses/ErrorResponse"},
+        "404": {"$ref": "#/components/responses/ErrorResponse"},
+        "405": {"$ref": "#/components/responses/ErrorResponse"},
+        "409": {"$ref": "#/components/responses/ErrorResponse"},
+        "413": {"$ref": "#/components/responses/ErrorResponse"},
+        "415": {"$ref": "#/components/responses/ErrorResponse"},
+        "500": {"$ref": "#/components/responses/ErrorResponse"},
+        "503": {"$ref": "#/components/responses/ErrorResponse"},
+        "504": {"$ref": "#/components/responses/ErrorResponse"},
+    }
+
+    settings_update_examples = {
+        "flat": {
+            "summary": "Flat top-level keys",
+            "value": {
+                "radar_scale": 0.55,
+                "rotate": False,
+                "radar_utility": True,
+                "bg_alpha": 0.45,
+                "hud_color": 12,
+                "insecure": True,
+            },
+        },
+        "nested": {
+            "summary": "Nested launcher/overlay objects",
+            "value": {
+                "launcher": {"extra_args": "-novid -windowed"},
+                "overlay": {"voice_mode": "team", "player_lock_delay": 3, "halftime_skip": True},
+            },
+        },
+    }
+
+    settings_write_op = {
+        "summary": "Update launcher and/or overlay settings",
+        "description": (
+            "Accepts either nested `{launcher, overlay}` objects or flat top-level keys "
+            "(`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). "
+            "Out-of-range numeric values are clamped and persisted immediately. "
+            "Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, "
+            "`allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. "
+            "Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+        ),
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/SettingsUpdateRequest"},
+                    "examples": settings_update_examples,
+                }
+            },
+        },
+        "responses": {
+            "200": {
+                "description": "Updated settings",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/SettingsResponse"},
+                    }
+                },
+            },
+            "400": err_responses["400"],
+            "401": err_responses["401"],
+            "403": err_responses["403"],
+            "413": err_responses["413"],
+            "415": err_responses["415"],
+            "503": err_responses["503"],
+            "504": err_responses["504"],
+        },
+    }
 
     paths: dict[str, object] = {
         "/status": {
@@ -862,47 +829,17 @@ Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`
         },
     }
 
-    missing_routes = [r for r in routes if r not in paths]
-    if missing_routes:
-        raise RuntimeError(f"Routes in _dispatch_api_request missing from OpenAPI spec: {missing_routes}")
+    return paths
 
+
+def _build_api_schemas(ov: dict[str, object], actions: list[str]) -> dict[str, object]:
     voice_modes = list(ov["VOICE_MODES"])  # type: ignore[arg-type]
     lead_auto = str(ov["PLAYER_LOCK_ROUND_LEAD_AUTO"])
     lead_min = int(ov["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
     lead_max = int(ov["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
 
     return {
-        "openapi": "3.0.3",
-        "info": {
-            "title": "TruePOV Local HTTP API",
-            "version": "1.0.0",
-            "description": info_description,
-        },
-        "servers": [
-            {
-                "url": f"http://127.0.0.1:{gsi_port}",
-                "description": "Local TruePOV launcher loopback server",
-            }
-        ],
-        "security": [{"BearerAuth": []}, {"TokenHeaderAuth": []}],
-        "paths": paths,
-        "components": {
-            "securitySchemes": {
-                "BearerAuth": {"type": "http", "scheme": "bearer"},
-                "TokenHeaderAuth": {"type": "apiKey", "in": "header", "name": "X-TruePOV-Token"},
-            },
-            "responses": {
-                "ErrorResponse": {
-                    "description": "Error response",
-                    "content": {
-                        "application/json": {
-                            "schema": {"$ref": "#/components/schemas/ErrorResponse"},
-                        }
-                    },
-                }
-            },
-            "schemas": {
-                "ErrorResponse": {
+        "ErrorResponse": {
                     "type": "object",
                     "required": ["ok", "error"],
                     "properties": {
@@ -1270,7 +1207,94 @@ Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`
                     },
                     "additionalProperties": True,
                 },
+    }
+
+
+def build_openapi_spec() -> dict[str, object]:
+    ov: dict[str, object] = {
+        "GSI_PORT": _ov_cfg.GSI_PORT,
+        "PLAYER_LOCK_DEATH_DELAY_MIN": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
+        "PLAYER_LOCK_DEATH_DELAY_MAX": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
+        "PLAYER_LOCK_DEATH_DELAY_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_DEFAULT,
+        "PLAYER_LOCK_ROUND_LEAD_AUTO": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO,
+        "PLAYER_LOCK_ROUND_LEAD_MIN": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN,
+        "PLAYER_LOCK_ROUND_LEAD_MAX": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX,
+        "PLAYER_LOCK_ROUND_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+        "PLAYER_LOCK_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_SAVE_SKIP_DEFAULT,
+        "PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
+        "HALFTIME_SKIP_DEFAULT": _ov_cfg.HALFTIME_SKIP_DEFAULT,
+        "KEYSTROKE_STYLES": _ov_cfg.KEYSTROKE_STYLES,
+        "KEYSTROKE_STYLE_KEYS": _ov_cfg.KEYSTROKE_STYLE_KEYS,
+        "KEYSTROKE_STYLE_DEFAULT": _ov_cfg.KEYSTROKE_STYLE_DEFAULT,
+        "STRAFE_STYLES": _ov_cfg.STRAFE_STYLES,
+        "STRAFE_WIDTH_MIN": _ov_cfg.STRAFE_WIDTH_MIN,
+        "STRAFE_WIDTH_MAX": _ov_cfg.STRAFE_WIDTH_MAX,
+        "STRAFE_WIDTH_DEFAULT": _ov_cfg.STRAFE_WIDTH_DEFAULT,
+        "STRAFE_TIME_MIN": _ov_cfg.STRAFE_TIME_MIN,
+        "STRAFE_TIME_MAX": _ov_cfg.STRAFE_TIME_MAX,
+        "STRAFE_TIME_DEFAULT": _ov_cfg.STRAFE_TIME_DEFAULT,
+        "SYNC_OFFSET_TICKS_MIN": _ov_cfg.SYNC_OFFSET_TICKS_MIN,
+        "SYNC_OFFSET_TICKS_MAX": _ov_cfg.SYNC_OFFSET_TICKS_MAX,
+        "SYNC_OFFSET_TICKS_DEFAULT": _ov_cfg.SYNC_OFFSET_TICKS_DEFAULT,
+        "TRUEVIEW_SYNC_DEFAULT": _ov_cfg.TRUEVIEW_SYNC_DEFAULT,
+        "VOICE_MODES": _ov_cfg.VOICE_MODES,
+        "VOICE_REACTION_SEC_MIN": _ov_cfg.VOICE_REACTION_SEC_MIN,
+        "VOICE_REACTION_SEC_MAX": _ov_cfg.VOICE_REACTION_SEC_MAX,
+        "VOICE_REACTION_SEC_DEFAULT": _ov_cfg.VOICE_REACTION_SEC_DEFAULT,
+        "DEFAULT_HUD_LAYOUT_CFG": _ov_cfg.DEFAULT_HUD_LAYOUT_CFG,
+        "DEFAULT_OVERLAY_CFG": _ov_cfg.DEFAULT_OVERLAY_CFG,
+        "_OVERLAY_FLOAT_BOUNDS": _ov_cfg._OVERLAY_FLOAT_BOUNDS,
+        "_OVERLAY_INT_BOUNDS": _ov_cfg._OVERLAY_INT_BOUNDS,
+        "_OVERLAY_BOOL_KEYS": _ov_cfg._OVERLAY_BOOL_KEYS,
+        "_OVERLAY_STR_ENUMS": _ov_cfg._OVERLAY_STR_ENUMS,
+        "_OVERLAY_HOTKEY_KEYS": _ov_cfg._OVERLAY_HOTKEY_KEYS,
+        "HUD_COLOR_PRESETS": [(cid, label) for cid, label, _ in _ov_cfg.HUD_COLOR_PRESET_SPECS],
+    }
+    routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH)
+    gsi_port = int(_ov_cfg.GSI_PORT)
+    web_port = int(_web_overlay.WEB_OVERLAY_PORT)
+    layout_keys = list(_ov_cfg.DEFAULT_HUD_LAYOUT_CFG.keys())
+
+    info_description, sse_description, control_description = _build_api_descriptions(
+        gsi_port, web_port, _web_overlay._LAYER_ALIASES
+    )
+    paths = _build_api_paths(layout_keys, sse_description, control_description)
+
+    missing_routes = [r for r in routes if r not in paths]
+    if missing_routes:
+        raise RuntimeError(f"Routes in _dispatch_api_request missing from OpenAPI spec: {missing_routes}")
+
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "TruePOV Local HTTP API",
+            "version": "1.0.0",
+            "description": info_description,
+        },
+        "servers": [
+            {
+                "url": f"http://127.0.0.1:{gsi_port}",
+                "description": "Local TruePOV launcher loopback server",
+            }
+        ],
+        "security": [{"BearerAuth": []}, {"TokenHeaderAuth": []}],
+        "paths": paths,
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {"type": "http", "scheme": "bearer"},
+                "TokenHeaderAuth": {"type": "apiKey", "in": "header", "name": "X-TruePOV-Token"},
             },
+            "responses": {
+                "ErrorResponse": {
+                    "description": "Error response",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                        }
+                    },
+                }
+            },
+            "schemas": _build_api_schemas(ov, actions),
         },
     }
 
