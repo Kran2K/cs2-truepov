@@ -20,24 +20,23 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
+    QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QProxyStyle,
     QPushButton,
     QSizePolicy,
-    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -80,6 +79,12 @@ from truepov.launcher_core import (
     stage_demo_for_cs2,
     validate_settings_payload,
 )
+from truepov.ui_theme import (
+    DarkCheckBox,
+    FastTooltipStyle,
+    STATUS_ERROR,
+    STATUS_WARN,
+)
 from truepov_overlay import (
     DEFAULT_HUD_LAYOUT_CFG,
     DEFAULT_OVERLAY_CFG,
@@ -109,10 +114,10 @@ API_TOKEN_PATH = APP_DIR / "api_token"
 API_INFO_PATH = APP_DIR / "api_info.json"
 _resolve_lock = threading.Lock()
 _GSI_STALE_SEC = 5.0
-_STATUS_COLOR = "#7c8490"
-_WARN_COLOR = "#e5a95c"
-_ERROR_COLOR = "#d87070"
-_CS2_RUNNING_WITHOUT_TRUEPOV_MSG = "CS2 is running without TruePOV. Close it first."
+_STATUS_COLOR = "#8c96a6"
+_WARN_COLOR = STATUS_WARN
+_ERROR_COLOR = STATUS_ERROR
+_CS2_RUNNING_WITHOUT_TRUEPOV_MSG = "Close CS2 before launching with TruePOV"
 _NETCON_DISCONNECTED_MSG = "CS2 netcon is not connected"
 _NO_DEMO_MSG = "No demo loaded"
 _NO_OVERLAY_MSG = "Overlay not initialized"
@@ -258,14 +263,10 @@ def ensure_gsi_installed(cs2_dir: Path | None = None):
     install_gsi_cfg(target_dir)
 
 
-class _FastTooltipStyle(QProxyStyle):
-    def styleHint(self, hint, option=None, widget=None, returnData=None):
-        if hint == QStyle.SH_ToolTip_WakeUpDelay:
-            return 100
-        return super().styleHint(hint, option, widget, returnData)
+_FastTooltipStyle = FastTooltipStyle
 
-
-_DROP_BANNER_IDLE_TITLE = "Drop .dem / .dem.zst / .zip here"
+_DROP_BANNER_IDLE_TITLE = "Drop demo here or click to open"
+_DROP_BANNER_IDLE_SUBTITLE = ".dem · .dem.zst · .zip"
 
 
 def _banner_font(pixel_size: int, weight: QFont.Weight | None = None) -> QFont:
@@ -277,14 +278,17 @@ def _banner_font(pixel_size: int, weight: QFont.Weight | None = None) -> QFont:
 
 
 class DemoDropBanner(QWidget):
+    clicked = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedHeight(96)
         self._title = _DROP_BANNER_IDLE_TITLE
-        self._subtitle = ""
+        self._subtitle = _DROP_BANNER_IDLE_SUBTITLE
         self._match_line = ""
         self._bg_pixmap: QPixmap | None = None
         self._drag_active = False
+        self._hovered = False
         self._parsing = False
         self._progress = 0
         self._is_error = False
@@ -294,6 +298,10 @@ class DemoDropBanner(QWidget):
         self._copy_reset_timer.setSingleShot(True)
         self._copy_reset_timer.setInterval(1500)
         self._copy_reset_timer.timeout.connect(self._clear_copied_hint)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def _is_idle(self) -> bool:
+        return not self._parsing and not self._is_error and self._title == _DROP_BANNER_IDLE_TITLE
 
     def _clear_copied_hint(self):
         if self._copied_error:
@@ -348,23 +356,43 @@ class DemoDropBanner(QWidget):
             self._bg_pixmap = None
         if self._is_error:
             self.setCursor(Qt.PointingHandCursor)
-            self.setToolTip(f"{title}\n(Click to copy)")
+            self.setToolTip(f"{title}\nClick to copy")
+        elif self._is_idle():
+            self.setCursor(Qt.PointingHandCursor)
+            self.setToolTip("Drop a demo file or click to browse")
         else:
             self.unsetCursor()
-            tip_parts = [p for p in (title if title != _DROP_BANNER_IDLE_TITLE else "", match_line, subtitle) if p]
+            tip_parts = [p for p in (title, match_line, subtitle) if p]
             self.setToolTip("\n".join(tip_parts))
         self.update()
 
-    def mousePressEvent(self, event):
-        if self._is_error and event.button() == Qt.LeftButton and self._raw_error:
-            cb = QApplication.clipboard()
-            if cb is not None:
-                cb.setText(self._raw_error)
-            self._copied_error = True
-            self._copy_reset_timer.start()
+    def enterEvent(self, event):
+        self._hovered = True
+        if self._is_idle() or self._is_error:
             self.update()
-            event.accept()
-            return
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        if self._is_idle() or self._is_error:
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            if self._is_error and self._raw_error:
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(self._raw_error)
+                self._copied_error = True
+                self._copy_reset_timer.start()
+                self.update()
+                event.accept()
+                return
+            if self._is_idle():
+                self.clicked.emit()
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def paintEvent(self, event):
@@ -378,6 +406,7 @@ class DemoDropBanner(QWidget):
         clip.addRoundedRect(rect, 6.0, 6.0)
         painter.setClipPath(clip)
 
+        is_idle = self._is_idle()
         if self._bg_pixmap is not None and not self._bg_pixmap.isNull():
             pw, ph = float(self._bg_pixmap.width()), float(self._bg_pixmap.height())
             scale = max(w / max(1.0, pw), h / max(1.0, ph))
@@ -387,23 +416,27 @@ class DemoDropBanner(QWidget):
 
             grad = QLinearGradient(0.0, 0.0, 0.0, h)
             grad.setColorAt(0.0, QColor(10, 12, 16, 165))
-            grad.setColorAt(1.0, QColor(10, 12, 16, 210))
+            grad.setColorAt(1.0, QColor(10, 12, 16, 215))
             painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
         else:
-            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor("#1a1d22"))
+            bg_col = QColor("#1d2128") if (is_idle and self._hovered) else QColor("#191c22")
+            painter.fillRect(QRectF(0.0, 0.0, w, h), bg_col)
             if self._parsing and self._progress > 0:
                 fill_w = w * (self._progress / 100.0)
                 painter.fillRect(QRectF(0.0, 0.0, fill_w, h), QColor(51, 93, 138, 65))
-                painter.fillRect(QRectF(0.0, h - 2.0, fill_w, 2.0), QColor(72, 123, 176, 210))
+                painter.fillRect(QRectF(0.0, h - 2.0, fill_w, 2.0), QColor(72, 123, 176, 215))
 
         painter.setClipping(False)
         if self._is_error:
-            border_col = QColor("#8a3a42")
+            border_col = QColor("#a6464f") if self._hovered else QColor("#8a3a42")
+            pen = QPen(border_col, 1.4)
         elif self._drag_active:
-            border_col = QColor("#487bb0")
+            pen = QPen(QColor("#5b93cc"), 1.5)
+        elif is_idle:
+            pen = QPen(QColor("#487bb0") if self._hovered else QColor("#323844"), 1.15, Qt.DashLine)
         else:
-            border_col = QColor("#2e333c")
-        painter.setPen(QPen(border_col, 1.5 if (self._drag_active or self._is_error) else 1.0))
+            pen = QPen(QColor("#2c323d"), 1.0)
+        painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(rect, 6.0, 6.0)
 
@@ -426,7 +459,7 @@ class DemoDropBanner(QWidget):
                 Qt.AlignCenter | Qt.TextWordWrap,
                 self._title,
             )
-            hint = "Copied error to clipboard" if self._copied_error else "Click to copy error"
+            hint = "Copied" if self._copied_error else "Click to copy"
             draw_line(_banner_font(10), "#b88a8e", h - 24.0, 16.0, hint)
             return
 
@@ -441,11 +474,13 @@ class DemoDropBanner(QWidget):
             draw_line(_banner_font(11), "#b8c6d8", mid + 14.0, 18.0, self._subtitle, elide=True, elide_mode=Qt.ElideRight)
             return
 
-        if self._subtitle:
+        if is_idle:
+            title_col = "#dbe4f0" if self._hovered else "#b8c2d0"
+            draw_line(_banner_font(12, QFont.DemiBold), title_col, mid - 18.0, 20.0, self._title, elide=True)
+            draw_line(_banner_font(10), "#788291", mid + 4.0, 16.0, self._subtitle, elide=True)
+        elif self._subtitle:
             draw_line(_banner_font(13, QFont.DemiBold), "#f0f4f8", mid - 22.0, 22.0, self._title, elide=True)
             draw_line(_banner_font(11), "#b8c2d0", mid + 2.0, 20.0, self._subtitle, elide=True, elide_mode=Qt.ElideRight)
-        elif self._title == _DROP_BANNER_IDLE_TITLE:
-            draw_line(_banner_font(12), "#9aa2ae", 0.0, h, self._title, elide=True)
         else:
             draw_line(_banner_font(12, QFont.DemiBold), "#f0f4f8", 0.0, h, self._title, elide=True)
 
@@ -499,9 +534,10 @@ class LauncherWindow(QWidget):
             QPushButton.sec:focus { border-color: #8cc4ff; }
             QPushButton.sec[active="true"] { background: #263d57; border-color: #487bb0; color: #f0f4f8; }
             QPushButton.sec:disabled { background: #1a1d22; color: #5b626e; border-color: #262a31; }
-            QLineEdit { background: #1a1d22; border: 1px solid #2e333c; border-radius: 4px; padding: 4px 8px; }
+            QLineEdit { background: #16191e; border: 1px solid #2e343f; border-radius: 4px; padding: 4px 8px; color: #dcdfe4; }
+            QLineEdit:hover { border-color: #3f4857; }
             QLineEdit:focus { border-color: #487bb0; }
-            QFrame#updateBanner { background: #1b2a3a; border: 1px solid #35587c; border-radius: 5px; }
+            QFrame#updateBanner { background: #1b2a3a; border: 1px solid #35587c; border-radius: 6px; }
             QFrame#updateBanner QLabel { background: transparent; border: none; color: #dbe8f5; font-size: 11px; font-weight: 600; }
             QPushButton#updateDownloadBtn {
                 background: #335d8a; border: 1px solid #487bb0; border-radius: 4px;
@@ -511,12 +547,12 @@ class LauncherWindow(QWidget):
             QPushButton#updateDownloadBtn:pressed { background: #284a6e; }
             QPushButton#updateDownloadBtn:focus { border-color: #8cc4ff; }
             QPushButton#updateDismissBtn {
-                background: transparent; border: none; color: #8fa6bf;
-                padding: 0px 4px; font-size: 13px; font-weight: 600;
+                background: transparent; border: none; border-radius: 4px; color: #8fa6bf;
+                padding: 0px; font-size: 14px; font-weight: 600;
             }
-            QPushButton#updateDismissBtn:hover { color: #e2ecf6; }
-            QPushButton#updateDismissBtn:pressed { color: #ffffff; }
-            QPushButton#updateDismissBtn:focus { color: #ffffff; border: 1px solid #487bb0; border-radius: 3px; }
+            QPushButton#updateDismissBtn:hover { background: #293e54; color: #eef5fc; }
+            QPushButton#updateDismissBtn:pressed { background: #1f3042; color: #ffffff; }
+            QPushButton#updateDismissBtn:focus { color: #ffffff; border: 1px solid #8cc4ff; border-radius: 4px; }
             """
         )
 
@@ -611,19 +647,23 @@ class LauncherWindow(QWidget):
         root.addWidget(self.update_banner)
 
         self.drop_banner = DemoDropBanner(self)
+        self.drop_banner.clicked.connect(self._pick_file)
         root.addWidget(self.drop_banner)
 
         btn_row = QHBoxLayout()
-        pick_btn = QPushButton("Open...")
+        btn_row.setSpacing(6)
+        pick_btn = QPushButton("Open Demo")
         pick_btn.setProperty("class", "sec")
         pick_btn.setAutoDefault(True)
         pick_btn.setCursor(Qt.PointingHandCursor)
+        pick_btn.setToolTip("Open demo file (Ctrl+O)")
         pick_btn.clicked.connect(self._pick_file)
         btn_row.addWidget(pick_btn)
 
         self.watch_btn = QPushButton("Watch")
         self.watch_btn.setAutoDefault(True)
         self.watch_btn.setCursor(Qt.PointingHandCursor)
+        self.watch_btn.setToolTip("Launch CS2 and play the loaded demo")
         self.watch_btn.setEnabled(False)
         self.watch_btn.clicked.connect(self._on_watch_clicked)
         btn_row.addWidget(self.watch_btn)
@@ -632,48 +672,55 @@ class LauncherWindow(QWidget):
         self.calib_btn.setProperty("class", "sec")
         self.calib_btn.setAutoDefault(True)
         self.calib_btn.setCursor(Qt.PointingHandCursor)
-        self.calib_btn.setToolTip("Open overlay settings & calibration")
+        self.calib_btn.setToolTip("Open overlay settings & layout (Ctrl+,)")
         self.calib_btn.setEnabled(True)
         self.calib_btn.clicked.connect(self._toggle_overlay_calib)
         btn_row.addWidget(self.calib_btn)
         root.addLayout(btn_row)
 
         opt_row = QHBoxLayout()
-        self.chk_insecure = QCheckBox("-insecure")
+        opt_row.setSpacing(8)
+        self.chk_insecure = DarkCheckBox("-insecure")
         self.chk_insecure.setChecked(bool(self.cfg["insecure"]))
         self.chk_insecure.setToolTip(
-            "Applies when launching CS2 (ignored when switching demos in running CS2). Keep enabled for safety."
+            "Launch CS2 with -insecure (ignored when switching demos in running CS2). Recommended."
         )
         self.chk_insecure.toggled.connect(lambda v: self._save_launcher_cfg("insecure", bool(v)))
         opt_row.addWidget(self.chk_insecure)
 
-        lbl_args = QLabel("Args:")
+        opt_row.addSpacing(4)
+        lbl_args = QLabel("Args")
+        lbl_args.setStyleSheet("color: #9aa4b2;")
         opt_row.addWidget(lbl_args)
         self.args_edit = QLineEdit(self.cfg["extra_args"])
         self.args_edit.setAcceptDrops(False)
-        self.args_edit.setPlaceholderText("e.g. -novid +exec autoexec")
+        self.args_edit.setPlaceholderText("-novid +exec autoexec")
         self.args_edit.setToolTip(
-            "Extra CS2 launch arguments (applied when launching CS2; ignored when switching demos in running CS2)."
+            "Extra CS2 launch arguments (ignored when switching demos in running CS2)"
         )
         lbl_args.setBuddy(self.args_edit)
         self.args_edit.editingFinished.connect(
             lambda: self._save_launcher_cfg("extra_args", self.args_edit.text().strip())
         )
+        self.args_edit.returnPressed.connect(self.args_edit.clearFocus)
         opt_row.addWidget(self.args_edit, 1)
         root.addLayout(opt_row)
 
         footer_row = QHBoxLayout()
-        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setContentsMargins(0, 2, 0, 0)
         footer_row.setSpacing(8)
         self.version_lbl = QLabel(self._app_version or "dev")
-        self.version_lbl.setStyleSheet("color: #5f6773; font-size: 11px;")
+        self.version_lbl.setStyleSheet("color: #636b78; font-size: 11px;")
         footer_row.addWidget(self.version_lbl)
         self.status_lbl = QLabel("Ready")
         self.status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.status_lbl.setStyleSheet("color: #7c8490; font-size: 11px;")
+        self.status_lbl.setStyleSheet(f"color: {_STATUS_COLOR}; font-size: 11px;")
         footer_row.addWidget(self.status_lbl, 1)
         root.addLayout(footer_row)
+
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self._pick_file)
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=self._toggle_overlay_calib)
 
         self.demo_parsed.connect(self._on_demo_ready)
         self.parse_progress.connect(self._on_parse_progress)
@@ -895,7 +942,7 @@ class LauncherWindow(QWidget):
         self._pending_remote_lock = None
         self.watch_btn.setEnabled(False)
         self.calib_btn.setEnabled(True)
-        self.drop_banner.set_state(f"Error: {err}", "", None, is_error=True)
+        self.drop_banner.set_state(err, "", None, is_error=True)
         self._set_status("Parse failed", _ERROR_COLOR)
         self._emit_parse_event(parsing=False, progress=0, error=err)
 
@@ -929,6 +976,8 @@ class LauncherWindow(QWidget):
         )
         self.watch_btn.setEnabled(True)
         self.calib_btn.setEnabled(True)
+        if self.isActiveWindow():
+            self.watch_btn.setFocus(Qt.OtherFocusReason)
         if self.overlay is not None and (
             self._watch_state != "watching"
             or bool(getattr(self.overlay, "_is_preview", False))
@@ -936,7 +985,7 @@ class LauncherWindow(QWidget):
         ):
             self.overlay.reload_demo(data, pixmap, lower_pixmap)
             self._overlay_loaded_gen = gen
-        self._set_status("Ready — click Watch or Settings")
+        self._set_status("Ready")
         self._emit_parse_event(parsing=False, progress=100)
 
         pending = self._pending_remote_watch
@@ -1080,7 +1129,7 @@ class LauncherWindow(QWidget):
 
         cs2_dir = find_cs2_dir()
         if cs2_dir is None:
-            _, msg = self._watch_failed("CS2 installation not found")
+            _, msg = self._watch_failed("CS2 not found")
             return (None, msg)
 
         if not self._ensure_overlay_for_ready_demo(force_reload=True) or self.overlay is None:
@@ -1173,14 +1222,14 @@ class LauncherWindow(QWidget):
                 self.netcon.sync_radar_cvar(radar_on, in_menu=False)
             self._ever_watched_current_demo = True
             self._watch_state = "watching"
-            self._set_status("Watching demo...")
+            self._set_status("Watching demo")
         elif netcon_ok or gsi_ok:
             if self._watch_state == "watching" and activity == "menu":
                 self.netcon.restore_radar()
                 self.netcon.restore_voice()
             if self._watch_state == "launching" or (self._watch_state == "watching" and activity == "menu"):
                 self._watch_state = "connected"
-                self._set_status("CS2 Connected")
+                self._set_status("CS2 connected")
         elif self._watch_state == "launching" and self._launch_started_ts > 0.0:
             elapsed = time.monotonic() - self._launch_started_ts
             if elapsed > 45.0:
@@ -1190,10 +1239,10 @@ class LauncherWindow(QWidget):
             elif elapsed > 10.0 and not _is_cs2_running():
                 self._watch_state = "idle"
                 self.watch_btn.setEnabled(self._ready_assets is not None)
-                self._set_status("CS2 Closed")
+                self._set_status("CS2 closed")
         elif self._watch_state in ("connected", "watching") and not _is_cs2_running():
             self._watch_state = "idle"
-            self._set_status("CS2 Closed")
+            self._set_status("CS2 closed")
 
     def _toggle_overlay_calib(self):
         if not self._ensure_overlay_for_settings():
