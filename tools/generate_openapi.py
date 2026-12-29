@@ -8,9 +8,13 @@ import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-OVERLAY_PATH = ROOT_DIR / "truepov_overlay.py"
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from tools import web_overlay_server as _web_overlay
+from truepov import config as _ov_cfg
+
 LAUNCHER_PATH = ROOT_DIR / "truepov_launcher.py"
-WEB_OVERLAY_PATH = ROOT_DIR / "tools" / "web_overlay_server.py"
 OPENAPI_PATH = ROOT_DIR / "openapi.yaml"
 
 _OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
@@ -145,92 +149,6 @@ _SCALAR_HTML = """<!doctype html>
 """
 
 
-def _safe_eval(node: ast.AST, env: dict[str, object]) -> object:
-    if isinstance(node, ast.Constant):
-        return node.value
-    if isinstance(node, ast.Name):
-        if node.id in env:
-            return env[node.id]
-        raise ValueError(f"Unknown name: {node.id}")
-    if isinstance(node, ast.UnaryOp):
-        val = _safe_eval(node.operand, env)
-        if isinstance(node.op, ast.USub) and isinstance(val, (int, float)):
-            return -val
-        if isinstance(node.op, ast.UAdd) and isinstance(val, (int, float)):
-            return +val
-        raise ValueError(f"Unsupported unary op: {type(node.op).__name__}")
-    if isinstance(node, ast.BinOp):
-        left = _safe_eval(node.left, env)
-        right = _safe_eval(node.right, env)
-        if isinstance(node.op, ast.Add):
-            return left + right  # type: ignore[operator]
-        if isinstance(node.op, ast.Sub):
-            return left - right  # type: ignore[operator]
-        if isinstance(node.op, ast.Mult):
-            return left * right  # type: ignore[operator]
-        if isinstance(node.op, ast.Div):
-            return left / right  # type: ignore[operator]
-        if isinstance(node.op, ast.LShift) and isinstance(left, int) and isinstance(right, int):
-            return left << right
-        raise ValueError(f"Unsupported binary op: {type(node.op).__name__}")
-    if isinstance(node, ast.Tuple):
-        return tuple(_safe_eval(elt, env) for elt in node.elts)
-    if isinstance(node, ast.List):
-        return [_safe_eval(elt, env) for elt in node.elts]
-    if isinstance(node, ast.Dict):
-        out: dict[object, object] = {}
-        for k_node, v_node in zip(node.keys, node.values):
-            if k_node is None:
-                unpacked = _safe_eval(v_node, env)
-                if not isinstance(unpacked, dict):
-                    raise ValueError("Expected dict unpack")
-                out.update(unpacked)
-            else:
-                out[_safe_eval(k_node, env)] = _safe_eval(v_node, env)
-        return out
-    raise ValueError(f"Unsupported expression node: {type(node).__name__}")
-
-
-def _extract_module_constants(path: Path, target_names: set[str]) -> dict[str, object]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    env: dict[str, object] = {}
-    for stmt in tree.body:
-        name: str | None = None
-        value_node: ast.AST | None = None
-        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            name = stmt.target.id
-            value_node = stmt.value
-        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-            name = stmt.targets[0].id
-            value_node = stmt.value
-        if name is None or value_node is None or name not in target_names:
-            continue
-
-        if name == "HUD_COLOR_PRESETS" and isinstance(value_node, ast.List):
-            presets: list[tuple[int, str]] = []
-            for elt in value_node.elts:
-                if isinstance(elt, ast.Tuple) and len(elt.elts) >= 2:
-                    cid = _safe_eval(elt.elts[0], env)
-                    label = _safe_eval(elt.elts[1], env)
-                    if isinstance(cid, int) and isinstance(label, str):
-                        presets.append((cid, label))
-            env[name] = presets
-            continue
-
-        if name == "KEYSTROKE_STYLE_KEYS" and "KEYSTROKE_STYLES" in env:
-            styles = env["KEYSTROKE_STYLES"]
-            if isinstance(styles, (list, tuple)):
-                env[name] = tuple(str(item[0]) for item in styles)
-                continue
-
-        env[name] = _safe_eval(value_node, env)
-
-    missing = sorted(target_names - set(env.keys()))
-    if missing:
-        raise RuntimeError(f"Missing constants in {path.name}: {missing}")
-    return env
-
-
 def _extract_launcher_routes_and_actions(path: Path) -> tuple[list[str], list[str]]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     routes: list[str] = []
@@ -348,55 +266,51 @@ def _build_overlay_settings_schema(ov: dict[str, object]) -> dict[str, object]:
 
 
 def build_openapi_spec() -> dict[str, object]:
-    ov = _extract_module_constants(
-        OVERLAY_PATH,
-        {
-            "GSI_PORT",
-            "PLAYER_LOCK_DEATH_DELAY_MIN",
-            "PLAYER_LOCK_DEATH_DELAY_MAX",
-            "PLAYER_LOCK_DEATH_DELAY_DEFAULT",
-            "PLAYER_LOCK_ROUND_LEAD_AUTO",
-            "PLAYER_LOCK_ROUND_LEAD_MIN",
-            "PLAYER_LOCK_ROUND_LEAD_MAX",
-            "PLAYER_LOCK_ROUND_LEAD_DEFAULT",
-            "PLAYER_LOCK_SAVE_SKIP_DEFAULT",
-            "PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT",
-            "HALFTIME_SKIP_DEFAULT",
-            "KEYSTROKE_STYLES",
-            "KEYSTROKE_STYLE_KEYS",
-            "KEYSTROKE_STYLE_DEFAULT",
-            "STRAFE_STYLES",
-            "STRAFE_WIDTH_MIN",
-            "STRAFE_WIDTH_MAX",
-            "STRAFE_WIDTH_DEFAULT",
-            "STRAFE_TIME_MIN",
-            "STRAFE_TIME_MAX",
-            "STRAFE_TIME_DEFAULT",
-            "SYNC_OFFSET_TICKS_MIN",
-            "SYNC_OFFSET_TICKS_MAX",
-            "SYNC_OFFSET_TICKS_DEFAULT",
-            "TRUEVIEW_SYNC_DEFAULT",
-            "VOICE_MODES",
-            "VOICE_REACTION_SEC_MIN",
-            "VOICE_REACTION_SEC_MAX",
-            "VOICE_REACTION_SEC_DEFAULT",
-            "DEFAULT_HUD_LAYOUT_CFG",
-            "DEFAULT_OVERLAY_CFG",
-            "_OVERLAY_FLOAT_BOUNDS",
-            "_OVERLAY_INT_BOUNDS",
-            "_OVERLAY_BOOL_KEYS",
-            "_OVERLAY_STR_ENUMS",
-            "_OVERLAY_HOTKEY_KEYS",
-            "HUD_COLOR_PRESETS",
-        },
-    )
-    wo = _extract_module_constants(WEB_OVERLAY_PATH, {"WEB_OVERLAY_PORT", "_LAYER_ALIASES"})
+    ov: dict[str, object] = {
+        "GSI_PORT": _ov_cfg.GSI_PORT,
+        "PLAYER_LOCK_DEATH_DELAY_MIN": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
+        "PLAYER_LOCK_DEATH_DELAY_MAX": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
+        "PLAYER_LOCK_DEATH_DELAY_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_DEFAULT,
+        "PLAYER_LOCK_ROUND_LEAD_AUTO": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO,
+        "PLAYER_LOCK_ROUND_LEAD_MIN": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN,
+        "PLAYER_LOCK_ROUND_LEAD_MAX": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX,
+        "PLAYER_LOCK_ROUND_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+        "PLAYER_LOCK_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_SAVE_SKIP_DEFAULT,
+        "PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
+        "HALFTIME_SKIP_DEFAULT": _ov_cfg.HALFTIME_SKIP_DEFAULT,
+        "KEYSTROKE_STYLES": _ov_cfg.KEYSTROKE_STYLES,
+        "KEYSTROKE_STYLE_KEYS": _ov_cfg.KEYSTROKE_STYLE_KEYS,
+        "KEYSTROKE_STYLE_DEFAULT": _ov_cfg.KEYSTROKE_STYLE_DEFAULT,
+        "STRAFE_STYLES": _ov_cfg.STRAFE_STYLES,
+        "STRAFE_WIDTH_MIN": _ov_cfg.STRAFE_WIDTH_MIN,
+        "STRAFE_WIDTH_MAX": _ov_cfg.STRAFE_WIDTH_MAX,
+        "STRAFE_WIDTH_DEFAULT": _ov_cfg.STRAFE_WIDTH_DEFAULT,
+        "STRAFE_TIME_MIN": _ov_cfg.STRAFE_TIME_MIN,
+        "STRAFE_TIME_MAX": _ov_cfg.STRAFE_TIME_MAX,
+        "STRAFE_TIME_DEFAULT": _ov_cfg.STRAFE_TIME_DEFAULT,
+        "SYNC_OFFSET_TICKS_MIN": _ov_cfg.SYNC_OFFSET_TICKS_MIN,
+        "SYNC_OFFSET_TICKS_MAX": _ov_cfg.SYNC_OFFSET_TICKS_MAX,
+        "SYNC_OFFSET_TICKS_DEFAULT": _ov_cfg.SYNC_OFFSET_TICKS_DEFAULT,
+        "TRUEVIEW_SYNC_DEFAULT": _ov_cfg.TRUEVIEW_SYNC_DEFAULT,
+        "VOICE_MODES": _ov_cfg.VOICE_MODES,
+        "VOICE_REACTION_SEC_MIN": _ov_cfg.VOICE_REACTION_SEC_MIN,
+        "VOICE_REACTION_SEC_MAX": _ov_cfg.VOICE_REACTION_SEC_MAX,
+        "VOICE_REACTION_SEC_DEFAULT": _ov_cfg.VOICE_REACTION_SEC_DEFAULT,
+        "DEFAULT_HUD_LAYOUT_CFG": _ov_cfg.DEFAULT_HUD_LAYOUT_CFG,
+        "DEFAULT_OVERLAY_CFG": _ov_cfg.DEFAULT_OVERLAY_CFG,
+        "_OVERLAY_FLOAT_BOUNDS": _ov_cfg._OVERLAY_FLOAT_BOUNDS,
+        "_OVERLAY_INT_BOUNDS": _ov_cfg._OVERLAY_INT_BOUNDS,
+        "_OVERLAY_BOOL_KEYS": _ov_cfg._OVERLAY_BOOL_KEYS,
+        "_OVERLAY_STR_ENUMS": _ov_cfg._OVERLAY_STR_ENUMS,
+        "_OVERLAY_HOTKEY_KEYS": _ov_cfg._OVERLAY_HOTKEY_KEYS,
+        "HUD_COLOR_PRESETS": [(cid, label) for cid, label, _ in _ov_cfg.HUD_COLOR_PRESET_SPECS],
+    }
     routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH)
 
-    gsi_port = int(ov["GSI_PORT"])  # type: ignore[arg-type]
-    web_port = int(wo["WEB_OVERLAY_PORT"])  # type: ignore[arg-type]
-    layout_keys = list(ov["DEFAULT_HUD_LAYOUT_CFG"].keys())  # type: ignore[union-attr]
-    layer_aliases: dict[str, int] = wo["_LAYER_ALIASES"]  # type: ignore[assignment]
+    gsi_port = int(_ov_cfg.GSI_PORT)
+    web_port = int(_web_overlay.WEB_OVERLAY_PORT)
+    layout_keys = list(_ov_cfg.DEFAULT_HUD_LAYOUT_CFG.keys())
+    layer_aliases: dict[str, int] = _web_overlay._LAYER_ALIASES
     aliases_by_id: dict[int, list[str]] = {}
     for alias, lid in layer_aliases.items():
         aliases_by_id.setdefault(lid, []).append(alias)

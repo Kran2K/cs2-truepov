@@ -3,7 +3,7 @@ set -e
 
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 case "$staged" in
-  *truepov_overlay.py*|*truepov_launcher.py*|*tools/web_overlay_server.py*|*tools/generate_openapi.py*)
+  *truepov/*.py*|*truepov_overlay.py*|*truepov_launcher.py*|*tools/web_overlay_server.py*|*tools/generate_openapi.py*)
     ;;
   *)
     exit 0
