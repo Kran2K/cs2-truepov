@@ -19,6 +19,10 @@ from truepov.config import (
 from truepov.models import SyncState
 
 
+def _reject_json_constant(token: str):
+    raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+
+
 class EventBroadcaster:
     def __init__(self, maxlen: int = 64):
         self._cond = threading.Condition()
@@ -29,7 +33,7 @@ class EventBroadcaster:
         self._history: deque[tuple[int, str, bytes]] = deque(maxlen=maxlen)
 
     def publish(self, event_name: str, data: dict) -> int:
-        payload = json.dumps(data, ensure_ascii=False)
+        payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
         with self._cond:
             if self._closed:
                 return self._seq
@@ -97,7 +101,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         super().setup()
 
     def _send_json(self, status: int, data: dict):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -130,7 +134,14 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                 return (401, {"ok": False, "error": "Unauthorized"})
         return None
 
-    def _read_bounded_body(self, max_bytes: int) -> tuple[bytes | None, tuple[int, dict] | None]:
+    def _read_bounded_body(
+        self,
+        max_bytes: int,
+        *,
+        require_json_content_type: bool = False,
+    ) -> tuple[bytes | None, tuple[int, dict] | None]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            return (None, (411, {"ok": False, "error": "Transfer-Encoding is not supported; provide Content-Length"}))
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -141,6 +152,10 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             return (None, (413, {"ok": False, "error": "Request body too large"}))
         if length == 0:
             return (b"", None)
+        if require_json_content_type:
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return (None, (415, {"ok": False, "error": "Content-Type must be application/json"}))
         try:
             return (self.rfile.read(length), None)
         except OSError:
@@ -158,31 +173,18 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         query = {k: v[-1] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(parsed.query).items()}
         payload: dict = {}
         if method in ("POST", "PATCH", "PUT"):
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+            raw_body, body_err = self._read_bounded_body(
+                _MAX_API_BODY_BYTES,
+                require_json_content_type=True,
+            )
+            if body_err is not None:
+                self._send_json(body_err[0], body_err[1])
                 return
-            if length < 0:
-                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+            if raw_body is None:
                 return
-            if length > _MAX_API_BODY_BYTES:
-                self._send_json(413, {"ok": False, "error": "Request body too large"})
-                return
-            if length > 0:
-                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                if ctype != "application/json":
-                    self._send_json(415, {"ok": False, "error": "Content-Type must be application/json"})
-                    return
-                try:
-                    raw_body = self.rfile.read(length)
-                except OSError:
-                    return
-            else:
-                raw_body = b""
             if raw_body.strip():
                 try:
-                    decoded = json.loads(raw_body.decode("utf-8"))
+                    decoded = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
                 except Exception:
                     self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
                     return
@@ -222,36 +224,37 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 replay_from = None
 
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.send_header("X-Accel-Buffering", "no")
-            self.end_headers()
-            self.wfile.flush()
-        except OSError:
-            return
-        self.close_connection = True
-
-        try:
-            self.request.settimeout(5.0)
-        except OSError:
-            pass
-
         self.event_broadcaster.add_subscriber()
         try:
-            if replay_from is not None:
+            cur_seq = self.event_broadcaster.current_seq()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                self.wfile.flush()
+            except OSError:
+                return
+            self.close_connection = True
+
+            try:
+                self.request.settimeout(5.0)
+            except OSError:
+                pass
+
+            if replay_from is not None and 0 <= replay_from <= cur_seq:
                 last_seq = replay_from
             else:
-                last_seq = self.event_broadcaster.current_seq()
+                last_seq = cur_seq
                 if self.api_handler is not None and (event_filter is None or "status" in event_filter):
                     try:
                         status_code, status_body = self.api_handler("GET", "/status", {}, {})
                         if status_code == 200:
                             init_raw = (
                                 f"id: {last_seq}\nevent: status\n"
-                                f"data: {json.dumps(status_body, ensure_ascii=False)}\n\n"
+                                f"data: {json.dumps(status_body, ensure_ascii=False, allow_nan=False)}\n\n"
                             ).encode("utf-8")
                             self.wfile.write(init_raw)
                             self.wfile.flush()
@@ -330,6 +333,8 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _parse_vec3(raw) -> tuple[float, float, float] | None:
+        if not isinstance(raw, str):
+            return None
         parts = raw.split(",")
         if len(parts) < 2:
             return None
@@ -353,7 +358,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             return None
         yaw = prev_yaw
         fwd_str = p_obj.get("forward")
-        if fwd_str:
+        if isinstance(fwd_str, str) and fwd_str:
             fparts = fwd_str.split(",")
             if len(fparts) >= 2:
                 try:
@@ -375,17 +380,26 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         p_names: dict[str, str],
     ) -> None:
         slot_raw = p_obj.get("observer_slot")
-        if slot_raw is not None and sid_s not in obs_slots:
+        if slot_raw is not None and not isinstance(slot_raw, bool) and sid_s not in obs_slots:
             try:
                 obs_slots[sid_s] = int(slot_raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass
         pname_raw = p_obj.get("name")
-        if pname_raw and sid_s not in p_names:
-            p_names[sid_s] = str(pname_raw)
-        st = p_obj.get("state") or {}
-        if st.get("health", 1) <= 0:
-            return
+        if isinstance(pname_raw, str) and pname_raw and sid_s not in p_names:
+            p_names[sid_s] = pname_raw
+        st = p_obj.get("state")
+        if isinstance(st, dict):
+            hp_raw = st.get("health", 1)
+            try:
+                if isinstance(hp_raw, bool):
+                    hp_val = 1
+                else:
+                    hp_val = float(hp_raw)
+                if math.isfinite(hp_val) and hp_val <= 0:
+                    return
+            except (TypeError, ValueError):
+                pass
         if sid_s not in pose_map:
             prev_yaw = prev_poses[sid_s][3] if sid_s in prev_poses else 0.0
             pose = cls._extract_pose(p_obj, prev_yaw)
@@ -414,7 +428,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return
         try:
-            payload = json.loads(body.decode("utf-8"))
+            payload = json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant)
         except Exception:
             return
         if not isinstance(payload, dict):
@@ -424,19 +438,27 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         with self.sync_state.lock:
             self.sync_state.gsi_connected = True
             self.sync_state.gsi_last_ts = now
-            player = payload.get("player") or {}
+            raw_player = payload.get("player")
+            player = raw_player if isinstance(raw_player, dict) else {}
             self.sync_state.activity = str(player.get("activity", ""))
             sid = player.get("steamid")
-            if sid:
+            if isinstance(sid, (str, int)) and not isinstance(sid, bool) and str(sid):
                 self.sync_state.observed_steamid = str(sid)
-            mp = payload.get("map") or {}
-            if "round" in mp:
-                self.sync_state.round_num = int(mp["round"])
+            else:
+                sid = None
+            raw_mp = payload.get("map")
+            mp = raw_mp if isinstance(raw_mp, dict) else {}
+            if "round" in mp and not isinstance(mp["round"], bool):
+                try:
+                    self.sync_state.round_num = int(mp["round"])
+                except (TypeError, ValueError, OverflowError):
+                    pass
 
             pose_map: dict[str, tuple[float, float, float, float]] = {}
 
             prev_poses = self.sync_state.gsi_live_poses
-            allp = payload.get("allplayers") or {}
+            raw_allp = payload.get("allplayers")
+            allp = raw_allp if isinstance(raw_allp, dict) else {}
             obs_slots: dict[str, int] = {}
             p_names: dict[str, str] = {}
             for p_sid, p_obj in allp.items():
@@ -444,7 +466,7 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
                     continue
                 self._ingest_player(str(p_sid), p_obj, prev_poses, pose_map, obs_slots, p_names)
 
-            if sid:
+            if sid is not None:
                 self._ingest_player(str(sid), player, prev_poses, pose_map, obs_slots, p_names)
 
             if obs_slots:
@@ -464,9 +486,11 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             if ends_raw is None and isinstance(bomb_obj, dict) and bomb_obj.get("countdown") is not None:
                 cur_phase = f"bomb:{bomb_obj.get('state', '')}"
                 ends_raw = bomb_obj.get("countdown")
-            if ends_raw is not None:
+            if ends_raw is not None and not isinstance(ends_raw, bool):
                 try:
                     ends_f = float(ends_raw)
+                    if not math.isfinite(ends_f):
+                        ends_f = None
                 except (TypeError, ValueError):
                     ends_f = None
                 if ends_f is not None:

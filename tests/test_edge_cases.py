@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import http.client
+import json
+import math
+import socket
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import truepov_launcher as tl
+import truepov_overlay as tp
+from tools import demo_extractor as de
+from tools.web_overlay_server import start_web_overlay_server
+from truepov import config, http_server, models
+
+
+class EdgeCaseAuditTests(unittest.TestCase):
+    def test_config_rejects_and_sanitizes_non_finite_and_invalid_types(self):
+        bad_vals = [None, "", "   ", 0, -1, True, False, float("nan"), float("inf"), float("-inf"), [], {}]
+        for key in (
+            "radar_scale",
+            "player_lock_delay",
+            "player_lock_round_lead",
+            "hud_color",
+            "voice_mode",
+            "key_enemies",
+            "rotate",
+        ):
+            for val in bad_vals:
+                clean, errs = config.validate_overlay_cfg_updates({key: val})
+                if isinstance(val, float) and not math.isfinite(val):
+                    self.assertTrue(errs, f"Non-finite {key}={val!r} should produce validation error")
+                    self.assertEqual(clean, {})
+                norm = config.normalize_overlay_cfg({key: val})
+                if key in config._OVERLAY_FLOAT_BOUNDS:
+                    self.assertTrue(math.isfinite(float(norm[key])))
+                    if isinstance(val, float) and not math.isfinite(val):
+                        self.assertEqual(norm[key], config.DEFAULT_OVERLAY_CFG[key])
+                if key in config._OVERLAY_INT_BOUNDS and isinstance(val, float) and not math.isfinite(val):
+                    self.assertEqual(norm[key], config.DEFAULT_OVERLAY_CFG[key])
+
+        self.assertEqual(config._normalize_round_lead(float("inf")), config.PLAYER_LOCK_ROUND_LEAD_DEFAULT)
+        self.assertEqual(config._normalize_round_lead(float("nan")), config.PLAYER_LOCK_ROUND_LEAD_DEFAULT)
+        self.assertEqual(config._normalize_round_lead(True), config.PLAYER_LOCK_ROUND_LEAD_DEFAULT)
+        self.assertIsNone(config._steamid64_to_accountid(12345))  # type: ignore[arg-type]
+        self.assertIsNone(config._steamid64_to_accountid(None))  # type: ignore[arg-type]
+
+    def test_single_key_hotkey_collision_rejected_but_swap_allowed(self):
+        cur = dict(config.DEFAULT_OVERLAY_CFG)  # F7 / F8
+        _, errs_single = config.validate_overlay_cfg_updates({"key_enemies": "F8"}, current_cfg=cur)
+        self.assertTrue(errs_single)
+
+        clean_swap, errs_swap = config.validate_overlay_cfg_updates(
+            {"key_enemies": "F8", "key_settings": "F7"},
+            current_cfg=cur,
+        )
+        self.assertEqual(errs_swap, [])
+        self.assertEqual(clean_swap["key_enemies"], "F8")
+        self.assertEqual(clean_swap["key_settings"], "F7")
+
+        ov = tp.TruePovOverlay.__new__(tp.TruePovOverlay)
+        ov.cfg = dict(config.DEFAULT_OVERLAY_CFG)
+        _, ov_errs = ov.apply_settings({"key_enemies": "F8"})
+        self.assertTrue(ov_errs)
+        self.assertEqual(ov.cfg["key_enemies"], "F7")
+
+    def test_http_api_rejects_nan_json_and_chunked_encoding_and_handles_gsi_and_sse(self):
+        sync = models.SyncState()
+        bus = http_server.EventBroadcaster(maxlen=8)
+
+        def api_handler(method, path, query, payload):
+            if path == "/status":
+                return (200, {"ok": True})
+            return (200, {"ok": True, "payload": payload})
+
+        srv = http_server.start_gsi_server(
+            sync,
+            api_handler=api_handler,
+            api_token="tok",
+            event_broadcaster=bus,
+            port=0,
+        )
+        port = srv.server_port
+        try:
+            for raw_json in ('{"radar_scale": NaN}', '{"player_lock_delay": Infinity}', '{"value": -Infinity}'):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                conn.request(
+                    "POST",
+                    "/settings",
+                    body=raw_json.encode("utf-8"),
+                    headers={
+                        "Host": f"127.0.0.1:{port}",
+                        "Authorization": "Bearer tok",
+                        "Content-Type": "application/json",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 400, f"Expected 400 for {raw_json}")
+
+            # Transfer-Encoding: chunked must be rejected with 411 instead of treated as {}
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.sendall(
+                    (
+                        f"POST /control HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer tok\r\n"
+                        f"Content-Type: application/json\r\n"
+                        f"Transfer-Encoding: chunked\r\n"
+                        f"\r\n"
+                        f"0\r\n\r\n"
+                    ).encode("ascii")
+                )
+                resp_bytes = s.recv(4096)
+            self.assertIn(b"411", resp_bytes.splitlines()[0])
+
+            # Malformed GSI payloads must not crash handler or store non-finite floats
+            gsi_cases = [
+                {"player": "bad"},
+                {"map": []},
+                {"map": {"round": "abc"}},
+                {"allplayers": []},
+                {"player": {"steamid": "123", "position": [1, 2, 3]}},
+                {"player": {"steamid": "123", "state": "bad"}},
+                {"player": {"steamid": "123", "state": {"health": "100"}, "position": "1,2,3"}},
+                {"phase_countdowns": {"phase": "live", "phase_ends_in": "NaN"}},
+                {"phase_countdowns": {"phase": "live", "phase_ends_in": "Infinity"}},
+            ]
+            for gsi_obj in gsi_cases:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                conn.request(
+                    "POST",
+                    "/",
+                    body=json.dumps(gsi_obj).encode("utf-8"),
+                    headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+            with sync.lock:
+                self.assertTrue(math.isfinite(sync.gsi_phase_ends_in))
+
+            # SSE client reconnecting with stale future Last-Event-ID (> current_seq) receives new events
+            bus.publish("cs2_state", {"v": 1})
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.settimeout(1.0)
+                s.sendall(
+                    (
+                        f"GET /events HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer tok\r\n"
+                        f"Last-Event-ID: 999\r\n"
+                        f"\r\n"
+                    ).encode("ascii")
+                )
+                data = s.recv(4096)
+                bus.publish("cs2_state", {"v": 2})
+                while b'"v": 2' not in data:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            self.assertIn(b'"v": 2', data)
+        finally:
+            bus.close()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_launcher_controls_reject_bad_types_and_preserve_extra_args_and_watch_gen(self):
+        ov_stub = mock.Mock()
+        ov_stub._jump_locked_to.return_value = True
+        ov_stub.resolve_player.return_value = {"idx": 0}
+        ov_stub.get_status_snapshot.return_value = {"voice": {}}
+
+        win = types.SimpleNamespace(
+            cfg={"insecure": False, "extra_args": "-novid", "last_demo_dir": ""},
+            _allow_extra_args=False,
+            _allow_raw_netcon=False,
+            overlay=ov_stub,
+            netcon=mock.Mock(),
+            chk_insecure=mock.Mock(),
+            args_edit=mock.Mock(),
+            _save_launcher_cfg=lambda k, v: win.cfg.__setitem__(k, v),
+            _emit_settings_changed=lambda: None,
+            _require_demo_overlay=lambda: None,
+            _require_settings_overlay=lambda: None,
+        )
+        win.netcon.send_cmd.return_value = True
+
+        for bad_ts in (True, False, float("nan"), float("inf"), "nan", "inf", None):
+            code, _ = tl.LauncherWindow._ctl_timescale(win, "timescale", {"value": bad_ts})
+            self.assertEqual(code, 400, f"timescale should reject {bad_ts!r}")
+
+        code_ok, body_ok = tl.LauncherWindow._ctl_timescale(win, "timescale", {"value": 2.5})
+        self.assertEqual(code_ok, 200)
+        self.assertEqual(body_ok["value"], 2.5)
+
+        for fn, act, pl in [
+            (tl.LauncherWindow._ctl_jump_tick, "jump_tick", {"tick": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_round, "jump_round", {"round": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_round, "jump_round", {"delta": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_kill, "jump_kill", {"kill": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_kill, "jump_kill", {"delta": float("inf")}),
+        ]:
+            code, _ = fn(win, act, pl)
+            self.assertEqual(code, 400, f"{act}({pl}) should return 400, not crash")
+
+        code_v, _ = tl.LauncherWindow._ctl_voice(win, "voice", {"clear_mixer": "false"})
+        self.assertEqual(code_v, 400)
+        ov_stub.clear_voice_mixer.assert_not_called()
+
+        # _reset_all_settings(include_launcher=True) must not wipe extra_args when _allow_extra_args=False
+        win.overlay = None
+        with mock.patch("truepov_launcher.save_overlay_cfg_file"):
+            tl.LauncherWindow._reset_all_settings(win, include_launcher=True)
+        self.assertTrue(win.cfg["insecure"])
+        self.assertEqual(win.cfg["extra_args"], "-novid")
+
+        # _prepare_api_watch ignores whitespace-only lock_player instead of returning 404
+        win_w = types.SimpleNamespace(
+            drop_banner=types.SimpleNamespace(_parsing=False),
+            _ready_assets=({"players": []}, None, None),
+            _ready_raw_dem=Path("x.dem"),
+            _apply_remote_lock=mock.Mock(return_value=(False, "should not be called")),
+            _prepare_watch_stage=lambda: ({"gen": 1}, ""),
+            showMinimized=lambda: None,
+        )
+        res = tl.LauncherWindow._prepare_api_watch(win_w, {"lock_player": "   "})
+        self.assertIsInstance(res, dict)
+        win_w._apply_remote_lock.assert_not_called()
+
+    def test_web_overlay_ws_rejects_empty_origin_and_non_ascii_key(self):
+        wsrv = start_web_overlay_server(port=0)
+        assert wsrv is not None
+        try:
+            self.assertTrue(wsrv._allowed_ws_origin(None))
+            self.assertFalse(wsrv._allowed_ws_origin(""))
+            self.assertFalse(wsrv._allowed_ws_origin("   "))
+
+            with socket.create_connection(("127.0.0.1", wsrv.port), timeout=2) as s:
+                s.sendall(
+                    (
+                        f"GET /ws HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{wsrv.port}\r\n"
+                        f"Origin: \r\n"
+                        f"Upgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        f"\r\n"
+                    ).encode("ascii")
+                )
+                resp = s.recv(1024)
+            self.assertIn(b"403 Forbidden", resp)
+
+            with socket.create_connection(("127.0.0.1", wsrv.port), timeout=2) as s:
+                s.sendall(
+                    (
+                        f"GET /ws HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{wsrv.port}\r\n"
+                        f"Upgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: \xff\xfe\r\n"
+                        f"\r\n"
+                    ).encode("latin-1")
+                )
+                resp = s.recv(1024)
+            self.assertIn(b"400 Bad Request", resp)
+        finally:
+            wsrv.stop()
+
+    def test_demo_extractor_empty_zst_stem_and_non_positive_tick_step(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bad_zst = tmp / ".zst"
+            bad_zst.write_bytes(b"")
+            with mock.patch.object(de, "CACHE_DIR", tmp / "cache"):
+                with self.assertRaises(ValueError):
+                    de.resolve_demo_file(bad_zst)
+
+        monotonic, sampled, slices, _ = de._sample_tick_rows([10, 10, 20, 20], 20, 0)
+        self.assertTrue(monotonic)
+        self.assertEqual(sampled, [0, 1, 2, 3])
+        self.assertEqual(len(slices), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

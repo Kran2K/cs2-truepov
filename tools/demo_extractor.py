@@ -484,7 +484,12 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
     if lower.endswith(".zst"):
         import zstandard as zstd
 
-        out_dem = CACHE_DIR / Path(input_path.name[:-4]).name
+        inner_name = Path(input_path.name[:-4]).name.strip(" .")
+        if not inner_name:
+            raise ValueError(f"Invalid .zst demo filename: {input_path.name}")
+        if not inner_name.lower().endswith(".dem"):
+            inner_name = f"{inner_name}.dem"
+        out_dem = CACHE_DIR / inner_name
         if not out_dem.exists() or out_dem.stat().st_mtime < input_path.stat().st_mtime:
             _report_progress(progress_cb, 2, last)
             total_sz = max(1, input_path.stat().st_size)
@@ -585,7 +590,7 @@ def _collect_c4_timeline(proc: subprocess.Popen | None, sid_to_idx: dict) -> lis
         try:
             proc.kill()
             proc.wait(timeout=5)
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
         return []
     if proc.returncode != 0 or not out_bytes:
@@ -952,7 +957,7 @@ def parse_demo(
             try:
                 c4_proc.kill()
                 c4_proc.wait(timeout=5)
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 pass
 
 
@@ -1069,6 +1074,7 @@ def _sample_tick_rows(
     max_end_tick: int,
     tick_step: int,
 ) -> tuple[bool, list[int], list[tuple[int, int, int]], list[int]]:
+    tick_step = max(1, int(tick_step))
     n_rows = len(ticks_col)
     score_tick_lo = max_end_tick if max_end_tick > 0 else -1
     score_tick_hi = max_end_tick + 64 if max_end_tick > 0 else -1

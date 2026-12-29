@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -192,9 +193,14 @@ def _u32_to_i32(val: int) -> int:
 def _normalize_round_lead(val) -> str | int:
     if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
         return PLAYER_LOCK_ROUND_LEAD_AUTO
+    if isinstance(val, bool):
+        return PLAYER_LOCK_ROUND_LEAD_DEFAULT
     try:
-        return max(PLAYER_LOCK_ROUND_LEAD_MIN, min(PLAYER_LOCK_ROUND_LEAD_MAX, int(val)))
-    except (ValueError, TypeError):
+        f = float(val)
+        if not math.isfinite(f):
+            return PLAYER_LOCK_ROUND_LEAD_DEFAULT
+        return max(PLAYER_LOCK_ROUND_LEAD_MIN, min(PLAYER_LOCK_ROUND_LEAD_MAX, int(round(f))))
+    except (ValueError, TypeError, OverflowError):
         return PLAYER_LOCK_ROUND_LEAD_DEFAULT
 
 
@@ -430,7 +436,7 @@ def _resolve_safe_map_asset(rel_path: object, fallback_name: str) -> Path:
 
 
 def _steamid64_to_accountid(sid: str) -> int | None:
-    if not sid or not sid.isascii() or not sid.isdigit():
+    if not isinstance(sid, str) or not sid or not sid.isascii() or not sid.isdigit():
         return None
     accid = int(sid) - STEAMID64_BASE
     return accid if 0 < accid <= 0xFFFFFFFF else None
@@ -475,24 +481,39 @@ def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
             if k in cfg:
                 cfg[k] = v
     for k, (lo, hi, dec) in _OVERLAY_FLOAT_BOUNDS.items():
+        raw_val = cfg.get(k, DEFAULT_OVERLAY_CFG[k])
         try:
-            f = max(lo, min(hi, float(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))))
-        except (ValueError, TypeError):
+            if isinstance(raw_val, bool):
+                raise TypeError("bool is not float")
+            f = float(raw_val)
+            if not math.isfinite(f):
+                raise ValueError("non-finite float")
+            f = max(lo, min(hi, f))
+        except (ValueError, TypeError, OverflowError):
             f = float(DEFAULT_OVERLAY_CFG[k])
         cfg[k] = round(f, dec) if dec is not None else f
     for k, (lo, hi) in _OVERLAY_INT_BOUNDS.items():
+        raw_val = cfg.get(k, DEFAULT_OVERLAY_CFG[k])
         try:
-            cfg[k] = max(lo, min(hi, int(round(float(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))))))
-        except (ValueError, TypeError):
+            if isinstance(raw_val, bool):
+                raise TypeError("bool is not int")
+            f = float(raw_val)
+            if not math.isfinite(f):
+                raise ValueError("non-finite float")
+            cfg[k] = max(lo, min(hi, int(round(f))))
+        except (ValueError, TypeError, OverflowError):
             cfg[k] = int(DEFAULT_OVERLAY_CFG[k])
     for k in _OVERLAY_BOOL_KEYS:
         cfg[k] = bool(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))
     for k, valid in _OVERLAY_STR_ENUMS.items():
         if cfg.get(k) not in valid:
             cfg[k] = DEFAULT_OVERLAY_CFG[k]
+    raw_cid = cfg.get("hud_color", 1)
     try:
-        cid = int(cfg.get("hud_color", 1))
-    except (ValueError, TypeError):
+        if isinstance(raw_cid, bool) or (isinstance(raw_cid, float) and not math.isfinite(raw_cid)):
+            raise ValueError("invalid hud_color")
+        cid = int(raw_cid)
+    except (ValueError, TypeError, OverflowError):
         cid = 1
     cfg["hud_color"] = cid if cid in HUD_COLOR_IDS else 1
     cfg["player_lock_round_lead"] = _normalize_round_lead(
@@ -555,7 +576,11 @@ def save_overlay_cfg_file(cfg: dict) -> None:
     atomic_write_text(CONFIG_PATH, json.dumps(cfg, indent=2))
 
 
-def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list[str]]:
+def validate_overlay_cfg_updates(
+    updates: dict,
+    *,
+    current_cfg: dict | None = None,
+) -> tuple[dict[str, object], list[str]]:
     clean: dict[str, object] = {}
     errors: list[str] = []
     if not isinstance(updates, dict):
@@ -570,15 +595,15 @@ def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list
                 continue
             clean[k] = val
         elif k in _OVERLAY_FLOAT_BOUNDS:
-            if isinstance(val, bool) or not isinstance(val, (int, float)):
-                errors.append(f"'{k}' must be a number.")
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                errors.append(f"'{k}' must be a finite number.")
                 continue
             lo, hi, dec = _OVERLAY_FLOAT_BOUNDS[k]
             f = max(lo, min(hi, float(val)))
             clean[k] = round(f, dec) if dec is not None else f
         elif k in _OVERLAY_INT_BOUNDS:
-            if isinstance(val, bool) or not isinstance(val, (int, float)):
-                errors.append(f"'{k}' must be an integer.")
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                errors.append(f"'{k}' must be a finite integer.")
                 continue
             lo, hi = _OVERLAY_INT_BOUNDS[k]
             clean[k] = max(lo, min(hi, int(round(float(val)))))
@@ -599,7 +624,7 @@ def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list
         elif k == "player_lock_round_lead":
             if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
                 clean[k] = PLAYER_LOCK_ROUND_LEAD_AUTO
-            elif not isinstance(val, bool) and isinstance(val, (int, float)):
+            elif not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val)):
                 clean[k] = max(
                     PLAYER_LOCK_ROUND_LEAD_MIN,
                     min(PLAYER_LOCK_ROUND_LEAD_MAX, int(round(float(val)))),
@@ -620,10 +645,16 @@ def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list
                 errors.append(f"'{k}' must use Ctrl/Alt/Shift for typing keys: {val}")
                 continue
             clean[k] = format_hotkey(*parsed) or val.strip()
-    if (
-        "key_enemies" in clean
-        and "key_settings" in clean
-        and _hotkeys_equal(clean["key_enemies"], clean["key_settings"])
-    ):
-        errors.append("'key_enemies' and 'key_settings' cannot be assigned to the same hotkey.")
+    if "key_enemies" in clean or "key_settings" in clean:
+        if "key_enemies" in clean and "key_settings" in clean:
+            eff_enemies = clean["key_enemies"]
+            eff_settings = clean["key_settings"]
+        elif isinstance(current_cfg, dict):
+            eff_enemies = clean.get("key_enemies", current_cfg.get("key_enemies", DEFAULT_OVERLAY_CFG["key_enemies"]))
+            eff_settings = clean.get("key_settings", current_cfg.get("key_settings", DEFAULT_OVERLAY_CFG["key_settings"]))
+        else:
+            eff_enemies = None
+            eff_settings = None
+        if eff_enemies is not None and eff_settings is not None and _hotkeys_equal(eff_enemies, eff_settings):
+            errors.append("'key_enemies' and 'key_settings' cannot be assigned to the same hotkey.")
     return (clean, errors)

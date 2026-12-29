@@ -773,9 +773,12 @@ class WebOverlayServer:
         }
 
     def _allowed_ws_origin(self, origin: str | None) -> bool:
-        if not origin:
+        if origin is None:
             return True
-        parsed = urllib.parse.urlsplit(origin.strip())
+        stripped = origin.strip()
+        if not stripped:
+            return False
+        parsed = urllib.parse.urlsplit(stripped)
         if parsed.scheme.lower() not in ("http", "https"):
             return False
         if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
@@ -904,7 +907,7 @@ class WebOverlayServer:
                     self._send_http(conn, "403 Forbidden", "text/plain; charset=utf-8", b"Forbidden origin")
                     return
                 ws_key = headers.get("sec-websocket-key", "")
-                if headers.get("upgrade", "").lower() != "websocket" or not ws_key:
+                if headers.get("upgrade", "").lower() != "websocket" or not ws_key or not ws_key.isascii():
                     self._send_http(conn, "400 Bad Request", "text/plain; charset=utf-8", b"WebSocket upgrade required")
                     return
                 with self._cond:

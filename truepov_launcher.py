@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wintypes
 import json
+import math
 import os
 import re
 import secrets
@@ -64,6 +65,7 @@ from truepov_overlay import (
     NetconWorker,
     SyncState,
     TruePovOverlay,
+    _sanitize_map_name,
     atomic_write_text,
     configure_runtime_stability,
     find_cs2_client_rect,
@@ -152,7 +154,7 @@ def _load_presets() -> dict[str, dict]:
         raw = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
-    except Exception:
+    except (OSError, ValueError):
         pass
     return {}
 
@@ -223,7 +225,7 @@ def get_app_version(*, allow_git: bool = True) -> str | None:
             )
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
     return None
 
@@ -734,12 +736,13 @@ class LauncherWindow(QWidget):
         if LAUNCHER_CFG_PATH.exists():
             try:
                 loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
-                self.cfg["insecure"] = bool(loaded.get("insecure", True))
-                self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
-                self.cfg["last_demo_dir"] = str(loaded.get("last_demo_dir", ""))
-                self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
-                self._allow_extra_args = bool(loaded.get("allow_extra_args", False))
-            except Exception:
+                if isinstance(loaded, dict):
+                    self.cfg["insecure"] = bool(loaded.get("insecure", True))
+                    self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
+                    self.cfg["last_demo_dir"] = str(loaded.get("last_demo_dir", ""))
+                    self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
+                    self._allow_extra_args = bool(loaded.get("allow_extra_args", False))
+            except (OSError, ValueError):
                 pass
 
         self._api_token = secrets.token_urlsafe(32)
@@ -1055,6 +1058,8 @@ class LauncherWindow(QWidget):
             self._pending_remote_lock = None
         self._load_gen += 1
         gen = self._load_gen
+        self._watch_gen += 1
+        self._watch_in_progress = False
         self._clear_ready_demo()
         self._ready_input_path = dem_input
         self._last_parse_error = None
@@ -1119,7 +1124,8 @@ class LauncherWindow(QWidget):
         self._ready_cache_json = Path(cache_json_str) if cache_json_str else None
 
         map_name = data["overview"].get("map_name", "?")
-        bg_path = MAPS_DIR / f"{map_name}_bg.jpg"
+        safe_map = _sanitize_map_name(map_name)
+        bg_path = (MAPS_DIR / f"{safe_map}_bg.jpg") if safe_map else None
         mi = data.get("match_info")
         match_line = ""
         if isinstance(mi, dict) and "team1" in mi and "team2" in mi:
@@ -1128,7 +1134,7 @@ class LauncherWindow(QWidget):
         self.drop_banner.set_state(
             data["demo"],
             map_name,
-            bg_path if bg_path.exists() else None,
+            bg_path if (bg_path is not None and bg_path.exists()) else None,
             match_line=match_line,
         )
         self.watch_btn.setEnabled(True)
@@ -1422,7 +1428,7 @@ class LauncherWindow(QWidget):
 
     def _prepare_api_watch(self, payload: dict) -> tuple[int, dict] | dict:
         minimize = bool(payload.get("minimize", False))
-        lock_q = payload.get("lock_player")
+        lock_q = str(payload.get("lock_player") or "").strip() or None
         if self.drop_banner._parsing:
             self._pending_remote_watch = self._make_pending_watch(lock_q, minimize)
             return (200, {"ok": True, "action": "watch", "queued": True})
@@ -1431,7 +1437,7 @@ class LauncherWindow(QWidget):
         if minimize:
             self.showMinimized()
         if lock_q:
-            ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": str(lock_q)})
+            ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": lock_q})
             if not ok_lock:
                 return _api_error(404, err_lock)
         stage, err = self._prepare_watch_stage()
@@ -1507,7 +1513,11 @@ class LauncherWindow(QWidget):
         }
 
     @staticmethod
-    def _validate_settings_payload(payload: dict) -> tuple[dict, dict, tuple[int, dict] | None]:
+    def _validate_settings_payload(
+        payload: dict,
+        *,
+        current_overlay_cfg: dict | None = None,
+    ) -> tuple[dict, dict, tuple[int, dict] | None]:
         if not isinstance(payload, dict):
             return ({}, {}, (400, {"ok": False, "error": "Settings payload must be a JSON object"}))
 
@@ -1549,7 +1559,9 @@ class LauncherWindow(QWidget):
             else:
                 errors.append(f"Unknown launcher setting: {k}")
 
-        clean_overlay, ov_errors = validate_overlay_cfg_updates(overlay_updates)
+        clean_overlay, ov_errors = validate_overlay_cfg_updates(
+            overlay_updates, current_cfg=current_overlay_cfg
+        )
         errors.extend(ov_errors)
         if errors:
             return ({}, {}, _api_validation_error(errors))
@@ -1558,7 +1570,10 @@ class LauncherWindow(QWidget):
     def _apply_settings_payload(
         self, payload: dict, *, allow_unchanged_extra_args: bool = False
     ) -> tuple[int, dict]:
-        clean_launcher, clean_overlay, err = self._validate_settings_payload(payload)
+        cur_ov_cfg = self.overlay.cfg if self.overlay is not None else load_overlay_cfg_file()
+        clean_launcher, clean_overlay, err = self._validate_settings_payload(
+            payload, current_overlay_cfg=cur_ov_cfg
+        )
         if err is not None:
             return err
 
@@ -1875,10 +1890,11 @@ class LauncherWindow(QWidget):
             self.chk_insecure.setChecked(True)
             self.chk_insecure.blockSignals(False)
             self._save_launcher_cfg("insecure", True)
-            self.args_edit.blockSignals(True)
-            self.args_edit.setText("")
-            self.args_edit.blockSignals(False)
-            self._save_launcher_cfg("extra_args", "")
+            if self._allow_extra_args:
+                self.args_edit.blockSignals(True)
+                self.args_edit.setText("")
+                self.args_edit.blockSignals(False)
+                self._save_launcher_cfg("extra_args", "")
         self._emit_settings_changed()
 
     def _build_demo_rounds_payload(self) -> tuple[int, dict]:
@@ -2215,7 +2231,7 @@ class LauncherWindow(QWidget):
                 return _api_error(400, "'round' must be an integer")
             try:
                 r_num = int(raw_r)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return _api_error(400, "'round' must be an integer")
             res = self.overlay.jump_to_round(r_num)
         else:
@@ -2224,7 +2240,7 @@ class LauncherWindow(QWidget):
                 return _api_error(400, "'delta' must be an integer")
             try:
                 delta = int(raw_d)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return _api_error(400, "'delta' must be an integer")
             if delta == 0:
                 return _api_error(400, "'delta' must be non-zero")
@@ -2277,7 +2293,7 @@ class LauncherWindow(QWidget):
                 return _api_error(400, "'kill' must be an integer")
             try:
                 k_num = int(raw_k)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return _api_error(400, "'kill' must be an integer")
             res = self.overlay.jump_to_locked_kill(k_num)
         else:
@@ -2286,7 +2302,7 @@ class LauncherWindow(QWidget):
                 return _api_error(400, "'delta' must be an integer")
             try:
                 delta = int(raw_d)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return _api_error(400, "'delta' must be an integer")
             if delta == 0:
                 return _api_error(400, "'delta' must be non-zero")
@@ -2308,7 +2324,7 @@ class LauncherWindow(QWidget):
             return _api_error(400, "'tick' must be an integer")
         try:
             tick = int(raw_tick)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return _api_error(400, "'tick' must be an integer")
         if tick < 1:
             return _api_error(400, "'tick' must be >= 1")
@@ -2334,10 +2350,15 @@ class LauncherWindow(QWidget):
         )
 
     def _ctl_timescale(self, action: str, payload: dict) -> tuple[int, dict]:
+        raw_val = payload.get("value")
+        if isinstance(raw_val, bool):
+            return _api_error(400, "'value' must be a finite number")
         try:
-            val = float(payload["value"])
-        except (KeyError, TypeError, ValueError):
-            return _api_error(400, "'value' must be a number")
+            val = float(raw_val)
+        except (TypeError, ValueError):
+            return _api_error(400, "'value' must be a finite number")
+        if not math.isfinite(val):
+            return _api_error(400, "'value' must be a finite number")
         clamped = max(0.1, min(10.0, val))
         if not self.netcon.send_cmd(f"demo_timescale {clamped:g}"):
             return _api_error(409, _NETCON_DISCONNECTED_MSG)
@@ -2393,6 +2414,8 @@ class LauncherWindow(QWidget):
             if self.overlay.resolve_player(q) is None:
                 return _api_error(404, f"Player not found: {q}")
 
+        if "clear_mixer" in payload and not isinstance(payload["clear_mixer"], bool):
+            return _api_error(400, "'clear_mixer' must be a boolean")
         if payload.get("clear_mixer"):
             self.overlay.clear_voice_mixer()
         for q, m, s in player_ops:
@@ -2510,7 +2533,7 @@ class LauncherWindow(QWidget):
                 existing = json.loads(API_INFO_PATH.read_text(encoding="utf-8"))
                 if isinstance(existing, dict) and existing.get("pid") == os.getpid():
                     API_INFO_PATH.unlink()
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     def closeEvent(self, event):
@@ -2548,7 +2571,7 @@ def _send_control_request(api_url: str, token: str, payload: dict) -> tuple[bool
             body = json.loads(e.read().decode("utf-8", errors="replace"))
             if isinstance(body, dict) and body.get("error"):
                 err_msg = f"HTTP {e.code}: {body['error']}"
-        except Exception:
+        except (OSError, ValueError):
             pass
         return (False, int(e.code), err_msg)
     except Exception as e:
@@ -2576,7 +2599,7 @@ def _forward_to_running_instance(
             info = json.loads(API_INFO_PATH.read_text(encoding="utf-8"))
             if isinstance(info, dict) and info.get("api_url"):
                 api_url = str(info["api_url"])
-    except Exception:
+    except (OSError, ValueError):
         pass
 
     actions: list[dict] = []

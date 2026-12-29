@@ -9,7 +9,7 @@ from collections import deque
 from pathlib import Path
 from typing import Literal, assert_never
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -29,10 +29,8 @@ from truepov.config import (
     C4_DECAY_SEC,
     DEATH_SKIP_FADE_IN_SEC,
     DEATH_X_DECAY_SEC,
-    DEATH_X_DYING_FADE_SEC,
     DEFAULT_HUD_LAYOUT_CFG,
     DEFAULT_OVERLAY_CFG,
-    ELEV_ARROW_THRESHOLD,
     HALFTIME_MIN_GAP_SEC,
     HALFTIME_MIN_REMAINING_SEC,
     HALFTIME_MIN_SWAP_GAP_SEC,
@@ -43,7 +41,6 @@ from truepov.config import (
     HALFTIME_SKIP_GRACE_SEC,
     HOTKEY_ENEMIES,
     HOTKEY_SETTINGS,
-    HUD_FONT_FAMILIES,
     MAPS_DIR,
     MOD_ALT,
     MOD_CONTROL,
@@ -64,9 +61,7 @@ from truepov.config import (
     PLAYER_LOCK_ROUND_LEAD_MAX,
     PLAYER_LOCK_ROUND_LEAD_VOICE_PRE_SEC,
     PLAYER_LOCK_SAVE_SKIP_DEFAULT,
-    POV_CONE_FOV_DEG,
     Q_DECAY_SEC,
-    RADAR_FLOOR_FADE_SEC,
     SAVE_SKIP_COUNTDOWN_SEC,
     SAVE_SKIP_FADE_IN_SEC,
     SAVE_SKIP_GRACE_SEC,
@@ -117,7 +112,6 @@ from truepov.config import (
 )
 from truepov.http_server import start_gsi_server
 from truepov.hud_widgets import (
-    CS_COLORS,
     HUD_COLOR_BY_ID,
     HUD_PLAYER_COLORS,
     HUD_TEAM_COLORS,
@@ -158,7 +152,6 @@ from truepov.netcon import (
 )
 from truepov.radar_painter import (
     _build_radar_mipmaps,
-    _pick_radar_mipmap,
     draw_c4_pack,
     draw_chevron,
     draw_elev_arrow,
@@ -444,9 +437,15 @@ class TruePovOverlay(QWidget):
 
     @_lock_death_delay.setter
     def _lock_death_delay(self, value: float) -> None:
+        try:
+            f = float(value)
+            if not math.isfinite(f):
+                return
+        except (TypeError, ValueError):
+            return
         clamped = max(
             PLAYER_LOCK_DEATH_DELAY_MIN,
-            min(PLAYER_LOCK_DEATH_DELAY_MAX, int(round(float(value)))),
+            min(PLAYER_LOCK_DEATH_DELAY_MAX, int(round(f))),
         )
         self.cfg["player_lock_delay"] = clamped
 
@@ -3594,7 +3593,7 @@ class TruePovOverlay(QWidget):
         return pl
 
     def apply_settings(self, updates: dict) -> tuple[dict[str, object], list[str]]:
-        clean, errors = validate_overlay_cfg_updates(updates)
+        clean, errors = validate_overlay_cfg_updates(updates, current_cfg=self.cfg)
         if errors:
             return ({}, errors)
         if not clean:
