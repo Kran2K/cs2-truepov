@@ -376,13 +376,13 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         p_obj: dict,
         prev_poses: dict[str, tuple[float, float, float, float]],
         pose_map: dict[str, tuple[float, float, float, float]],
-        obs_slots: dict[str, int],
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
     ) -> None:
         slot_raw = p_obj.get("observer_slot")
-        if slot_raw is not None and not isinstance(slot_raw, bool) and sid_s not in obs_slots:
+        if slot_raw is not None and not isinstance(slot_raw, bool) and sid_s not in observer_slots:
             try:
-                obs_slots[sid_s] = int(slot_raw)
+                observer_slots[sid_s] = int(slot_raw)
             except (TypeError, ValueError, OverflowError):
                 pass
         pname_raw = p_obj.get("name")
@@ -459,18 +459,18 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             prev_poses = self.sync_state.gsi_live_poses
             raw_allp = payload.get("allplayers")
             allp = raw_allp if isinstance(raw_allp, dict) else {}
-            obs_slots: dict[str, int] = {}
+            observer_slots: dict[str, int] = {}
             p_names: dict[str, str] = {}
             for p_sid, p_obj in allp.items():
                 if not isinstance(p_obj, dict):
                     continue
-                self._ingest_player(str(p_sid), p_obj, prev_poses, pose_map, obs_slots, p_names)
+                self._ingest_player(str(p_sid), p_obj, prev_poses, pose_map, observer_slots, p_names)
 
             if sid is not None:
-                self._ingest_player(str(sid), player, prev_poses, pose_map, obs_slots, p_names)
+                self._ingest_player(str(sid), player, prev_poses, pose_map, observer_slots, p_names)
 
-            if obs_slots:
-                self.sync_state.gsi_observer_slots = obs_slots
+            if observer_slots:
+                self.sync_state.gsi_observer_slots = observer_slots
             if p_names:
                 self.sync_state.gsi_player_names = p_names
 

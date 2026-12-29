@@ -415,7 +415,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
 <div class="wrap">
   <header>
     <h1>TruePOV Browser Source</h1>
-    <span class="sub">Select layers to build an OBS Browser Source URL</span>
+    <span class="sub">Select layers to build a web overlay URL</span>
   </header>
 
   <section class="card">
@@ -437,7 +437,7 @@ _WEB_OVERLAY_SETUP_HTML = ("""<!DOCTYPE html>
       <input id="url-out" class="url-input" type="text" readonly>
       <button id="copy-btn" class="btn btn-primary" type="button">Copy URL</button>
     </div>
-    <p class="hint">Match your CS2 resolution in OBS Browser Source. Background is transparent.</p>
+    <p class="hint">Match your CS2 resolution in your browser source. Background is transparent.</p>
   </section>
 
   <section class="card">

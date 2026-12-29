@@ -68,10 +68,10 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     ov._hud_paint_sigs = {}
     ov._web_overlay_layer_sigs = {}
     ov._last_frame_floor = -1
-    ov._tv_live_samples = deque(maxlen=15)
-    ov._tv_step_buf = []
-    ov._tv_live_lead = None
-    ov._tv_detected_on = None
+    ov._trueview_live_samples = deque(maxlen=15)
+    ov._trueview_step_buf = []
+    ov._trueview_live_lead = None
+    ov._trueview_detected_on = None
     ov._lock_enabled = False
     ov._lock_target_sid = ""
     ov._lock_target_idx = None
@@ -200,7 +200,7 @@ class LockAndSyncBugTests(unittest.TestCase):
         ov._lock_pending_target_tick = 1100
         ov._lock_jump_cooldown_until = 0.0
         ov._exact_tick = 1200.0
-        ov._update_halftime_skip(now=100.0, gsi_ok=True, activity="playing", obs_slots={}, p_names={})
+        ov._update_halftime_skip(now=100.0, gsi_ok=True, activity="playing", observer_slots={}, p_names={})
         self.assertTrue(ov.netcon.send_cmd.called)
 
     def test_jump_round_and_kill_zero_delta_is_noop(self):
@@ -219,8 +219,8 @@ class LockAndSyncBugTests(unittest.TestCase):
         ov = _make_stub_overlay(netcon_ok=True)
         sid = ov.players[0]["steamid"]
         ov._update_trueview_live_lead(150.0, {sid: (math.nan, 0.0, 0.0, 0.0)}, sid)
-        self.assertIsNone(ov._tv_live_lead)
-        self.assertEqual(len(ov._tv_live_samples), 0)
+        self.assertIsNone(ov._trueview_live_lead)
+        self.assertEqual(len(ov._trueview_live_samples), 0)
 
     def test_c4_timeline_keeps_freezetime_spawn_and_clears_defused_fallback(self):
         ov = _make_stub_overlay(netcon_ok=True)

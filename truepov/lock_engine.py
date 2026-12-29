@@ -477,7 +477,7 @@ class PlayerLockMixin:
         self,
         target_tick: int,
         now: float | None = None,
-        obs_slots: dict[str, int] | None = None,
+        observer_slots: dict[str, int] | None = None,
         p_names: dict[str, str] | None = None,
     ) -> bool:
         if now is None:
@@ -485,17 +485,17 @@ class PlayerLockMixin:
         tick_i = max(1, int(target_tick))
         cmds = [f"demo_gototick {tick_i}", "demo_resume"]
         if self._lock_enabled and self._lock_target_idx is not None:
-            if obs_slots is None or p_names is None:
+            if observer_slots is None or p_names is None:
                 with self.sync_state.lock:
-                    if obs_slots is None:
-                        obs_slots = dict(self.sync_state.gsi_observer_slots)
+                    if observer_slots is None:
+                        observer_slots = dict(self.sync_state.gsi_observer_slots)
                     if p_names is None:
                         p_names = dict(self.sync_state.gsi_player_names)
             cmds.extend(
                 self._build_spec_commands(
                     self._lock_target_sid,
                     self._lock_target_name,
-                    obs_slots,
+                    observer_slots,
                     p_names,
                     attempt=0,
                     lock_accid=self._lock_target_accid,
@@ -728,12 +728,12 @@ class PlayerLockMixin:
                 self._refresh_hud_overlays(force=True)
                 self.update()
                 with self.sync_state.lock:
-                    obs_slots = dict(self.sync_state.gsi_observer_slots)
+                    observer_slots = dict(self.sync_state.gsi_observer_slots)
                     p_names = dict(self.sync_state.gsi_player_names)
                 cmds = self._build_spec_commands(
                     self._lock_target_sid,
                     self._lock_target_name,
-                    obs_slots,
+                    observer_slots,
                     p_names,
                     attempt=0,
                     lock_accid=self._lock_target_accid,
@@ -749,17 +749,17 @@ class PlayerLockMixin:
         self,
         target_sid: str,
         target_name: str,
-        obs_slots: dict[str, int],
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
         attempt: int,
     ) -> str:
-        return build_spec_cmd_for(target_sid, target_name, obs_slots, p_names, attempt)
+        return build_spec_cmd_for(target_sid, target_name, observer_slots, p_names, attempt)
 
     def _build_spec_commands(
         self,
         target_sid: str,
         target_name: str,
-        obs_slots: dict[str, int],
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
         attempt: int = 0,
         *,
@@ -769,15 +769,15 @@ class PlayerLockMixin:
         return build_spec_commands(
             target_sid,
             target_name,
-            obs_slots,
+            observer_slots,
             p_names,
             attempt,
             lock_accid=lock_accid,
             force_lock_zero=force_lock_zero,
         )
 
-    def _build_spec_player_cmd(self, obs_slots: dict[str, int], p_names: dict[str, str], attempt: int) -> str:
-        return self._build_spec_cmd_for(self._lock_target_sid, self._lock_target_name, obs_slots, p_names, attempt)
+    def _build_spec_player_cmd(self, observer_slots: dict[str, int], p_names: dict[str, str], attempt: int) -> str:
+        return self._build_spec_cmd_for(self._lock_target_sid, self._lock_target_name, observer_slots, p_names, attempt)
 
     def _pick_alive_teammate(
         self,
@@ -824,8 +824,8 @@ class PlayerLockMixin:
         fi: int,
         pov_team: int,
         priority_sids: list[str],
-        obs_sid: str,
-        obs_slots: dict[str, int],
+        observed_sid: str,
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
         only_if_enemy: bool = False,
     ):
@@ -833,16 +833,16 @@ class PlayerLockMixin:
         if picked is None:
             self._lock_final_spec_sid = ""
             return
-        if only_if_enemy and not self._is_enemy_sid(obs_sid, fi, pov_team):
+        if only_if_enemy and not self._is_enemy_sid(observed_sid, fi, pov_team):
             return
         tm_sid, tm_accid, tm_name = picked
         self._lock_final_spec_sid = tm_sid
-        if obs_sid != tm_sid:
+        if observed_sid != tm_sid:
             if now - self._lock_last_enforce_ts >= 0.15:
                 cmds = self._build_spec_commands(
                     tm_sid,
                     tm_name,
-                    obs_slots,
+                    observer_slots,
                     p_names,
                     attempt=self._lock_final_spec_attempt,
                     lock_accid=tm_accid,
@@ -960,7 +960,7 @@ class PlayerLockMixin:
         self,
         target_tick: int,
         now: float,
-        obs_slots: dict[str, int],
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
         in_freeze_lead: bool = False,
     ) -> bool:
@@ -973,7 +973,7 @@ class PlayerLockMixin:
                 or in_freeze_lead
             ):
                 return False
-        if not self._jump_locked_to(target_tick, now, obs_slots, p_names):
+        if not self._jump_locked_to(target_tick, now, observer_slots, p_names):
             return False
         if is_retry:
             self._lock_auto_jump_retries += 1
@@ -1017,8 +1017,8 @@ class PlayerLockMixin:
         now: float,
         gsi_ok: bool,
         activity: str,
-        obs_sid: str,
-        obs_slots: dict[str, int],
+        observed_sid: str,
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
         gsi_phase: str = "",
         gsi_phase_ends_in: float = -1.0,
@@ -1032,12 +1032,12 @@ class PlayerLockMixin:
 
         if target_alive_now and not self.calib_mode:
             self._lock_final_spec_sid = ""
-            if obs_sid != self._lock_target_sid:
+            if observed_sid != self._lock_target_sid:
                 if now - self._lock_last_enforce_ts >= 0.12:
                     cmds = self._build_spec_commands(
                         self._lock_target_sid,
                         self._lock_target_name,
-                        obs_slots,
+                        observer_slots,
                         p_names,
                         attempt=self._lock_spec_attempt,
                         lock_accid=self._lock_target_accid if self._lock_spec_attempt == 0 else None,
@@ -1156,8 +1156,8 @@ class PlayerLockMixin:
                             fi,
                             fin["pov_team"],
                             fin["priority_sids"],
-                            obs_sid,
-                            obs_slots,
+                            observed_sid,
+                            observer_slots,
                             p_names,
                             only_if_enemy=only_if_enemy,
                         )
@@ -1177,7 +1177,7 @@ class PlayerLockMixin:
 
         if jump_target is not None:
             in_lead = jump_target_ri is not None and _in_freeze_lead(jump_target_ri, 2.0)
-            self._trigger_auto_jump(jump_target, now, obs_slots, p_names, in_freeze_lead=in_lead)
+            self._trigger_auto_jump(jump_target, now, observer_slots, p_names, in_freeze_lead=in_lead)
 
     def _get_active_death_skip(self) -> DeathSkip | None:
         if (
@@ -1444,7 +1444,7 @@ class PlayerLockMixin:
         now: float,
         gsi_ok: bool,
         activity: str,
-        obs_slots: dict[str, int],
+        observer_slots: dict[str, int],
         p_names: dict[str, str],
     ):
         if (
@@ -1472,7 +1472,7 @@ class PlayerLockMixin:
             dest_t = self._round_entry_tick(ri + 1)
             if (dest_t - cur_tick) <= 128:
                 continue
-            self._trigger_auto_jump(dest_t, now, obs_slots, p_names)
+            self._trigger_auto_jump(dest_t, now, observer_slots, p_names)
             return
 
     def cancel_save_skip_now(self):

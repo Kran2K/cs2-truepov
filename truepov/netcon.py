@@ -20,12 +20,12 @@ def sanitize_spec_name(name: str) -> str:
 def build_spec_cmd_for(
     target_sid: str,
     target_name: str,
-    obs_slots: dict[str, int],
+    observer_slots: dict[str, int],
     p_names: dict[str, str],
     attempt: int,
 ) -> str:
     cname = sanitize_spec_name(p_names.get(target_sid, "")) or sanitize_spec_name(target_name)
-    slot = obs_slots.get(target_sid)
+    slot = observer_slots.get(target_sid)
     strat = attempt % 3
     if strat == 0 or slot is None:
         if cname:
@@ -41,14 +41,14 @@ def build_spec_cmd_for(
 def build_spec_commands(
     target_sid: str,
     target_name: str,
-    obs_slots: dict[str, int],
+    observer_slots: dict[str, int],
     p_names: dict[str, str],
     attempt: int = 0,
     *,
     lock_accid: int | None = None,
     force_lock_zero: bool = False,
 ) -> list[str]:
-    spec_cmd = build_spec_cmd_for(target_sid, target_name, obs_slots, p_names, attempt)
+    spec_cmd = build_spec_cmd_for(target_sid, target_name, observer_slots, p_names, attempt)
     cmds = ["spec_autodirector 0"]
     if lock_accid is not None:
         cmds.append(f"spec_lock_to_accountid {lock_accid}")

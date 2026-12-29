@@ -2129,14 +2129,14 @@ class LauncherWindow(QWidget):
         cmd = "demo_pause" if action == "pause" else "demo_resume"
         if not self.netcon.send_cmd(cmd):
             return _api_error(409, _NETCON_DISCONNECTED_MSG)
-        ov = self.overlay
-        r_info = ov.current_round_info() if ov is not None else None
+        overlay = self.overlay
+        r_info = overlay.current_round_info() if overlay is not None else None
         return (
             200,
             {
                 "ok": True,
                 "action": action,
-                "tick": int(round(ov._exact_tick)) if ov is not None else None,
+                "tick": int(round(overlay._exact_tick)) if overlay is not None else None,
                 "round": r_info[0] if r_info else None,
             },
         )

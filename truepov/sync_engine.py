@@ -119,19 +119,19 @@ class SyncEngineMixin:
                 self.c4_per_frame[fi] = (last_state, last_xyz[0], last_xyz[1], last_xyz[2], last_carrier, ())
 
     def _reset_trueview_live_state(self, *, clear_detected: bool = False):
-        self._tv_live_samples.clear()
-        self._tv_step_buf.clear()
-        self._tv_live_lead = None
+        self._trueview_live_samples.clear()
+        self._trueview_step_buf.clear()
+        self._trueview_live_lead = None
         if clear_detected:
-            self._tv_detected_on = None
+            self._trueview_detected_on = None
 
     def _update_trueview_live_lead(
         self,
         world_tick: float,
         gsi_poses: dict[str, tuple[float, float, float, float]],
-        obs_sid: str,
+        observed_sid: str,
     ):
-        pov_pose = gsi_poses.get(obs_sid)
+        pov_pose = gsi_poses.get(observed_sid)
         if pov_pose is None or not self._frame_ticks:
             return
         gx, gy = float(pov_pose[0]), float(pov_pose[1])
@@ -185,30 +185,30 @@ class SyncEngineMixin:
             return
         sample = max(0.0, raw_delta)
 
-        if self._tv_live_lead is not None and abs(sample - self._tv_live_lead) > TRUEVIEW_LIVE_SNAP_DELTA:
-            self._tv_step_buf.append(sample)
-            if len(self._tv_step_buf) > TRUEVIEW_LIVE_SNAP_SAMPLES:
-                del self._tv_step_buf[:-TRUEVIEW_LIVE_SNAP_SAMPLES]
+        if self._trueview_live_lead is not None and abs(sample - self._trueview_live_lead) > TRUEVIEW_LIVE_SNAP_DELTA:
+            self._trueview_step_buf.append(sample)
+            if len(self._trueview_step_buf) > TRUEVIEW_LIVE_SNAP_SAMPLES:
+                del self._trueview_step_buf[:-TRUEVIEW_LIVE_SNAP_SAMPLES]
             if (
-                len(self._tv_step_buf) >= TRUEVIEW_LIVE_SNAP_SAMPLES
-                and (max(self._tv_step_buf) - min(self._tv_step_buf)) <= TRUEVIEW_LIVE_SNAP_SPREAD
+                len(self._trueview_step_buf) >= TRUEVIEW_LIVE_SNAP_SAMPLES
+                and (max(self._trueview_step_buf) - min(self._trueview_step_buf)) <= TRUEVIEW_LIVE_SNAP_SPREAD
             ):
-                self._tv_live_samples.clear()
-                self._tv_live_samples.extend(self._tv_step_buf)
-                self._tv_step_buf.clear()
+                self._trueview_live_samples.clear()
+                self._trueview_live_samples.extend(self._trueview_step_buf)
+                self._trueview_step_buf.clear()
             else:
                 return
         else:
-            self._tv_step_buf.clear()
-            self._tv_live_samples.append(sample)
+            self._trueview_step_buf.clear()
+            self._trueview_live_samples.append(sample)
 
-        ordered = sorted(self._tv_live_samples)
+        ordered = sorted(self._trueview_live_samples)
         mid = len(ordered) // 2
         med = ordered[mid] if (len(ordered) % 2 == 1) else (ordered[mid - 1] + ordered[mid]) * 0.5
         if med < TRUEVIEW_LIVE_ZERO_SNAP:
             med = 0.0
-        self._tv_live_lead = med
-        self._tv_detected_on = med > 0.0
+        self._trueview_live_lead = med
+        self._trueview_detected_on = med > 0.0
 
     def _match_tick_from_gsi(
         self,
@@ -545,18 +545,18 @@ class SyncEngineMixin:
         gsi_phase_ends_in: float = -1.0,
         gsi_phase_fresh: bool = False,
         pos_change_ts: float = 0.0,
-        obs_sid: str = "",
+        observed_sid: str = "",
     ):
         pos_updated = False
         if pos_seq != self._last_pos_seq:
             self._last_pos_seq = pos_seq
-            obs_idx = self.sid_to_idx.get(obs_sid) if obs_sid else self.pov_idx
+            observed_idx = self.sid_to_idx.get(observed_sid) if observed_sid else self.pov_idx
             matched, match_err, used_others_only = self._match_tick_from_gsi(
                 gsi_live,
                 gsi_phase,
                 gsi_phase_ends_in,
                 gsi_phase_fresh,
-                exclude_idx=obs_idx,
+                exclude_idx=observed_idx,
             )
             if matched is not None:
                 anchor_ts = (
@@ -565,8 +565,8 @@ class SyncEngineMixin:
                     else now
                 )
                 new_tick = self._frame_to_tick(matched)
-                if used_others_only and match_err < 12.0 and obs_idx == self.pov_idx and obs_sid:
-                    self._update_trueview_live_lead(new_tick, gsi_live, obs_sid)
+                if used_others_only and match_err < 12.0 and observed_idx == self.pov_idx and observed_sid:
+                    self._update_trueview_live_lead(new_tick, gsi_live, observed_sid)
                 dt_wall = (anchor_ts - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
                 tick_diff = new_tick - self._anchor_tick
                 if 0.0 < tick_diff <= 32.0:
@@ -625,9 +625,9 @@ class SyncEngineMixin:
         if self._is_preview or not bool(self.cfg.get("trueview_sync", TRUEVIEW_SYNC_DEFAULT)):
             return (0.0, None, "off")
         ping = self._player_pings.get(self.pov_idx)
-        if self._tv_live_lead is not None:
-            return (self._tv_live_lead, ping, "live")
-        if self._tv_detected_on is False:
+        if self._trueview_live_lead is not None:
+            return (self._trueview_live_lead, ping, "live")
+        if self._trueview_detected_on is False:
             return (0.0, ping, "live")
         eff_ping = ping if ping is not None else TRUEVIEW_FALLBACK_PING_MS
         est = max(0.0, min(TRUEVIEW_MAX_LEAD_TICKS, eff_ping * self.tickrate / 1000.0 + TRUEVIEW_INTERP_BASE_TICKS))
@@ -705,9 +705,9 @@ class SyncEngineMixin:
                 out.append(p1)
             copied = True
 
-        tv_lead, _, _ = self._trueview_pov_lead_ticks()
-        if tv_lead > 1e-4 and self._frame_ticks:
-            pov_rt = max(float(self._frame_ticks[0]), min(float(self._frame_ticks[-1]), rt + tv_lead))
+        trueview_lead, _, _ = self._trueview_pov_lead_ticks()
+        if trueview_lead > 1e-4 and self._frame_ticks:
+            pov_rt = max(float(self._frame_ticks[0]), min(float(self._frame_ticks[-1]), rt + trueview_lead))
             pov_pose = self._interp_player_pose_at(pov_rt, self.pov_idx)
             if pov_pose is not None:
                 for i, p in enumerate(out):

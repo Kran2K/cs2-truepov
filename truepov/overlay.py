@@ -145,10 +145,10 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._menu_clear_streak = 0
         self._demo_render_tick: float = 0.0
         self._demo_render_ts: float = 0.0
-        self._tv_live_samples: deque[float] = deque(maxlen=TRUEVIEW_LIVE_WINDOW)
-        self._tv_step_buf: list[float] = []
-        self._tv_live_lead: float | None = None
-        self._tv_detected_on: bool | None = None
+        self._trueview_live_samples: deque[float] = deque(maxlen=TRUEVIEW_LIVE_WINDOW)
+        self._trueview_step_buf: list[float] = []
+        self._trueview_live_lead: float | None = None
+        self._trueview_detected_on: bool | None = None
         self._ticks_per_frame: float = 1.0
         self._display_hz: float = 120.0
         self._last_hz_check_ts: float = 0.0
@@ -781,8 +781,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
 
         render_tick = self._render_tick()
         display_tick = int(round(render_tick))
-        tv_lead, _, _ = self._trueview_pov_lead_ticks()
-        pov_render_tick = render_tick + tv_lead
+        trueview_lead, _, _ = self._trueview_pov_lead_ticks()
+        pov_render_tick = render_tick + trueview_lead
         if self._frame_ticks:
             pov_render_tick = max(float(self._frame_ticks[0]), min(float(self._frame_ticks[-1]), pov_render_tick))
         pov_display_tick = int(round(pov_render_tick))
@@ -1061,7 +1061,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._radar_web_capture_pending = False
         self._radar_web_captured_rgba = None
 
-    def _update_pov_from_lock_or_obs(self, obs_sid: str):
+    def _update_pov_from_lock_or_observer(self, observed_sid: str):
         if self._lock_enabled and self._lock_target_idx is not None:
             desired_pov = (
                 self.sid_to_idx[self._lock_final_spec_sid]
@@ -1072,8 +1072,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.pov_idx = desired_pov
                 self._last_frame_floor = -1
                 self._reset_trueview_live_state(clear_detected=False)
-        elif obs_sid and obs_sid in self.sid_to_idx:
-            new_pov = self.sid_to_idx[obs_sid]
+        elif observed_sid and observed_sid in self.sid_to_idx:
+            new_pov = self.sid_to_idx[observed_sid]
             if new_pov != self.pov_idx:
                 self.pov_idx = new_pov
                 self._last_frame_floor = -1
@@ -1107,7 +1107,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         with self.sync_state.lock:
             gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
             activity = self.sync_state.activity
-            obs_sid = self.sync_state.observed_steamid
+            observed_sid = self.sync_state.observed_steamid
             gsi_live = self.sync_state.gsi_live_poses
             pos_seq = self.sync_state.gsi_pos_seq
             pos_change_ts = self.sync_state.gsi_last_change_ts
@@ -1117,7 +1117,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             gsi_phase = self.sync_state.gsi_phase
             gsi_phase_ends_in = self.sync_state.gsi_phase_ends_in
             gsi_phase_ts = self.sync_state.gsi_phase_ts
-            obs_slots = dict(self.sync_state.gsi_observer_slots)
+            observer_slots = dict(self.sync_state.gsi_observer_slots)
             p_names = dict(self.sync_state.gsi_player_names)
             netcon_ok = self.sync_state.netcon_connected
         gsi_phase_fresh = bool(gsi_ok and gsi_phase_ts > 0.0 and (now - gsi_phase_ts) < 1.5)
@@ -1126,7 +1126,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         just_entered_demo = (gsi_ok and not in_menu) and self._last_voice_in_menu
         self._last_voice_netcon = netcon_ok
         self._last_voice_in_menu = in_menu or not gsi_ok
-        self._voice_spectating_player = bool(self._lock_enabled or not gsi_ok or (obs_sid and obs_sid in self.sid_to_idx))
+        self._voice_spectating_player = bool(self._lock_enabled or not gsi_ok or (observed_sid and observed_sid in self.sid_to_idx))
 
         self._cs2_foreground = bool(cs_rect and cs_rect[4])
         has_web_clients = bool(self.web_overlay_server is not None and self.web_overlay_server.has_clients())
@@ -1149,7 +1149,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             if not should_show_desktop and not should_show_web:
                 self._clear_web_overlay_state(has_web_clients)
                 if gsi_ok and not in_menu:
-                    self._update_pov_from_lock_or_obs(obs_sid)
+                    self._update_pov_from_lock_or_observer(observed_sid)
                     if gsi_live:
                         self._sync_tick_from_gsi(
                             now,
@@ -1162,7 +1162,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                             gsi_phase_ends_in,
                             gsi_phase_fresh,
                             pos_change_ts,
-                            obs_sid,
+                            observed_sid,
                         )
                     self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
                 else:
@@ -1209,7 +1209,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     elif not child.is_enabled() and child.isVisible():
                         child.hide()
 
-        self._update_pov_from_lock_or_obs(obs_sid)
+        self._update_pov_from_lock_or_observer(observed_sid)
 
         if gsi_ok and gsi_live:
             self._sync_tick_from_gsi(
@@ -1223,7 +1223,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 gsi_phase_ends_in,
                 gsi_phase_fresh,
                 pos_change_ts,
-                obs_sid,
+                observed_sid,
             )
 
         prev_rt = self._demo_render_ts
@@ -1258,14 +1258,14 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             now,
             gsi_ok,
             activity,
-            obs_sid,
-            obs_slots,
+            observed_sid,
+            observer_slots,
             p_names,
             gsi_phase,
             gsi_phase_ends_in,
             gsi_phase_fresh,
         )
-        self._update_halftime_skip(now, gsi_ok, activity, obs_slots, p_names)
+        self._update_halftime_skip(now, gsi_ok, activity, observer_slots, p_names)
         if self.calib_mode:
             self.settings_win.refresh_info()
             self.settings_win.refresh_voice_ui()
@@ -1721,13 +1721,13 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         paint_radar(self, painter)
 
 
-def _load_map_pixmaps(ov: dict, map_name: str) -> tuple[QPixmap, QPixmap | None, Path]:
+def _load_map_pixmaps(overview: dict, map_name: str) -> tuple[QPixmap, QPixmap | None, Path]:
     safe_name = _sanitize_map_name(map_name) or "unknown"
-    img_path = _resolve_safe_map_asset(ov.get("image"), f"{safe_name}_radar.png")
+    img_path = _resolve_safe_map_asset(overview.get("image"), f"{safe_name}_radar.png")
     pixmap = QPixmap(str(img_path))
 
     lower_pixmap = None
-    lower_path = _resolve_safe_map_asset(ov.get("lower_image"), f"{safe_name}_lower_radar.png")
+    lower_path = _resolve_safe_map_asset(overview.get("lower_image"), f"{safe_name}_lower_radar.png")
     if lower_path.exists():
         lp = QPixmap(str(lower_path))
         if not lp.isNull():
@@ -1737,16 +1737,16 @@ def _load_map_pixmaps(ov: dict, map_name: str) -> tuple[QPixmap, QPixmap | None,
 
 def load_overlay_assets(source: Path | dict):
     data = source if isinstance(source, dict) else json.loads(source.read_text(encoding="utf-8"))
-    ov = data["overview"]
-    map_name = ov.get("map_name", "de_cache")
-    pixmap, lower_pixmap, img_path = _load_map_pixmaps(ov, map_name)
+    overview = data["overview"]
+    map_name = overview.get("map_name", "de_cache")
+    pixmap, lower_pixmap, img_path = _load_map_pixmaps(overview, map_name)
     if pixmap.isNull():
         raise RuntimeError(f"Failed to load radar image: {img_path}")
     return data, pixmap, lower_pixmap
 
 
 def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
-    ov: dict | None = None
+    overview: dict | None = None
     pixmap: QPixmap | None = None
     lower_pixmap: QPixmap | None = None
 
@@ -1766,16 +1766,16 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
             pm, lpm, _ = _load_map_pixmaps(loaded, map_name)
             if pm.isNull():
                 continue
-            ov = dict(loaded)
-            ov.setdefault("map_name", map_name)
+            overview = dict(loaded)
+            overview.setdefault("map_name", map_name)
             pixmap = pm
             lower_pixmap = lpm
             break
         except Exception:
             continue
 
-    if ov is None or pixmap is None:
-        ov = {
+    if overview is None or pixmap is None:
+        overview = {
             "map_name": "preview",
             "pos_x": -2560.0,
             "pos_y": 2560.0,
@@ -1785,10 +1785,10 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
         pixmap = QPixmap(1024, 1024)
         pixmap.fill(QColor(22, 26, 32))
 
-    pos_x = float(ov.get("pos_x", -2560.0))
-    pos_y = float(ov.get("pos_y", 2560.0))
-    scale = float(ov.get("scale", 5.0))
-    bombs = ov.get("bombs") or {}
+    pos_x = float(overview.get("pos_x", -2560.0))
+    pos_y = float(overview.get("pos_y", 2560.0))
+    scale = float(overview.get("scale", 5.0))
+    bombs = overview.get("bombs") or {}
     a_frac = bombs.get("A") or [0.54, 0.76]
     ax = float(a_frac[0]) * 1024.0
     ay = float(a_frac[1]) * 1024.0
@@ -1824,7 +1824,7 @@ def load_preview_overlay_assets() -> tuple[dict, QPixmap, QPixmap | None]:
         "demo": "Preview",
         "is_preview": True,
         "tickrate": 64,
-        "overview": ov,
+        "overview": overview,
         "players": [],
         "frames": [
             [20, 0, frame0_players],
@@ -1889,14 +1889,14 @@ def main():
         with sync_state.lock:
             gsi = sync_state.gsi_connected
             nc = sync_state.netcon_connected
-            obs = sync_state.observed_steamid
+            observed_sid = sync_state.observed_steamid
             rd = sync_state.round_num
         f_cur = int(overlay.exact_frame)
         t_cur = overlay.frames[f_cur][0] if overlay.frames else 0
-        state_tup = (gsi, nc, obs, rd)
+        state_tup = (gsi, nc, observed_sid, rd)
         if getattr(_log_status, "prev", None) != state_tup:
             _log_status.prev = state_tup
-            print(f"[Sync] GSI={gsi} | Netcon={nc} | Round={rd} | Tick={t_cur} | POV={obs or '-'}")
+            print(f"[Sync] GSI={gsi} | Netcon={nc} | Round={rd} | Tick={t_cur} | POV={observed_sid or '-'}")
 
     status_timer = QTimer()
     status_timer.timeout.connect(_log_status)

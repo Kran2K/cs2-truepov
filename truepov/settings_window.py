@@ -438,18 +438,18 @@ class RadarSettingsWindow(QWidget):
         self.lbl_sync_name.setToolTip(sync_tip)
         self.sld_sync.setToolTip(sync_tip)
 
-        tv_row = QHBoxLayout()
-        tv_row.setSpacing(8)
+        trueview_row = QHBoxLayout()
+        trueview_row.setSpacing(8)
         self.chk_trueview_sync = _ToggleSwitch("TrueView Sync")
-        tv_tip = "Automatically match the TrueView playback offset"
-        self.chk_trueview_sync.setToolTip(tv_tip)
+        trueview_tip = "Automatically match the TrueView playback offset"
+        self.chk_trueview_sync.setToolTip(trueview_tip)
         self.lbl_trueview_val = QLabel("")
         self.lbl_trueview_val.setProperty("class", "valLbl")
         self.lbl_trueview_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.lbl_trueview_val.setToolTip(tv_tip)
-        tv_row.addWidget(self.chk_trueview_sync, 1)
-        tv_row.addWidget(self.lbl_trueview_val)
-        crd_l.addLayout(tv_row)
+        self.lbl_trueview_val.setToolTip(trueview_tip)
+        trueview_row.addWidget(self.chk_trueview_sync, 1)
+        trueview_row.addWidget(self.lbl_trueview_val)
+        crd_l.addLayout(trueview_row)
         pr_l.addWidget(card_r_disp)
 
         card_r_opts, cro_l = make_card("Map Options")
@@ -527,7 +527,7 @@ class RadarSettingsWindow(QWidget):
         pr_l.addStretch(1)
         self.left_stack.addWidget(page_radar)
 
-        # --- Tab 1: POV HUD ---
+        # --- Tab 1: HUD ---
         page_hud = QWidget()
         ph_l = QVBoxLayout(page_hud)
         ph_l.setContentsMargins(0, 0, 0, 0)
@@ -694,7 +694,7 @@ class RadarSettingsWindow(QWidget):
         chk_l.addWidget(self.lbl_hotkey_status)
         pk_l.addWidget(card_hk)
 
-        card_web_overlay, cweb_l = make_card("Browser Source (OBS)")
+        card_web_overlay, cweb_l = make_card("Web Overlay")
         web_overlay_url = self.overlay.web_overlay_server.url if self.overlay.web_overlay_server is not None else WEB_OVERLAY_URL
         web_overlay_row = QHBoxLayout()
         web_overlay_row.setSpacing(6)
@@ -1232,7 +1232,7 @@ class RadarSettingsWindow(QWidget):
                 web_txt = f"Connected ({cnt} client{'s' if cnt != 1 else ''})"
                 web_col = "#4cc38a"
             else:
-                web_txt = "Idle · Add in OBS"
+                web_txt = "Idle · Ready for browser source"
                 web_col = "#8c96a6"
         web_sig = (web_txt, web_col)
         if web_sig != getattr(self, "_last_web_overlay_sig", None):

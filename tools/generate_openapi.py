@@ -196,17 +196,17 @@ def _format_num(val: float | int) -> float | int:
     return round(f, 6) if abs(f - round(f, 6)) < 1e-12 else f
 
 
-def _build_overlay_settings_schema(ov: dict[str, object]) -> dict[str, object]:
-    defaults: dict[str, object] = ov["DEFAULT_OVERLAY_CFG"]  # type: ignore[assignment]
-    float_bounds: dict[str, tuple[float, float, int | None]] = ov["_OVERLAY_FLOAT_BOUNDS"]  # type: ignore[assignment]
-    int_bounds: dict[str, tuple[int, int]] = ov["_OVERLAY_INT_BOUNDS"]  # type: ignore[assignment]
-    bool_keys: tuple[str, ...] = ov["_OVERLAY_BOOL_KEYS"]  # type: ignore[assignment]
-    str_enums: dict[str, tuple[str, ...]] = ov["_OVERLAY_STR_ENUMS"]  # type: ignore[assignment]
-    hotkey_keys: tuple[str, ...] = ov["_OVERLAY_HOTKEY_KEYS"]  # type: ignore[assignment]
-    hud_presets: list[tuple[int, str]] = ov["HUD_COLOR_PRESETS"]  # type: ignore[assignment]
-    lead_auto = str(ov["PLAYER_LOCK_ROUND_LEAD_AUTO"])
-    lead_min = int(ov["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
-    lead_max = int(ov["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
+def _build_overlay_settings_schema(overlay_consts: dict[str, object]) -> dict[str, object]:
+    defaults: dict[str, object] = overlay_consts["DEFAULT_OVERLAY_CFG"]  # type: ignore[assignment]
+    float_bounds: dict[str, tuple[float, float, int | None]] = overlay_consts["_OVERLAY_FLOAT_BOUNDS"]  # type: ignore[assignment]
+    int_bounds: dict[str, tuple[int, int]] = overlay_consts["_OVERLAY_INT_BOUNDS"]  # type: ignore[assignment]
+    bool_keys: tuple[str, ...] = overlay_consts["_OVERLAY_BOOL_KEYS"]  # type: ignore[assignment]
+    str_enums: dict[str, tuple[str, ...]] = overlay_consts["_OVERLAY_STR_ENUMS"]  # type: ignore[assignment]
+    hotkey_keys: tuple[str, ...] = overlay_consts["_OVERLAY_HOTKEY_KEYS"]  # type: ignore[assignment]
+    hud_presets: list[tuple[int, str]] = overlay_consts["HUD_COLOR_PRESETS"]  # type: ignore[assignment]
+    lead_auto = str(overlay_consts["PLAYER_LOCK_ROUND_LEAD_AUTO"])
+    lead_min = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
+    lead_max = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
 
     props: dict[str, object] = {}
     for key, default_val in defaults.items():
@@ -832,11 +832,11 @@ def _build_api_paths(
     return paths
 
 
-def _build_api_schemas(ov: dict[str, object], actions: list[str]) -> dict[str, object]:
-    voice_modes = list(ov["VOICE_MODES"])  # type: ignore[arg-type]
-    lead_auto = str(ov["PLAYER_LOCK_ROUND_LEAD_AUTO"])
-    lead_min = int(ov["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
-    lead_max = int(ov["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
+def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) -> dict[str, object]:
+    voice_modes = list(overlay_consts["VOICE_MODES"])  # type: ignore[arg-type]
+    lead_auto = str(overlay_consts["PLAYER_LOCK_ROUND_LEAD_AUTO"])
+    lead_min = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
+    lead_max = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
 
     return {
         "ErrorResponse": {
@@ -1041,7 +1041,7 @@ def _build_api_schemas(ov: dict[str, object], actions: list[str]) -> dict[str, o
                         },
                     },
                 },
-                "OverlaySettings": _build_overlay_settings_schema(ov),
+                "OverlaySettings": _build_overlay_settings_schema(overlay_consts),
                 "SettingsResponse": {
                     "type": "object",
                     "required": ["ok", "launcher", "overlay"],
@@ -1170,8 +1170,8 @@ def _build_api_schemas(ov: dict[str, object], actions: list[str]) -> dict[str, o
                         "steamid": {"type": "string"},
                         "death_delay": {
                             "type": "integer",
-                            "minimum": int(ov["PLAYER_LOCK_DEATH_DELAY_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(ov["PLAYER_LOCK_DEATH_DELAY_MAX"]),  # type: ignore[arg-type]
+                            "minimum": int(overlay_consts["PLAYER_LOCK_DEATH_DELAY_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(overlay_consts["PLAYER_LOCK_DEATH_DELAY_MAX"]),  # type: ignore[arg-type]
                         },
                         "round_lead": {
                             "oneOf": [
@@ -1193,8 +1193,8 @@ def _build_api_schemas(ov: dict[str, object], actions: list[str]) -> dict[str, o
                         "enemy_reaction": {"type": "boolean"},
                         "enemy_reaction_sec": {
                             "type": "integer",
-                            "minimum": int(ov["VOICE_REACTION_SEC_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(ov["VOICE_REACTION_SEC_MAX"]),  # type: ignore[arg-type]
+                            "minimum": int(overlay_consts["VOICE_REACTION_SEC_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(overlay_consts["VOICE_REACTION_SEC_MAX"]),  # type: ignore[arg-type]
                         },
                         "mute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
                         "unmute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
@@ -1211,7 +1211,7 @@ def _build_api_schemas(ov: dict[str, object], actions: list[str]) -> dict[str, o
 
 
 def build_openapi_spec() -> dict[str, object]:
-    ov: dict[str, object] = {
+    overlay_consts: dict[str, object] = {
         "GSI_PORT": _ov_cfg.GSI_PORT,
         "PLAYER_LOCK_DEATH_DELAY_MIN": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
         "PLAYER_LOCK_DEATH_DELAY_MAX": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
@@ -1294,7 +1294,7 @@ def build_openapi_spec() -> dict[str, object]:
                     },
                 }
             },
-            "schemas": _build_api_schemas(ov, actions),
+            "schemas": _build_api_schemas(overlay_consts, actions),
         },
     }
 

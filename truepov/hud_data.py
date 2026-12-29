@@ -646,12 +646,12 @@ class HudDataMixin:
             if hasattr(self, "settings_win"):
                 self.settings_win.refresh_state()
         with self.sync_state.lock:
-            obs_slots = dict(self.sync_state.gsi_observer_slots)
+            observer_slots = dict(self.sync_state.gsi_observer_slots)
             p_names = dict(self.sync_state.gsi_player_names)
         cmd = self._build_spec_cmd_for(
             str(pl.get("steamid", "")),
             str(pl.get("name", "")),
-            obs_slots,
+            observer_slots,
             p_names,
             0,
         )
