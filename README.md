@@ -60,6 +60,7 @@ For full request/response schemas, all settings keys, SSE event types, `/control
 - **Content-Type:** Non-empty request bodies must send `Content-Type: application/json` (`415` otherwise).
 - **Session token:** Written to `api_token` in the TruePOV folder on startup (removed on clean exit). Pass via `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>` on every endpoint except `POST /`.
 - **Raw console gate:** The `netcon` action is disabled by default (`403`). Set `"allow_raw_netcon": true` manually in `launcher_config.json` and restart TruePOV to enable it.
+- **Launch arguments gate:** Updating `extra_args` via `POST /settings` or presets is disabled by default (`403`). Set `"allow_extra_args": true` manually in `launcher_config.json` and restart TruePOV to enable it.
 
 ### Endpoints
 

@@ -68,6 +68,7 @@ from truepov_overlay import (
     load_overlay_assets,
     load_overlay_cfg_file,
     load_preview_overlay_assets,
+    normalize_overlay_cfg,
     save_overlay_cfg_file,
     start_gsi_server,
     validate_overlay_cfg_updates,
@@ -738,6 +739,7 @@ class LauncherWindow(QWidget):
 
         self.cfg = {"insecure": True, "extra_args": "", "last_demo_dir": ""}
         self._allow_raw_netcon = False
+        self._allow_extra_args = False
         if LAUNCHER_CFG_PATH.exists():
             try:
                 loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
@@ -745,6 +747,7 @@ class LauncherWindow(QWidget):
                 self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
                 self.cfg["last_demo_dir"] = str(loaded.get("last_demo_dir", ""))
                 self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
+                self._allow_extra_args = bool(loaded.get("allow_extra_args", False))
             except Exception:
                 pass
 
@@ -970,6 +973,8 @@ class LauncherWindow(QWidget):
         to_write = dict(self.cfg)
         if self._allow_raw_netcon:
             to_write["allow_raw_netcon"] = True
+        if self._allow_extra_args:
+            to_write["allow_extra_args"] = True
         try:
             LAUNCHER_CFG_PATH.write_text(json.dumps(to_write, indent=2), encoding="utf-8")
         except OSError:
@@ -1439,7 +1444,7 @@ class LauncherWindow(QWidget):
         for k, v in payload.items():
             if k in ("launcher", "overlay"):
                 continue
-            if k in ("insecure", "extra_args", "allow_raw_netcon"):
+            if k in ("insecure", "extra_args", "allow_raw_netcon", "allow_extra_args"):
                 launcher_updates[k] = v
             else:
                 overlay_updates[k] = v
@@ -1457,8 +1462,8 @@ class LauncherWindow(QWidget):
                     errors.append("'extra_args' must be a string.")
                 else:
                     clean_launcher["extra_args"] = v.strip()
-            elif k == "allow_raw_netcon":
-                errors.append("'allow_raw_netcon' can only be configured manually in launcher_config.json.")
+            elif k in ("allow_raw_netcon", "allow_extra_args"):
+                errors.append(f"'{k}' can only be configured manually in launcher_config.json.")
             else:
                 errors.append(f"Unknown launcher setting: {k}")
 
@@ -1468,10 +1473,22 @@ class LauncherWindow(QWidget):
             return ({}, {}, _api_validation_error(errors))
         return (clean_launcher, clean_overlay, None)
 
-    def _apply_settings_payload(self, payload: dict) -> tuple[int, dict]:
+    def _apply_settings_payload(
+        self, payload: dict, *, allow_unchanged_extra_args: bool = False
+    ) -> tuple[int, dict]:
         clean_launcher, clean_overlay, err = self._validate_settings_payload(payload)
         if err is not None:
             return err
+
+        if "extra_args" in clean_launcher and not self._allow_extra_args:
+            cur_extra = str(self.cfg.get("extra_args", ""))
+            if allow_unchanged_extra_args and clean_launcher["extra_args"] == cur_extra:
+                clean_launcher.pop("extra_args", None)
+            else:
+                return _api_error(
+                    403,
+                    'Modifying extra_args via API is disabled. Set "allow_extra_args": true in launcher_config.json and restart TruePOV to enable.',
+                )
 
         if "insecure" in clean_launcher:
             val_b = bool(clean_launcher["insecure"])
@@ -1494,6 +1511,7 @@ class LauncherWindow(QWidget):
             else:
                 ov_cfg = load_overlay_cfg_file()
                 ov_cfg.update(clean_overlay)
+                ov_cfg = normalize_overlay_cfg(ov_cfg)
                 save_overlay_cfg_file(ov_cfg)
                 if "radar_enabled" in clean_overlay:
                     self.netcon.set_auto_hide_radar(bool(clean_overlay["radar_enabled"]))
@@ -1933,17 +1951,24 @@ class LauncherWindow(QWidget):
                 raw_settings = payload.get("settings")
                 if raw_settings is None:
                     cur = self._current_settings_payload()
+                    launcher_entry: dict[str, object] = {
+                        "insecure": bool(cur["launcher"].get("insecure", True)),
+                    }
+                    if self._allow_extra_args:
+                        launcher_entry["extra_args"] = str(cur["launcher"].get("extra_args", ""))
                     entry = {
-                        "launcher": {
-                            "insecure": bool(cur["launcher"].get("insecure", True)),
-                            "extra_args": str(cur["launcher"].get("extra_args", "")),
-                        },
+                        "launcher": launcher_entry,
                         "overlay": dict(cur["overlay"]),
                     }
                 else:
                     clean_launcher, clean_overlay, err = self._validate_settings_payload(raw_settings)
                     if err is not None:
                         return err
+                    if "extra_args" in clean_launcher and not self._allow_extra_args:
+                        return _api_error(
+                            403,
+                            'Modifying extra_args via API is disabled. Set "allow_extra_args": true in launcher_config.json and restart TruePOV to enable.',
+                        )
                     entry = {}
                     if clean_launcher:
                         entry["launcher"] = clean_launcher
@@ -1982,7 +2007,7 @@ class LauncherWindow(QWidget):
         presets = _load_presets()
         if name not in presets:
             return _api_error(404, f"Preset not found: {name}")
-        code, body = self._apply_settings_payload(presets[name])
+        code, body = self._apply_settings_payload(presets[name], allow_unchanged_extra_args=True)
         if code != 200:
             return (code, body)
         return (200, {"ok": True, "name": name, **body})
@@ -2406,8 +2431,9 @@ def _send_control_request(api_url: str, token: str, payload: dict) -> bool:
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
         method="POST",
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=0.8) as resp:
+        with opener.open(req, timeout=0.8) as resp:
             return resp.status == 200
     except Exception:
         return False

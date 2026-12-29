@@ -10,6 +10,7 @@ info:
     - **Session token:** on startup, TruePOV writes a random token to `api_token` in the app folder (removed on clean exit). Pass it on every endpoint except `POST /` via `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>`.
     - **Content-Type:** non-empty request bodies must send `Content-Type: application/json` (`415` otherwise).
     - **Raw console gate:** the `netcon` `/control` action is disabled by default (`403`). Manually set `"allow_raw_netcon": true` in `launcher_config.json` and restart to enable (cannot be changed via API).
+    - **Launch arguments gate:** updating `extra_args` via API is disabled by default (`403`). Manually set `"allow_extra_args": true` in `launcher_config.json` and restart to enable (cannot be changed via API).
     - **Cache header:** all API responses include `Cache-Control: no-store`.
 
     ### Web Overlay (Browser Source)
@@ -133,7 +134,7 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
     post:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -181,7 +182,7 @@ paths:
       operationId: postSettings
     patch:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -229,7 +230,7 @@ paths:
       operationId: patchSettings
     put:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:

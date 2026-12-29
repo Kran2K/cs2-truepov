@@ -10,6 +10,7 @@ import http.server
 import json
 import math
 import os
+import re
 import socket
 import sys
 import threading
@@ -538,6 +539,55 @@ _OVERLAY_STR_ENUMS: dict[str, tuple[str, ...]] = {
 _OVERLAY_HOTKEY_KEYS: tuple[str, ...] = ("key_enemies", "key_settings")
 
 
+_MAX_API_BODY_BYTES = 1 * 1024 * 1024
+_MAX_GSI_BODY_BYTES = 4 * 1024 * 1024
+_SAFE_MAP_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _sanitize_map_name(map_name: object) -> str:
+    s = str(map_name or "").strip()
+    return s if _SAFE_MAP_NAME_RE.match(s) else ""
+
+
+def _steamid64_to_accountid(sid: str) -> int | None:
+    if not sid or not sid.isascii() or not sid.isdigit():
+        return None
+    accid = int(sid) - STEAMID64_BASE
+    return accid if 0 < accid <= 0xFFFFFFFF else None
+
+
+def _is_allowed_loopback_host(host: str, port: int) -> bool:
+    h = (host or "").strip().lower()
+    return h in {
+        f"127.0.0.1:{port}",
+        f"localhost:{port}",
+        f"[::1]:{port}",
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+    }
+
+
+def _hotkeys_equal(a: object, b: object) -> bool:
+    pa = parse_hotkey(str(a or "").strip())
+    pb = parse_hotkey(str(b or "").strip())
+    if pa is not None and pb is not None:
+        return pa == pb
+    return str(a or "").strip().lower() == str(b or "").strip().lower()
+
+
+def _is_safe_global_hotkey(mods: int, vk: int) -> bool:
+    if mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT):
+        return True
+    if 0x70 <= vk <= 0x87:  # F1-F24
+        return True
+    if vk in (0x13, 0x21, 0x22, 0x23, 0x24, 0x2D, 0x2E):  # Pause, PgUp/Dn, End, Home, Ins, Del
+        return True
+    if 0x60 <= vk <= 0x69:  # Numpad 0-9
+        return True
+    return False
+
+
 def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
     cfg: dict[str, object] = dict(DEFAULT_OVERLAY_CFG)
     if isinstance(raw, dict):
@@ -571,9 +621,12 @@ def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
     for k in _OVERLAY_HOTKEY_KEYS:
         val = str(cfg.get(k, DEFAULT_OVERLAY_CFG[k]) or "").strip()
         parsed = parse_hotkey(val)
-        cfg[k] = (format_hotkey(*parsed) or val) if parsed is not None else str(DEFAULT_OVERLAY_CFG[k])
-    if str(cfg.get("key_enemies", "")).lower() == str(cfg.get("key_settings", "")).lower():
-        if str(cfg.get("key_settings", "")).lower() == str(DEFAULT_OVERLAY_CFG["key_enemies"]).lower():
+        if parsed is not None and _is_safe_global_hotkey(*parsed):
+            cfg[k] = format_hotkey(*parsed) or val
+        else:
+            cfg[k] = str(DEFAULT_OVERLAY_CFG[k])
+    if _hotkeys_equal(cfg.get("key_enemies"), cfg.get("key_settings")):
+        if _hotkeys_equal(cfg.get("key_settings"), DEFAULT_OVERLAY_CFG["key_enemies"]):
             cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_settings"])
         else:
             cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_enemies"])
@@ -655,7 +708,16 @@ def validate_overlay_cfg_updates(updates: dict) -> tuple[dict[str, object], list
             if parsed is None:
                 errors.append(f"'{k}' is not a valid hotkey: {val}")
                 continue
+            if not _is_safe_global_hotkey(*parsed):
+                errors.append(f"'{k}' must use Ctrl/Alt/Shift for typing keys: {val}")
+                continue
             clean[k] = format_hotkey(*parsed) or val.strip()
+    if (
+        "key_enemies" in clean
+        and "key_settings" in clean
+        and _hotkeys_equal(clean["key_enemies"], clean["key_settings"])
+    ):
+        errors.append("'key_enemies' and 'key_settings' cannot be assigned to the same hotkey.")
     return (clean, errors)
 
 
@@ -707,18 +769,6 @@ kernel32.CloseHandle.restype = wintypes.BOOL
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _crash_log_file = None
 _runtime_stability_configured = False
-
-
-def _is_safe_global_hotkey(mods: int, vk: int) -> bool:
-    if mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT):
-        return True
-    if 0x70 <= vk <= 0x87:  # F1-F24
-        return True
-    if vk in (0x13, 0x21, 0x22, 0x23, 0x24, 0x2D, 0x2E):  # Pause, PgUp/Dn, End, Home, Ins, Del
-        return True
-    if 0x60 <= vk <= 0x69:  # Numpad 0-9
-        return True
-    return False
 
 
 def _sync_interactive_cursor(widget: QWidget):
@@ -1114,21 +1164,18 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _check_api_security(self) -> tuple[int, dict] | None:
+    def _check_loopback_origin(self) -> tuple[int, dict] | None:
         host = (self.headers.get("Host") or "").strip().lower()
-        p = self.server.server_port
-        allowed_hosts = {
-            f"127.0.0.1:{p}",
-            f"localhost:{p}",
-            f"[::1]:{p}",
-            "127.0.0.1",
-            "localhost",
-            "[::1]",
-        }
-        if host not in allowed_hosts:
+        if not _is_allowed_loopback_host(host, self.server.server_port):
             return (403, {"ok": False, "error": "Forbidden host"})
         if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
             return (403, {"ok": False, "error": "Browser requests are not allowed"})
+        return None
+
+    def _check_api_security(self) -> tuple[int, dict] | None:
+        origin_err = self._check_loopback_origin()
+        if origin_err is not None:
+            return origin_err
         if self.api_token:
             auth = (self.headers.get("Authorization") or "").strip()
             if auth.lower().startswith("bearer "):
@@ -1138,6 +1185,22 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
             if not provided or not hmac.compare_digest(provided, self.api_token):
                 return (401, {"ok": False, "error": "Unauthorized"})
         return None
+
+    def _read_bounded_body(self, max_bytes: int) -> tuple[bytes | None, tuple[int, dict] | None]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return (None, (400, {"ok": False, "error": "Invalid Content-Length"}))
+        if length < 0:
+            return (None, (400, {"ok": False, "error": "Invalid Content-Length"}))
+        if length > max_bytes:
+            return (None, (413, {"ok": False, "error": "Request body too large"}))
+        if length == 0:
+            return (b"", None)
+        try:
+            return (self.rfile.read(length), None)
+        except OSError:
+            return (None, None)
 
     def _handle_api(self, method: str):
         if self.api_handler is None:
@@ -1153,7 +1216,14 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         if method in ("POST", "PATCH", "PUT"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-            except (OSError, ValueError):
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            if length < 0:
+                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            if length > _MAX_API_BODY_BYTES:
+                self._send_json(413, {"ok": False, "error": "Request body too large"})
                 return
             if length > 0:
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -1408,16 +1478,27 @@ class GSIHandler(http.server.BaseHTTPRequestHandler):
         if parsed_path != "/" and self.api_handler is not None:
             self._handle_api("POST")
             return
+        origin_err = self._check_loopback_origin()
+        if origin_err is not None:
+            self._send_json(origin_err[0], origin_err[1])
+            return
+        body, body_err = self._read_bounded_body(_MAX_GSI_BODY_BYTES)
+        if body_err is not None:
+            self._send_json(body_err[0], body_err[1])
+            return
+        if body is None:
+            return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length) if length > 0 else b""
             self.send_response(200)
+            self.send_header("Content-Length", "0")
             self.end_headers()
-        except (OSError, ValueError):
+        except OSError:
             return
         try:
             payload = json.loads(body.decode("utf-8"))
         except Exception:
+            return
+        if not isinstance(payload, dict):
             return
 
         if parsed_path == "/control" and self.control_callback is not None:
@@ -6694,7 +6775,12 @@ class TruePovOverlay(QWidget):
 
     @staticmethod
     def _sanitize_spec_name(name: str) -> str:
-        return name.replace('"', "").replace(";", "").replace("\r", "").replace("\n", "").strip()
+        cleaned = "".join(
+            ch
+            for ch in str(name or "")
+            if ord(ch) >= 32 and ord(ch) != 127 and ch not in ('"', ";", "\\", "\u0085", "\u2028", "\u2029")
+        )
+        return cleaned.strip()
 
     def _infer_round_winner(self, ri: int) -> tuple[int, str, int | None, int, int]:
         if 0 <= ri < len(self._round_facts):
@@ -6967,10 +7053,7 @@ class TruePovOverlay(QWidget):
             return
         pl = next((p for p in self.players if p["idx"] == self._lock_target_idx), None)
         self._lock_target_name = str(pl.get("name", "")) if pl else ""
-        if self._lock_target_sid.isdigit() and int(self._lock_target_sid) > STEAMID64_BASE:
-            self._lock_target_accid = int(self._lock_target_sid) - STEAMID64_BASE
-        else:
-            self._lock_target_accid = None
+        self._lock_target_accid = _steamid64_to_accountid(self._lock_target_sid)
 
         t_idx = self._lock_target_idx
         sched = self._lock_schedules.get(t_idx)
@@ -7139,7 +7222,8 @@ class TruePovOverlay(QWidget):
     ) -> bool:
         if now is None:
             now = time.monotonic()
-        cmds = [f"demo_gototick {target_tick}", "demo_resume"]
+        tick_i = max(1, int(target_tick))
+        cmds = [f"demo_gototick {tick_i}", "demo_resume"]
         if self._lock_enabled and self._lock_target_idx is not None:
             if obs_slots is None or p_names is None:
                 with self.sync_state.lock:
@@ -7402,7 +7486,7 @@ class TruePovOverlay(QWidget):
         p_names: dict[str, str],
         attempt: int,
     ) -> str:
-        cname = self._sanitize_spec_name(p_names.get(target_sid) or target_name)
+        cname = self._sanitize_spec_name(p_names.get(target_sid, "")) or self._sanitize_spec_name(target_name)
         slot = obs_slots.get(target_sid)
         strat = attempt % 3
         if strat == 0 or slot is None:
@@ -7445,7 +7529,7 @@ class TruePovOverlay(QWidget):
             chosen_sid = next((s for s in priority_sids if s in alive_by_sid), "")
         if not chosen_sid:
             chosen_sid = next(iter(alive_by_sid))
-        accid = int(chosen_sid) - STEAMID64_BASE if (chosen_sid.isdigit() and int(chosen_sid) > STEAMID64_BASE) else None
+        accid = _steamid64_to_accountid(chosen_sid)
         return (chosen_sid, accid, alive_by_sid[chosen_sid])
 
     def _is_enemy_sid(self, sid: str, fi: int, pov_team: int) -> bool:
@@ -8164,12 +8248,13 @@ class TruePovOverlay(QWidget):
         self.bomb_events = data.get("bomb_events", [])
         self.rounds = data.get("rounds", [])
 
-        map_meta_path = MAPS_DIR / f"{self.overview.get('map_name', '')}.json"
-        if map_meta_path.exists():
+        safe_map_name = _sanitize_map_name(self.overview.get("map_name", ""))
+        map_meta_path = (MAPS_DIR / f"{safe_map_name}.json") if safe_map_name else None
+        if map_meta_path is not None and map_meta_path.exists():
             try:
                 m_meta = json.loads(map_meta_path.read_text(encoding="utf-8"))
                 for k in ("bombs", "lower_max_z", "lower_image"):
-                    if not self.overview.get(k) and m_meta.get(k) is not None:
+                    if self.overview.get(k) in (None, "", {}) and m_meta.get(k) is not None:
                         self.overview[k] = m_meta[k]
             except Exception:
                 pass
@@ -8430,13 +8515,15 @@ class TruePovOverlay(QWidget):
             user32.UnregisterHotKey(hwnd, hk_id)
 
     def set_hotkey(self, cfg_key: str, new_spec: str):
-        if parse_hotkey(new_spec) is None:
+        parsed = parse_hotkey(new_spec)
+        if parsed is None or not _is_safe_global_hotkey(*parsed):
             return
+        canonical = format_hotkey(*parsed) or new_spec
         other_key = "key_settings" if cfg_key == "key_enemies" else "key_enemies"
         old_spec = str(self.cfg.get(cfg_key, "F7" if cfg_key == "key_enemies" else "F8"))
-        if str(self.cfg.get(other_key, "")).lower() == new_spec.lower():
+        if _hotkeys_equal(self.cfg.get(other_key), canonical):
             self.cfg[other_key] = old_spec
-        self.cfg[cfg_key] = new_spec
+        self.cfg[cfg_key] = canonical
         self._save_cfg()
         self._register_hotkeys()
         self.settings_win.refresh_labels()
@@ -9835,9 +9922,9 @@ class TruePovOverlay(QWidget):
             self._desktop_radar_sig = None
 
         if "key_enemies" in clean or "key_settings" in clean:
-            if str(self.cfg.get("key_enemies", "")).lower() == str(self.cfg.get("key_settings", "")).lower():
+            if _hotkeys_equal(self.cfg.get("key_enemies"), self.cfg.get("key_settings")):
                 self.cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_enemies"])
-                if self.cfg["key_enemies"].lower() == str(self.cfg["key_settings"]).lower():
+                if _hotkeys_equal(self.cfg.get("key_enemies"), self.cfg.get("key_settings")):
                     self.cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_settings"])
             self._register_hotkeys()
 
@@ -11779,16 +11866,26 @@ class TruePovOverlay(QWidget):
             painter.drawText(grip, Qt.AlignCenter, "↘")
 
 
+def _resolve_safe_map_asset(rel_path: object, fallback_name: str) -> Path:
+    maps_root = MAPS_DIR.resolve()
+    if isinstance(rel_path, str) and rel_path.strip():
+        cand = (BASE_DIR / rel_path).resolve()
+        try:
+            cand.relative_to(maps_root)
+            if cand.exists():
+                return cand
+        except ValueError:
+            pass
+    return MAPS_DIR / fallback_name
+
+
 def _load_map_pixmaps(ov: dict, map_name: str) -> tuple[QPixmap, QPixmap | None, Path]:
-    img_rel = ov.get("image", f"maps/{map_name}_radar.png")
-    img_path = BASE_DIR / img_rel
-    if not img_path.exists():
-        img_path = MAPS_DIR / f"{map_name}_radar.png"
+    safe_name = _sanitize_map_name(map_name) or "unknown"
+    img_path = _resolve_safe_map_asset(ov.get("image"), f"{safe_name}_radar.png")
     pixmap = QPixmap(str(img_path))
 
     lower_pixmap = None
-    lower_rel = ov.get("lower_image") or f"maps/{map_name}_lower_radar.png"
-    lower_path = BASE_DIR / lower_rel
+    lower_path = _resolve_safe_map_asset(ov.get("lower_image"), f"{safe_name}_lower_radar.png")
     if lower_path.exists():
         lp = QPixmap(str(lower_path))
         if not lp.isNull():

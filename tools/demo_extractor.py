@@ -370,7 +370,16 @@ def _parse_overview_txt(txt: str, map_name: str) -> dict:
     return meta
 
 
+_SAFE_MAP_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def sanitize_map_name(map_name: object) -> str:
+    s = str(map_name or "").strip()
+    return s if _SAFE_MAP_NAME_RE.match(s) else "unknown"
+
+
 def extract_map_overview(map_name: str, pak=None) -> dict:
+    map_name = sanitize_map_name(map_name)
     MAPS_DIR.mkdir(parents=True, exist_ok=True)
     meta_file = MAPS_DIR / f"{map_name}.json"
     png_out = MAPS_DIR / f"{map_name}_radar.png"

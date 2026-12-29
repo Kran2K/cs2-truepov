@@ -68,6 +68,12 @@ class TruePOVClient:
                 self.token = tok_path.read_text(encoding="utf-8").strip() if tok_path.is_file() else ""
 
         self.timeout = float(timeout)
+        host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
+        self._opener = (
+            urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            if host in ("127.0.0.1", "localhost", "::1")
+            else urllib.request.build_opener()
+        )
 
     def _headers(self, *, json_body: bool = False) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -100,7 +106,7 @@ class TruePOVClient:
             method=method.upper(),
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -235,7 +241,7 @@ class TruePOVClient:
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 return resp.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", errors="replace")
@@ -261,7 +267,7 @@ class TruePOVClient:
             headers["Last-Event-ID"] = str(int(last_event_id))
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._opener.open(req, timeout=timeout) as resp:
                 ev_id: int | None = None
                 ev_name = "message"
                 data_lines: list[str] = []

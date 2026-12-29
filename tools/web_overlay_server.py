@@ -11,6 +11,7 @@ WEB_OVERLAY_PORT = 8767
 WEB_OVERLAY_URL = f"http://127.0.0.1:{WEB_OVERLAY_PORT}"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_LAYERS = 7
+_MAX_WS_CLIENTS = 32
 _ALL_LAYERS_MASK = (1 << _MAX_LAYERS) - 1
 _LAYER_ALIASES: dict[str, int] = {
     "0": 0,
@@ -766,6 +767,8 @@ class WebOverlayServer:
                 iw = max(0, min(65535, int(w)))
                 ih = max(0, min(65535, int(h)))
                 if rgba is not None:
+                    if len(rgba) != iw * ih * 4:
+                        continue
                     self._ver_counter += 1
                     self._layers[lid] = (self._ver_counter, ix, iy, iw, ih, rgba)
                 elif lid in self._layers:
@@ -815,6 +818,20 @@ class WebOverlayServer:
             "127.0.0.1",
             "localhost",
             "[::1]",
+        }
+
+    def _allowed_ws_origin(self, origin: str | None) -> bool:
+        if not origin:
+            return True
+        parsed = urllib.parse.urlsplit(origin.strip())
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            return False
+        return parsed.netloc.lower() in {
+            f"127.0.0.1:{self.port}",
+            f"localhost:{self.port}",
+            f"[::1]:{self.port}",
         }
 
     def _send_http(self, conn: socket.socket, status: str, content_type: str, body: bytes):
@@ -931,10 +948,19 @@ class WebOverlayServer:
                 return
 
             if path == "/ws":
+                if not self._allowed_ws_origin(headers.get("origin")):
+                    self._send_http(conn, "403 Forbidden", "text/plain; charset=utf-8", b"Forbidden origin")
+                    return
                 ws_key = headers.get("sec-websocket-key", "")
                 if headers.get("upgrade", "").lower() != "websocket" or not ws_key:
                     self._send_http(conn, "400 Bad Request", "text/plain; charset=utf-8", b"WebSocket upgrade required")
                     return
+                with self._cond:
+                    if self._stopped:
+                        return
+                    if len(self._clients) >= _MAX_WS_CLIENTS:
+                        self._send_http(conn, "503 Service Unavailable", "text/plain; charset=utf-8", b"Too many clients")
+                        return
                 accept = base64.b64encode(hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()).decode("ascii")
                 resp = (
                     "HTTP/1.1 101 Switching Protocols\r\n"
@@ -954,7 +980,7 @@ class WebOverlayServer:
                 client = _WsClient(conn, allowed_mask=allowed_mask)
                 keep_open = True
                 with self._cond:
-                    if self._stopped:
+                    if self._stopped or len(self._clients) >= _MAX_WS_CLIENTS:
                         client.close()
                         return
                     self._clients.add(client)
