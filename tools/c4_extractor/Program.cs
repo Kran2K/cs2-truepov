@@ -41,6 +41,11 @@ internal static class Program
             if (p.SteamID != 0)
                 byEnt[(int)p.EntityIndex.Value] = p.SteamID.ToString();
         }
+        foreach (var p in demo.Players)
+        {
+            if (p.SteamID != 0)
+                byEnt[(int)p.EntityIndex.Value] = p.SteamID.ToString();
+        }
 
         var result = new List<string>(4);
         for (int word = 0; word < mask.Length; word++)
@@ -82,14 +87,16 @@ internal static class Program
         }
 
         var demo = new CsDemoParser();
-        var activePlanted = new Dictionary<uint, CPlantedC4>();
-        var activeCC4 = new Dictionary<uint, CC4>();
+        var activePlanted = new SortedDictionary<uint, CPlantedC4>();
+        var activeCC4 = new SortedDictionary<uint, CC4>();
         var spotterLookup = new Dictionary<int, string>(16);
         var events = new List<EmittedEvent>(2048);
 
         void RecordState()
         {
             int tick = demo.CurrentDemoTick.Value;
+            if (tick < 0)
+                return;
             string state = "none";
             double x = 0.0, y = 0.0, z = 0.0;
             string carrierSid = string.Empty;
@@ -114,7 +121,7 @@ internal static class Program
                 z = Round1(pos.Z);
                 spotters = DecodeSpotters(demo, planted.EntitySpottedState, spotterLookup);
             }
-            else if (activeCC4.Count > 0)
+            else if (activePlanted.Count == 0 && activeCC4.Count > 0)
             {
                 CC4? cc4 = null;
                 foreach (var c in activeCC4.Values)
@@ -186,7 +193,14 @@ internal static class Program
 
         await using var fs = File.OpenRead(args[0]);
         var reader = DemoFileReader.Create(demo, fs);
-        await reader.ReadAllAsync();
+        try
+        {
+            await reader.ReadAllAsync();
+        }
+        catch (Exception ex) when (ex is EndOfStreamException || ex is InvalidDataException)
+        {
+            // Truncated demo: emit events collected prior to EOF
+        }
 
         await using var stdout = Console.OpenStandardOutput();
         await using var writer = new Utf8JsonWriter(stdout, new JsonWriterOptions { Indented = false });

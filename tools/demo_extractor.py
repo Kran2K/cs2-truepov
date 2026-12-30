@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import types
 import zipfile
 from pathlib import Path
@@ -30,7 +31,48 @@ from truepov.config import (
     KEY_SHIFT,
     KEY_SPACE,
     KEY_W,
+    atomic_write_text,
 )
+
+
+class ParseCancelled(Exception):
+    """Raised when demo resolution or parsing is cancelled via a cancel token."""
+
+
+_c4_procs_lock = threading.Lock()
+_active_c4_procs: set[subprocess.Popen] = set()
+
+
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise ParseCancelled("Demo parsing cancelled")
+
+
+def _terminate_proc(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        stdout = getattr(proc, "stdout", None)
+        if stdout is not None:
+            try:
+                stdout.close()
+            except OSError:
+                pass
+        with _c4_procs_lock:
+            _active_c4_procs.discard(proc)
+
+
+def cancel_all_c4_extractors() -> None:
+    with _c4_procs_lock:
+        procs = list(_active_c4_procs)
+    for proc in procs:
+        _terminate_proc(proc)
 
 VOICE_MERGE_GAP_TICKS = 20
 
@@ -197,7 +239,7 @@ def find_cs2_dir() -> Path | None:
         vdf = steam_dir / "steamapps" / "libraryfolders.vdf"
         if vdf.exists():
             txt = vdf.read_text(encoding="utf-8", errors="ignore")
-            blocks = re.split(r'\n\t"\d+"\s*\n', txt)
+            blocks = re.split(r'(?m)^\s*"\d+"\s*$', txt)
             prioritized: list[Path] = []
             others: list[Path] = []
             for blk in blocks:
@@ -302,13 +344,42 @@ def _is_na(v) -> bool:
     if hasattr(v, "__iter__") and not isinstance(v, (str, bytes)):
         return False
     try:
-        return math.isnan(float(v))
-    except (TypeError, ValueError):
+        return not math.isfinite(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _is_finite_num(v) -> bool:
+    if v is None or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _save_qimage_atomic(img, out_path: Path, fmt: str, quality: int = -1) -> bool:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        ok = img.save(str(tmp_path), fmt, quality) if quality >= 0 else img.save(str(tmp_path), fmt)
+        if not ok or not tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+            return False
+        os.replace(tmp_path, out_path)
+        return True
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
         return False
 
 
 def _decode_vtex_to_png(data: bytes, png_out: Path) -> bool:
+    n_bytes = len(data)
+    if n_bytes < 16:
+        return False
     num_blocks = struct.unpack_from("<I", data, 12)[0]
+    if num_blocks > 4096 or 16 + num_blocks * 12 > n_bytes:
+        return False
     data_end = 0
     w = h = 1024
     for i in range(num_blocks):
@@ -317,10 +388,12 @@ def _decode_vtex_to_png(data: bytes, png_out: Path) -> bool:
         rel_off, sz = struct.unpack_from("<II", data, base + 4)
         abs_off = base + 4 + rel_off
         if tag == b"DATA":
+            if abs_off + 24 > n_bytes or abs_off + sz > n_bytes:
+                return False
             data_end = abs_off + sz
             w, h = struct.unpack_from("<HH", data, abs_off + 20)
             break
-    if not data_end:
+    if not data_end or data_end >= n_bytes or w == 0 or h == 0 or w > 8192 or h > 8192:
         return False
     raw = data[data_end:]
     try:
@@ -332,7 +405,7 @@ def _decode_vtex_to_png(data: bytes, png_out: Path) -> bool:
     from PySide6.QtGui import QImage
 
     img = QImage(dec, w, h, w * 4, QImage.Format_RGBA8888)
-    return img.save(str(png_out), "PNG")
+    return _save_qimage_atomic(img, png_out, "PNG")
 
 
 def _extract_vtex_embedded_jpg(data: bytes, jpg_out: Path) -> bool:
@@ -344,7 +417,7 @@ def _extract_vtex_embedded_jpg(data: bytes, jpg_out: Path) -> bool:
     img = QImage.fromData(data[idx:])
     if img.isNull():
         return False
-    return img.save(str(jpg_out), "JPG", 82)
+    return _save_qimage_atomic(img, jpg_out, "JPG", 82)
 
 
 def _parse_overview_txt(txt: str, map_name: str) -> dict:
@@ -415,8 +488,13 @@ def extract_map_overview(map_name: str, pak=None) -> dict:
                     return
 
     if meta_file.exists() and png_out.exists():
-        _ensure_bg()
-        return json.loads(meta_file.read_text(encoding="utf-8"))
+        try:
+            cached_meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(cached_meta, dict) and "pos_x" in cached_meta and "scale" in cached_meta:
+                _ensure_bg()
+                return cached_meta
+        except (OSError, ValueError):
+            pass
 
     pak = _open_pak_if_needed()
 
@@ -450,13 +528,7 @@ def extract_map_overview(map_name: str, pak=None) -> dict:
 
         _ensure_bg()
 
-    tmp_meta = meta_file.with_name(f".{meta_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        os.replace(tmp_meta, meta_file)
-    except Exception:
-        tmp_meta.unlink(missing_ok=True)
-        raise
+    atomic_write_text(meta_file, json.dumps(meta, indent=2))
     return meta
 
 
@@ -483,10 +555,99 @@ def _report_progress(progress_cb: Callable[[int], None] | None, pct: int, last: 
 
 
 _MAX_EXTRACTED_DEMO_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB safety limit
+_CACHE_MAX_JSON_FILES = 24
+_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
+_STALE_TMP_AGE_SEC = 3600.0
 
 
-def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | None = None) -> Path:
+def prune_cache_dir(
+    cache_dir: Path | None = None,
+    *,
+    max_json_files: int = _CACHE_MAX_JSON_FILES,
+    max_total_bytes: int = _CACHE_MAX_TOTAL_BYTES,
+    protect: tuple[Path, ...] = (),
+    tmp_max_age_sec: float = _STALE_TMP_AGE_SEC,
+) -> int:
+    root = CACHE_DIR if cache_dir is None else cache_dir
+    if not root.is_dir():
+        return 0
+    protected_resolved: set[Path] = set()
+    for p in protect:
+        try:
+            protected_resolved.add(p.resolve())
+        except OSError:
+            pass
+    now = time.time()
+    removed = 0
+    json_entries: list[tuple[float, int, Path]] = []
+    other_entries: list[tuple[float, int, Path]] = []
+    total_bytes = 0
+
+    try:
+        items = list(root.iterdir())
+    except OSError:
+        return 0
+
+    for p in items:
+        try:
+            if not p.is_file():
+                continue
+            rp = p.resolve()
+            st = p.stat()
+        except OSError:
+            continue
+        name = p.name
+        if name == "truepov_crash.log":
+            continue
+        if name.endswith(".tmp"):
+            if rp not in protected_resolved and (now - st.st_mtime) >= tmp_max_age_sec:
+                try:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    pass
+            continue
+        total_bytes += st.st_size
+        if rp in protected_resolved:
+            continue
+        low = name.lower()
+        if low.endswith(".json"):
+            json_entries.append((st.st_mtime, st.st_size, p))
+        elif low.endswith(".dem"):
+            other_entries.append((st.st_mtime, st.st_size, p))
+
+    json_entries.sort(key=lambda item: item[0])
+    while len(json_entries) > max(1, int(max_json_files)):
+        _, sz, victim = json_entries.pop(0)
+        try:
+            victim.unlink(missing_ok=True)
+            total_bytes = max(0, total_bytes - sz)
+            removed += 1
+        except OSError:
+            pass
+
+    if total_bytes > max_total_bytes:
+        all_evictable = sorted(json_entries + other_entries, key=lambda item: item[0])
+        for _, sz, victim in all_evictable:
+            if total_bytes <= max_total_bytes:
+                break
+            try:
+                victim.unlink(missing_ok=True)
+                total_bytes = max(0, total_bytes - sz)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def resolve_demo_file(
+    input_path: Path,
+    progress_cb: Callable[[int], None] | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Path:
     last = [-1]
+    _check_cancelled(cancel_event)
     lower = input_path.name.lower()
     if lower.endswith(".dem"):
         _report_progress(progress_cb, 12, last)
@@ -496,15 +657,18 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
     if lower.endswith(".zst"):
         import zstandard as zstd
 
-        inner_name = Path(input_path.name[:-4]).name.strip(" .")
-        if not inner_name:
+        raw_inner = Path(input_path.name[:-4]).name.strip(" .")
+        if not raw_inner:
             raise ValueError(f"Invalid .zst demo filename: {input_path.name}")
-        if not inner_name.lower().endswith(".dem"):
-            inner_name = f"{inner_name}.dem"
-        out_dem = CACHE_DIR / inner_name
-        if not out_dem.exists() or out_dem.stat().st_mtime < input_path.stat().st_mtime:
+        if raw_inner.lower().endswith(".dem"):
+            raw_inner = raw_inner[:-4]
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_inner).strip(" .") or "demo"
+        st = input_path.stat()
+        zst_key = hashlib.md5(f"{input_path.resolve()}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:8]
+        out_dem = CACHE_DIR / f"{safe_stem}_{zst_key}.dem"
+        if not out_dem.exists() or out_dem.stat().st_mtime < st.st_mtime:
             _report_progress(progress_cb, 2, last)
-            total_sz = max(1, input_path.stat().st_size)
+            total_sz = max(1, st.st_size)
             dctx = zstd.ZstdDecompressor()
             tmp_dem = CACHE_DIR / f".{out_dem.name}.{os.getpid()}.{threading.get_ident()}.tmp"
             written = 0
@@ -512,6 +676,7 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
                 with input_path.open("rb") as fin, tmp_dem.open("wb") as fout:
                     with dctx.stream_reader(fin) as reader:
                         while True:
+                            _check_cancelled(cancel_event)
                             chunk = reader.read(1024 * 1024)
                             if not chunk:
                                 break
@@ -529,22 +694,33 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
 
     if lower.endswith(".zip"):
         st = input_path.stat()
-        zip_key = hashlib.md5(f"{input_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:8]
+        zip_key = hashlib.md5(f"{input_path.resolve()}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:8]
         with zipfile.ZipFile(input_path, "r") as zf:
-            dem_members = [n for n in zf.namelist() if n.lower().endswith(".dem")]
-            if not dem_members:
+            dem_infos = [
+                info
+                for info in zf.infolist()
+                if not info.is_dir()
+                and info.filename.lower().endswith(".dem")
+                and "__macosx/" not in info.filename.lower().replace("\\", "/")
+                and not Path(info.filename).name.startswith("._")
+            ]
+            if not dem_infos:
                 raise ValueError(f"No .dem found inside zip: {input_path}")
-            target_name = dem_members[0]
+            target_info = dem_infos[0]
+            if target_info.file_size > _MAX_EXTRACTED_DEMO_BYTES:
+                raise ValueError("Decompressed .zip demo exceeds safety size limit")
+            target_name = target_info.filename
             raw_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(target_name).stem).strip(" .") or "demo"
             out_dem = CACHE_DIR / f"{raw_stem}_{zip_key}.dem"
             if not out_dem.exists() or out_dem.stat().st_mtime < st.st_mtime:
                 _report_progress(progress_cb, 2, last)
-                total_sz = max(1, zf.getinfo(target_name).file_size)
+                total_sz = max(1, target_info.file_size)
                 done = 0
                 tmp_dem = CACHE_DIR / f".{out_dem.name}.{os.getpid()}.{threading.get_ident()}.tmp"
                 try:
                     with zf.open(target_name) as src, tmp_dem.open("wb") as dst:
                         while True:
+                            _check_cancelled(cancel_event)
                             chunk = src.read(1024 * 1024)
                             if not chunk:
                                 break
@@ -563,10 +739,11 @@ def resolve_demo_file(input_path: Path, progress_cb: Callable[[int], None] | Non
     raise ValueError(f"Unsupported demo file extension: {input_path.name}")
 
 
-def get_cache_path(dem_path: Path) -> Path:
+def get_cache_path(dem_path: Path, tick_step: int = 1) -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     st = dem_path.stat()
-    key = hashlib.md5(f"v26:{dem_path.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    step = max(1, int(tick_step))
+    key = hashlib.md5(f"v27:{dem_path.name}:{st.st_size}:{st.st_mtime_ns}:{step}".encode()).hexdigest()[:10]
     return CACHE_DIR / f"{dem_path.stem}_{key}.json"
 
 
@@ -594,41 +771,62 @@ def _start_c4_extractor(dem_path: Path) -> subprocess.Popen | None:
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        return subprocess.Popen([str(exe), str(dem_path)], **kwargs)
+        proc = subprocess.Popen([str(exe), str(dem_path)], **kwargs)
     except OSError:
         return None
+    with _c4_procs_lock:
+        _active_c4_procs.add(proc)
+    return proc
 
 
-def _collect_c4_timeline(proc: subprocess.Popen | None, sid_to_idx: dict) -> list[list]:
+def _collect_c4_timeline(
+    proc: subprocess.Popen | None,
+    sid_to_idx: dict,
+    cancel_event: threading.Event | None = None,
+) -> list[list]:
     if proc is None:
         return []
+    _check_cancelled(cancel_event)
     try:
         out_bytes, _ = proc.communicate(timeout=60)
     except Exception:
-        try:
-            proc.kill()
-            proc.wait(timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        _terminate_proc(proc)
         return []
+    finally:
+        with _c4_procs_lock:
+            _active_c4_procs.discard(proc)
+    _check_cancelled(cancel_event)
     if proc.returncode != 0 or not out_bytes:
         return []
     try:
         raw = json.loads(out_bytes.decode("utf-8"))
     except Exception:
         return []
+    if not isinstance(raw, dict):
+        return []
 
     sid_get = sid_to_idx.get
     out: list[list] = []
-    for ev in raw.get("events") or ():
-        if len(ev) < 7:
+    raw_events = raw.get("events")
+    if not isinstance(raw_events, list):
+        return []
+    for ev in raw_events:
+        if not isinstance(ev, (list, tuple)) or len(ev) < 7:
             continue
-        tk, st, x, y, z, carrier_sid, spot_sids = ev[:7]
-        c_idx = sid_get(str(carrier_sid), -1) if carrier_sid else -1
-        if c_idx is None:
-            c_idx = -1
-        sp_idxs = [si for s in (spot_sids or ()) if (si := sid_get(str(s))) is not None]
-        out.append([int(tk), str(st), float(x), float(y), float(z), int(c_idx), sp_idxs])
+        try:
+            tk, st, x, y, z, carrier_sid, spot_sids = ev[:7]
+            tk_i = int(tk)
+            fx, fy, fz = float(x), float(y), float(z)
+            if not (math.isfinite(fx) and math.isfinite(fy) and math.isfinite(fz)):
+                continue
+            c_idx = sid_get(str(carrier_sid), -1) if carrier_sid else -1
+            if c_idx is None:
+                c_idx = -1
+            sp_iter = spot_sids if isinstance(spot_sids, (list, tuple)) else ()
+            sp_idxs = [si for s in sp_iter if (si := sid_get(str(s))) is not None]
+            out.append([tk_i, str(st), fx, fy, fz, int(c_idx), sp_idxs])
+        except (TypeError, ValueError, OverflowError):
+            continue
     return out
 
 
@@ -702,6 +900,16 @@ def build_round_facts(
         for e in (bomb_events or [])
         if e.get("type", "bomb_planted") == "bomb_planted"
     ]
+    defuses_all = [
+        int(e["tick"])
+        for e in (bomb_events or [])
+        if e.get("type") == "bomb_defused"
+    ]
+    explodes_all = [
+        int(e["tick"])
+        for e in (bomb_events or [])
+        if e.get("type") == "bomb_exploded"
+    ]
     facts_out: list[dict] = []
 
     for ri, r in enumerate(rounds):
@@ -762,7 +970,12 @@ def build_round_facts(
                         t_end += 1
 
         if plant_tick is not None:
-            if (re_act - plant_tick) / tr >= 39.0:
+            ev_hi = r_end + 16
+            if any(plant_tick <= dt <= ev_hi for dt in defuses_all):
+                winner, reason = 3, "defused"
+            elif any(plant_tick <= et <= ev_hi for et in explodes_all):
+                winner, reason = 2, "exploded"
+            elif (re_act - plant_tick) / tr >= 39.0:
                 winner, reason = 2, "exploded"
             elif ct_end == 0:
                 winner, reason = 2, "t_elim_postplant"
@@ -927,14 +1140,13 @@ def build_round_facts(
     return facts_out
 
 
-def _write_cache_atomic(out_json: Path, payload: dict):
+def _write_cache_atomic(out_json: Path, payload: dict, *, protect: tuple[Path, ...] = ()):
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_json.with_name(f".{out_json.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp_path.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
-        os.replace(tmp_path, out_json)
+        atomic_write_text(out_json, json.dumps(payload, separators=(",", ":"), allow_nan=False))
+        prune_cache_dir(out_json.parent, protect=(out_json, *protect))
     except Exception:
-        tmp_path.unlink(missing_ok=True)
+        pass
 
 
 def parse_demo(
@@ -943,12 +1155,19 @@ def parse_demo(
     tick_step: int = 1,
     progress_cb: Callable[[int], None] | None = None,
     async_cache: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[dict, Path]:
     last_pct = [-1]
+    _check_cancelled(cancel_event)
     _report_progress(progress_cb, 1, last_pct)
-    dem_path = dem_input if dem_input.name.lower().endswith(".dem") else resolve_demo_file(dem_input, progress_cb=progress_cb)
+    dem_path = (
+        dem_input
+        if dem_input.name.lower().endswith(".dem")
+        else resolve_demo_file(dem_input, progress_cb=progress_cb, cancel_event=cancel_event)
+    )
+    _check_cancelled(cancel_event)
     if out_json is None:
-        out_json = get_cache_path(dem_path)
+        out_json = get_cache_path(dem_path, tick_step=tick_step)
         if out_json.exists():
             try:
                 payload = json.loads(out_json.read_text(encoding="utf-8"))
@@ -969,14 +1188,10 @@ def parse_demo(
             progress_cb=progress_cb,
             last_pct=last_pct,
             async_cache=async_cache,
+            cancel_event=cancel_event,
         )
     finally:
-        if c4_proc is not None and c4_proc.poll() is None:
-            try:
-                c4_proc.kill()
-                c4_proc.wait(timeout=5)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        _terminate_proc(c4_proc)
 
 
 _DEMO_EVENT_NAMES = [
@@ -984,6 +1199,8 @@ _DEMO_EVENT_NAMES = [
     "round_freeze_end",
     "round_end",
     "bomb_planted",
+    "bomb_defused",
+    "bomb_exploded",
     "bomb_beginplant",
     "bomb_begindefuse",
     "weapon_fire",
@@ -1076,13 +1293,16 @@ def _extract_rounds_and_bombs(
         )
 
     bomb_events = []
-    if "bomb_planted" in ev_map:
-        b_tbl = ev_map["bomb_planted"]
-        b_ticks = _to_list(b_tbl.get("tick"))
-        for t, usid in zip(b_ticks, _col(b_tbl, "user_steamid", len(b_ticks), "")):
-            bomb_events.append(
-                {"type": "bomb_planted", "tick": int(t), "user_sid": "" if _is_na(usid) else str(usid)}
-            )
+    for ev_name in ("bomb_planted", "bomb_defused", "bomb_exploded"):
+        if ev_name in ev_map:
+            b_tbl = ev_map[ev_name]
+            b_ticks = _to_list(b_tbl.get("tick"))
+            for t, usid in zip(b_ticks, _col(b_tbl, "user_steamid", len(b_ticks), "")):
+                if _is_na(t):
+                    continue
+                bomb_events.append(
+                    {"type": ev_name, "tick": int(t), "user_sid": "" if _is_na(usid) else str(usid)}
+                )
     bomb_events.sort(key=lambda e: e["tick"])
     return (rounds, bomb_events, freeze_ticks, round_start_exclude, max_end_tick)
 
@@ -1153,28 +1373,40 @@ def _extract_players_and_frames(
     tick_slices: list[tuple[int, int, int]],
     progress_cb: Callable[[int], None] | None,
     last_pct: list[int],
+    *,
+    identity_take: bool = False,
 ) -> tuple[list[dict], dict, list[int], list[list]]:
-    pa_idx = pa.array(sampled_indices, type=pa.int32()) if sampled_indices else None
-    sids_col = _take_list(wanted_ticks_tbl.get("steamid"), sampled_indices, pa_idx)
-    names_col = _take_list(wanted_ticks_tbl.get("name"), sampled_indices, pa_idx)
-    xs_col = _take_list(wanted_ticks_tbl.get("X"), sampled_indices, pa_idx)
-    ys_col = _take_list(wanted_ticks_tbl.get("Y"), sampled_indices, pa_idx)
-    zs_col = _take_list(wanted_ticks_tbl.get("Z"), sampled_indices, pa_idx)
-    yaws_col = _take_list(wanted_ticks_tbl.get("yaw"), sampled_indices, pa_idx)
-    teams_col = _take_list(wanted_ticks_tbl.get("team_num"), sampled_indices, pa_idx)
-    alives_col = _take_list(wanted_ticks_tbl.get("is_alive"), sampled_indices, pa_idx)
-    life_states_col = _take_list(wanted_ticks_tbl.get("life_state"), sampled_indices, pa_idx)
-    colors_col = _take_list(wanted_ticks_tbl.get("player_color"), sampled_indices, pa_idx)
-    spots_col = _take_list(wanted_ticks_tbl.get("approximate_spotted_by"), sampled_indices, pa_idx)
-    invs_col = _take_list(wanted_ticks_tbl.get("inventory"), sampled_indices, pa_idx)
-    planted_col = _take_list(wanted_ticks_tbl.get("is_bomb_planted"), sampled_indices, pa_idx)
-    vxs_col = _take_list(wanted_ticks_tbl.get("velocity_X"), sampled_indices, pa_idx)
-    vys_col = _take_list(wanted_ticks_tbl.get("velocity_Y"), sampled_indices, pa_idx)
-    weapons_col = _take_list(wanted_ticks_tbl.get("active_weapon_name"), sampled_indices, pa_idx)
-    scoped_col = _take_list(wanted_ticks_tbl.get("is_scoped"), sampled_indices, pa_idx)
-    air_col = _take_list(wanted_ticks_tbl.get("is_airborne"), sampled_indices, pa_idx)
-    user_ids_col = _take_list(wanted_ticks_tbl.get("user_id"), sampled_indices, pa_idx)
-    pings_col = _take_list(wanted_ticks_tbl.get("ping"), sampled_indices, pa_idx)
+    n_sampled = len(sampled_indices)
+    if identity_take:
+        def _col_sampled(name: str) -> list:
+            raw = wanted_ticks_tbl.get(name)
+            return _to_list(raw) if raw is not None else [None] * n_sampled
+    else:
+        pa_idx = pa.array(sampled_indices, type=pa.int32()) if sampled_indices else None
+
+        def _col_sampled(name: str) -> list:
+            return _take_list(wanted_ticks_tbl.get(name), sampled_indices, pa_idx)
+
+    sids_col = _col_sampled("steamid")
+    names_col = _col_sampled("name")
+    xs_col = _col_sampled("X")
+    ys_col = _col_sampled("Y")
+    zs_col = _col_sampled("Z")
+    yaws_col = _col_sampled("yaw")
+    teams_col = _col_sampled("team_num")
+    alives_col = _col_sampled("is_alive")
+    life_states_col = _col_sampled("life_state")
+    colors_col = _col_sampled("player_color")
+    spots_col = _col_sampled("approximate_spotted_by")
+    invs_col = _col_sampled("inventory")
+    planted_col = _col_sampled("is_bomb_planted")
+    vxs_col = _col_sampled("velocity_X")
+    vys_col = _col_sampled("velocity_Y")
+    weapons_col = _col_sampled("active_weapon_name")
+    scoped_col = _col_sampled("is_scoped")
+    air_col = _col_sampled("is_airborne")
+    user_ids_col = _col_sampled("user_id")
+    pings_col = _col_sampled("ping")
     _report_progress(progress_cb, 60, last_pct)
 
     players = []
@@ -1184,14 +1416,14 @@ def _extract_players_and_frames(
     for sid_raw, name_raw, team_raw, uid_raw, ping_raw in zip(
         sids_col, names_col, teams_col, user_ids_col, pings_col
     ):
-        if sid_raw is None:
+        if _is_na(sid_raw):
             continue
         p_idx = sid_to_idx.get(sid_raw)
         if p_idx is None:
             p_idx = len(players)
             sid_to_idx[sid_raw] = p_idx
             sid_to_idx[str(sid_raw)] = p_idx
-            t_num = int(team_raw) if (team_raw is not None and team_raw == team_raw) else 0
+            t_num = int(team_raw) if _is_finite_num(team_raw) else 0
             n_str = "" if _is_na(name_raw) else str(name_raw)
             n_norm = n_str.strip()
             init_name = n_str if (n_norm and n_norm.lower() != "unconnected") else "Player"
@@ -1207,7 +1439,7 @@ def _extract_players_and_frames(
             ping_counts.append({})
         else:
             pl = players[p_idx]
-            if name_raw is not None and name_raw != pl["name"] and name_raw == name_raw:
+            if not _is_na(name_raw) and name_raw != pl["name"]:
                 n_str = str(name_raw)
                 n_norm = n_str.strip()
                 if n_norm and n_norm.lower() != "unconnected":
@@ -1261,7 +1493,7 @@ def _extract_players_and_frames(
             p_idx = sid_get(sids_col[idx])
             x_raw = xs_col[idx]
             y_raw = ys_col[idx]
-            if p_idx is None or x_raw is None or y_raw is None or x_raw != x_raw or y_raw != y_raw:
+            if p_idx is None or not (_is_finite_num(x_raw) and _is_finite_num(y_raw)):
                 continue
 
             inv_raw = invs_col[idx]
@@ -1278,13 +1510,13 @@ def _extract_players_and_frames(
             team_raw = teams_col[idx]
             alive_raw = alives_col[idx]
             ls_raw = life_states_col[idx]
-            life_state = (0 if alive_raw else 2) if (ls_raw is None or ls_raw != ls_raw) else int(ls_raw)
+            life_state = int(ls_raw) if _is_finite_num(ls_raw) else (0 if alive_raw else 2)
             col_raw = colors_col[idx]
             vx_raw = vxs_col[idx]
             vy_raw = vys_col[idx]
-            if alive_raw and vx_raw is not None and vy_raw is not None and vx_raw == vx_raw and vy_raw == vy_raw:
+            if alive_raw and _is_finite_num(vx_raw) and _is_finite_num(vy_raw):
                 raw_spd = math.hypot(float(vx_raw), float(vy_raw))
-                spd = 0 if raw_spd > 1000.0 else int(round(raw_spd))
+                spd = 0 if (not math.isfinite(raw_spd) or raw_spd > 1000.0) else int(round(raw_spd))
             else:
                 spd = 0
             max_spd, _ = get_weapon_max_speed(weapons_col[idx], bool(scoped_col[idx]))
@@ -1295,11 +1527,11 @@ def _extract_players_and_frames(
                     p_idx,
                     round(float(x_raw), 1),
                     round(float(y_raw), 1),
-                    0.0 if (z_raw is None or z_raw != z_raw) else round(float(z_raw), 1),
-                    0.0 if (yaw_raw is None or yaw_raw != yaw_raw) else round(float(yaw_raw), 1),
-                    init_teams[p_idx] if (team_raw is None or team_raw != team_raw) else int(team_raw),
+                    round(float(z_raw), 1) if _is_finite_num(z_raw) else 0.0,
+                    round(float(yaw_raw), 1) if _is_finite_num(yaw_raw) else 0.0,
+                    int(team_raw) if _is_finite_num(team_raw) else init_teams[p_idx],
                     1 if alive_raw else 0,
-                    "gray" if (col_raw is None or col_raw != col_raw) else str(col_raw),
+                    "gray" if _is_na(col_raw) else str(col_raw),
                     has_c4,
                     spot_idxs,
                     spd,
@@ -1320,12 +1552,12 @@ def _extract_players_and_frames(
 def _build_shot_entry(
     ti: int, vx_r, vy_r, wpn_r, fallback_wpn: str, scoped_r, air_r
 ) -> list[int]:
-    if vx_r is not None and vy_r is not None and vx_r == vx_r and vy_r == vy_r:
+    if _is_finite_num(vx_r) and _is_finite_num(vy_r):
         raw_spd = math.hypot(float(vx_r), float(vy_r))
-        shot_spd = 0 if raw_spd > 1000.0 else int(round(raw_spd))
+        shot_spd = 0 if (not math.isfinite(raw_spd) or raw_spd > 1000.0) else int(round(raw_spd))
     else:
         shot_spd = 0
-    w_name = str(wpn_r) if (wpn_r is not None and wpn_r == wpn_r and str(wpn_r)) else fallback_wpn
+    w_name = str(wpn_r) if (not _is_na(wpn_r) and str(wpn_r)) else fallback_wpn
     shot_max_spd, _ = get_weapon_max_speed(w_name, bool(scoped_r))
     shot_air = 1 if air_r else 0
     thresh = shot_max_spd * ACCURATE_SPEED_RATIO
@@ -1635,7 +1867,7 @@ def _extract_tick_streams(
                 all_places,
             )
         ):
-            if sid_raw is None:
+            if _is_na(sid_raw):
                 continue
             p_idx = sid_get(sid_raw)
             if p_idx is None:
@@ -1644,18 +1876,18 @@ def _extract_tick_streams(
             alive_now = bool(alive_raw)
             if has_hurts and ti in hurt_watch_ticks and (ti, p_idx) in hurt_watch_keys:
                 vm_r = all_vm[row_i]
-                if vm_r is not None and vm_r == vm_r:
+                if _is_finite_num(vm_r):
                     vm_samples[(ti, p_idx)] = float(vm_r)
             if need_flash_fallback and ti in fd_watch_ticks:
                 fd_r = all_fdur[row_i]
-                fd_v = float(fd_r) if (fd_r is not None and fd_r == fd_r) else 0.0
+                fd_v = float(fd_r) if _is_finite_num(fd_r) else 0.0
                 fx_r, fy_r, fz_r = all_fx[row_i], all_fy[row_i], all_fz[row_i]
                 flash_dur_samples[(ti, p_idx)] = (
                     fd_v,
                     alive_now,
-                    float(fx_r) if (fx_r is not None and fx_r == fx_r) else 0.0,
-                    float(fy_r) if (fy_r is not None and fy_r == fy_r) else 0.0,
-                    float(fz_r) if (fz_r is not None and fz_r == fz_r) else 0.0,
+                    float(fx_r) if _is_finite_num(fx_r) else 0.0,
+                    float(fy_r) if _is_finite_num(fy_r) else 0.0,
+                    float(fz_r) if _is_finite_num(fz_r) else 0.0,
                 )
             pid = _resolve_pid(alive_now, raw_pl)
             if alive_now:
@@ -2043,21 +2275,27 @@ def _parse_demo_uncached(
     progress_cb: Callable[[int], None] | None,
     last_pct: list[int],
     async_cache: bool,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[dict, Path]:
+    _check_cancelled(cancel_event)
     parser = DemoParser(str(dem_path))
     header = parser.parse_header()
     map_name = header.get("map_name", "de_cache")
     overview = extract_map_overview(map_name)
     _report_progress(progress_cb, 16, last_pct)
+    _check_cancelled(cancel_event)
 
     ev_map = dict(parser.parse_events(_DEMO_EVENT_NAMES))
     _report_progress(progress_cb, 25, last_pct)
+    _check_cancelled(cancel_event)
 
     rounds, bomb_events, freeze_ticks, round_start_exclude, max_end_tick = _extract_rounds_and_bombs(ev_map)
     _report_progress(progress_cb, 30, last_pct)
+    _check_cancelled(cancel_event)
 
     wanted_ticks_tbl = parser.parse_ticks(_DEMO_TICK_PROPS)
     _report_progress(progress_cb, 45, last_pct)
+    _check_cancelled(cancel_event)
 
     ticks_col = _to_list(wanted_ticks_tbl.get("tick"))
     monotonic, sampled_indices, tick_slices, score_row_idxs = _sample_tick_rows(ticks_col, max_end_tick, tick_step)
@@ -2070,9 +2308,16 @@ def _parse_demo_uncached(
         _take_list(wanted_ticks_tbl.get("team_rounds_total"), score_row_idxs, pa_score_idx),
     )
 
+    identity_take = monotonic and max(1, int(tick_step)) == 1 and len(sampled_indices) == len(ticks_col)
     players, sid_to_idx, init_teams, frames = _extract_players_and_frames(
-        wanted_ticks_tbl, sampled_indices, tick_slices, progress_cb, last_pct
+        wanted_ticks_tbl,
+        sampled_indices,
+        tick_slices,
+        progress_cb,
+        last_pct,
+        identity_take=identity_take,
     )
+    _check_cancelled(cancel_event)
     n_players = len(players)
     sid_get = sid_to_idx.get
 
@@ -2080,14 +2325,16 @@ def _parse_demo_uncached(
     streams = _extract_tick_streams(
         wanted_ticks_tbl, ticks_col, monotonic, sid_get, n_players, round_start_exclude, combat
     )
+    _check_cancelled(cancel_event)
     frame_ticks = [f[0] for f in frames]
     util_kills = _extract_utility_and_kills(
         ev_map, sid_get, n_players, rounds, frames, frame_ticks, init_teams, freeze_ticks, combat, streams
     )
     _report_progress(progress_cb, 97, last_pct)
+    _check_cancelled(cancel_event)
 
     voice_intervals, has_voice = _extract_voice_intervals(parser, sid_get, n_players)
-    c4_timeline = _collect_c4_timeline(c4_proc, sid_to_idx)
+    c4_timeline = _collect_c4_timeline(c4_proc, sid_to_idx, cancel_event=cancel_event)
     round_facts = build_round_facts(rounds, frames, frame_ticks, bomb_events, tickrate=64.0)
 
     default_pov_idx = players[0]["idx"] if players else 0
@@ -2122,10 +2369,16 @@ def _parse_demo_uncached(
         "player_places": streams["player_places"],
     }
 
+    _check_cancelled(cancel_event)
     if async_cache:
-        threading.Thread(target=_write_cache_atomic, args=(out_json, payload), daemon=True).start()
+        threading.Thread(
+            target=_write_cache_atomic,
+            args=(out_json, payload),
+            kwargs={"protect": (dem_path,)},
+            daemon=True,
+        ).start()
     else:
-        _write_cache_atomic(out_json, payload)
+        _write_cache_atomic(out_json, payload, protect=(dem_path,))
     _report_progress(progress_cb, 100, last_pct)
     return payload, out_json
 

@@ -89,6 +89,7 @@ class LauncherApiAndIoTests(unittest.TestCase):
             z1 = tmp_root / "match_a.zip"
             z2 = tmp_root / "match_b.zip"
             with zipfile.ZipFile(z1, "w") as zf:
+                zf.writestr("__MACOSX/._match.dem", b"APPLE_DOUBLE_JUNK")
                 zf.writestr("match.dem", b"DEMO_CONTENT_ALPHA")
             with zipfile.ZipFile(z2, "w") as zf:
                 zf.writestr("match.dem", b"DEMO_CONTENT_BETA_LONGER")
@@ -101,6 +102,91 @@ class LauncherApiAndIoTests(unittest.TestCase):
             self.assertEqual(out1.read_bytes(), b"DEMO_CONTENT_ALPHA")
             self.assertEqual(out2.read_bytes(), b"DEMO_CONTENT_BETA_LONGER")
             self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+
+    def test_extractor_zst_collision_cache_key_pruning_bomb_events_and_c4_resilience(self):
+        import zstandard as zstd
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_root = Path(td)
+            cache_dir = tmp_root / "cache"
+            cache_dir.mkdir()
+
+            # Two .zst files with identical names in different directories must not collide
+            d1 = tmp_root / "dir1"
+            d2 = tmp_root / "dir2"
+            d1.mkdir()
+            d2.mkdir()
+            cctx = zstd.ZstdCompressor()
+            zst1 = d1 / "same.dem.zst"
+            zst2 = d2 / "same.dem.zst"
+            zst1.write_bytes(cctx.compress(b"ALPHA_ZST_DEMO"))
+            zst2.write_bytes(cctx.compress(b"BETA_ZST_DEMO_2"))
+
+            with mock.patch.object(demo_extractor, "CACHE_DIR", cache_dir):
+                out1 = demo_extractor.resolve_demo_file(zst1)
+                out2 = demo_extractor.resolve_demo_file(zst2)
+                self.assertNotEqual(out1, out2)
+                self.assertEqual(out1.read_bytes(), b"ALPHA_ZST_DEMO")
+                self.assertEqual(out2.read_bytes(), b"BETA_ZST_DEMO_2")
+
+                # Cancel token aborts resolve cleanly
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                with self.assertRaises(demo_extractor.ParseCancelled):
+                    demo_extractor.resolve_demo_file(zst1, cancel_event=cancel_ev)
+
+                # get_cache_path includes tick_step
+                p1 = demo_extractor.get_cache_path(out1, tick_step=1)
+                p2 = demo_extractor.get_cache_path(out1, tick_step=2)
+                self.assertNotEqual(p1, p2)
+
+            # prune_cache_dir cleans stale .tmp and evicts oldest json while protecting active & crash log
+            p_old = cache_dir / "old.json"
+            p_mid = cache_dir / "mid.json"
+            p_new = cache_dir / "new.json"
+            p_tmp = cache_dir / ".stale.tmp"
+            p_log = cache_dir / "truepov_crash.log"
+            for idx, p in enumerate((p_old, p_mid, p_new)):
+                p.write_text("{}", encoding="utf-8")
+                os.utime(p, (1000 + idx * 10, 1000 + idx * 10))
+            p_tmp.write_text("partial", encoding="utf-8")
+            os.utime(p_tmp, (10, 10))
+            p_log.write_text("log", encoding="utf-8")
+            demo_extractor.prune_cache_dir(cache_dir, max_json_files=1, protect=(p_new,), tmp_max_age_sec=60.0)
+            self.assertFalse(p_tmp.exists())
+            self.assertFalse(p_old.exists())
+            self.assertTrue(p_new.exists())
+            self.assertTrue(p_log.exists())
+
+        # _is_na catches +/-inf; _decode_vtex_to_png rejects truncated bytes safely
+        self.assertTrue(demo_extractor._is_na(float("inf")))
+        self.assertTrue(demo_extractor._is_na(float("-inf")))
+        self.assertFalse(demo_extractor._decode_vtex_to_png(b"short", Path("ignored.png")))
+
+        # build_round_facts respects explicit bomb_defused even after 39s clutch defuse
+        rounds = [{"id": 0, "start_tick": 100, "freeze_end_tick": 200, "end_tick": 4000}]
+        frames = [
+            [3872, 1, [[0, 0.0, 0.0, 0.0, 0.0, 3, 1, "blue", 0, []], [1, 10.0, 0.0, 0.0, 0.0, 2, 0, "yellow", 0, []]]],
+        ]
+        bomb_events = [
+            {"type": "bomb_planted", "tick": 1000, "user_sid": "2"},
+            {"type": "bomb_defused", "tick": 3530, "user_sid": "1"},  # 39.53s after plant!
+        ]
+        facts = demo_extractor.build_round_facts(rounds, frames, [3872], bomb_events, tickrate=64.0)
+        self.assertEqual(facts[0]["winner"], 3)
+        self.assertEqual(facts[0]["reason"], "defused")
+
+        # _collect_c4_timeline skips malformed/non-finite entries without crashing
+        class _MockC4Proc:
+            returncode = 0
+            def communicate(self, timeout=None):
+                return (
+                    b'{"events": ["bad", [100, "dropped", "NaN", 0, 0, "", []], [200, "planted", 1.5, 2.5, 3.5, "s1", ["s2"]]]}',
+                    None,
+                )
+
+        tl = demo_extractor._collect_c4_timeline(_MockC4Proc(), {"s1": 0, "s2": 1})
+        self.assertEqual(tl, [[200, "planted", 1.5, 2.5, 3.5, 0, [1]]])
 
     def test_parse_demo_recovers_from_corrupt_cache_and_cleans_up_c4_proc(self):
         class _FakeProc:
