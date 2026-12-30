@@ -5,7 +5,7 @@ import time
 import webbrowser
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
@@ -49,8 +49,10 @@ from truepov.settings_tabs import SettingsTabsMixin
 from truepov.ui_theme import ConfirmActionButton, block_signals, build_settings_base_qss, set_dynamic_prop
 from truepov.voice_panel import VoicePanel
 from truepov.win32 import (
+    _clamp_window_to_screens,
     _primary_screen_geom,
     _screen_geom_for_rect,
+    _sync_interactive_cursor,
     find_cs2_client_rect,
 )
 
@@ -138,16 +140,16 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         panes.addWidget(left_pane)
 
         v_sep1 = QWidget()
+        v_sep1.setProperty("class", "vSep")
         v_sep1.setFixedWidth(1)
-        v_sep1.setStyleSheet("background-color: #262b34;")
         panes.addWidget(v_sep1)
 
         self.remote_panel = DemoRemotePanel(self.overlay, self)
         panes.addWidget(self.remote_panel)
 
         v_sep2 = QWidget()
+        v_sep2.setProperty("class", "vSep")
         v_sep2.setFixedWidth(1)
-        v_sep2.setStyleSheet("background-color: #262b34;")
         panes.addWidget(v_sep2)
 
         self.voice_panel = VoicePanel(self.overlay, self)
@@ -374,8 +376,6 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         self.refresh_connection_status()
         self._sync_window_size()
         if self.isVisible():
-            from truepov.win32 import _clamp_window_to_screens
-
             _clamp_window_to_screens(self)
 
     def refresh_labels(self):
@@ -384,18 +384,10 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         k_disp = k_enemies if len(k_enemies) <= 10 else f"{k_enemies[:9]}…"
         if self.overlay.pov_mode:
             self.mode_btn.setText(t("settings.radar.enemies_off", key=k_disp))
-            self.mode_btn.setStyleSheet(
-                "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; font-weight: 500; padding: 3px 9px; font-size: 11.5px; }"
-                "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
-                "QPushButton:disabled { background: #16181c; color: #5b626e; border-color: #232730; }"
-            )
+            set_dynamic_prop(self.mode_btn, "active", "false")
         else:
             self.mode_btn.setText(t("settings.radar.enemies_on", key=k_disp))
-            self.mode_btn.setStyleSheet(
-                "QPushButton { background: #335d8a; border: 1px solid #487bb0; color: #f0f4f8; font-weight: 600; padding: 3px 9px; font-size: 11.5px; }"
-                "QPushButton:hover { background: #3d6da1; }"
-                "QPushButton:disabled { background: #16181c; color: #5b626e; border-color: #232730; }"
-            )
+            set_dynamic_prop(self.mode_btn, "active", "true")
         self.done_btn.setText(t("settings.done", key=k_settings))
         self.done_btn.setToolTip(t("settings.done_tooltip", key=k_settings))
         if not self.btn_key_enemies._capturing:
@@ -441,6 +433,9 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             self.lbl_opacity_val,
         ):
             w.setEnabled(radar_on)
+        _sync_interactive_cursor(self.mode_btn)
+        for sld in (self.sld_size, self.sld_icons, self.sld_opacity):
+            _sync_interactive_cursor(sld)
         square_on = bool(self.overlay.cfg.get("square", False))
         for w in (
             self.chk_rotate,
@@ -450,6 +445,7 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             self.lbl_zoom_val,
         ):
             w.setEnabled(radar_on and not square_on)
+        _sync_interactive_cursor(self.sld_zoom)
 
         keys_on = bool(self.overlay.cfg.get("keys_enabled", True))
         for w in (
@@ -460,6 +456,7 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             self.lbl_keys_scale_val,
         ):
             w.setEnabled(keys_on)
+        _sync_interactive_cursor(self.sld_keys_scale)
 
         k_style = str(self.overlay.cfg.get("keys_style", KEYSTROKE_STYLE_DEFAULT))
         ks_idx = self.cmb_keys_style.findData(k_style)
@@ -481,6 +478,9 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             *self._strafe_style_btns.values(),
         ):
             w.setEnabled(strafe_on)
+        for w in (self.sld_strafe_scale, self.sld_strafe_width, self.sld_strafe_time, *self._strafe_style_btns.values()):
+            _sync_interactive_cursor(w)
+        self.spn_strafe_width.setCursor(Qt.IBeamCursor if strafe_on else Qt.ArrowCursor)
 
         active_cid = self.overlay._active_hud_color_id()
         cmb_idx = self.cmb_hud_color.findData(active_cid)
@@ -739,6 +739,21 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         parsed = self._parse_web_port_input()
         can_apply = parsed is not None and (active_port is None or parsed != active_port)
         self.btn_apply_web_port.setEnabled(can_apply)
+        _sync_interactive_cursor(self.btn_apply_web_port)
+
+    def eventFilter(self, watched, event):
+        et = event.type()
+        if et in (QEvent.FocusIn, QEvent.FocusOut) and hasattr(self, "spn_web_port"):
+            try:
+                spn = self.spn_web_port
+                if watched is spn or watched is spn.lineEdit():
+                    if hasattr(self, "_web_url_box"):
+                        set_dynamic_prop(self._web_url_box, "focused", "true" if et == QEvent.FocusIn else "false")
+                    if et == QEvent.FocusOut and self._parse_web_port_input() is None:
+                        self._reset_web_port_input()
+            except RuntimeError:
+                pass
+        return super().eventFilter(watched, event)
 
     def _on_apply_web_port(self):
         self._sync_web_port_button()
@@ -826,12 +841,20 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
                 ),
             ),
         )
+        if self._web_port_err_port is not None and now >= self._web_port_err_until:
+            self._web_port_err_port = None
+            self._web_port_err_text = ""
+            self._web_port_err_until = 0.0
+            if not self.spn_web_port.hasFocus():
+                self._web_port_dirty = False
         if not self._web_port_dirty and not self.spn_web_port.hasFocus() and self.spn_web_port.value() != cfg_port:
             with block_signals(self.spn_web_port):
                 self.spn_web_port.setValue(cfg_port)
         self._sync_web_port_button()
         self.btn_copy_web_overlay_url.setEnabled(web_srv is not None)
         self.btn_open_web_setup.setEnabled(web_srv is not None)
+        _sync_interactive_cursor(self.btn_copy_web_overlay_url)
+        _sync_interactive_cursor(self.btn_open_web_setup)
         if self._web_port_err_text and now < self._web_port_err_until:
             web_txt = self._web_port_err_text
             web_col = "#e5a95c"
@@ -929,8 +952,14 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
 
     def mouseMoveEvent(self, event):
         if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
-            target = event.globalPosition().toPoint() - self._drag_origin
-            sg = _screen_geom_for_rect(target.x(), target.y(), self.width(), self.height(), available=True)
+            gp = event.globalPosition().toPoint()
+            target = gp - self._drag_origin
+            scr = QApplication.screenAt(gp)
+            sg = (
+                scr.availableGeometry()
+                if scr is not None
+                else _screen_geom_for_rect(target.x(), target.y(), self.width(), self.height(), available=True)
+            )
             tx = max(sg.left() - self.width() + 80, min(target.x(), sg.right() - 79))
             ty = max(sg.top(), min(target.y(), sg.bottom() - self._header_bar.height() + 1))
             self.move(tx, ty)
@@ -950,9 +979,7 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
                 if scr_name and scr_name != getattr(self, "_last_screen_name", ""):
                     self._last_screen_name = scr_name
                     self._sync_window_size(cur_scr.availableGeometry() if cur_scr is not None else None)
-                    from truepov.win32 import _clamp_window_to_screens
-
-                    _clamp_window_to_screens(self)
+                _clamp_window_to_screens(self)
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):

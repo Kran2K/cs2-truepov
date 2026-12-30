@@ -1079,7 +1079,6 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self.utility_chat_overlay.active_messages = self._get_active_utility_chat(display_tick, render_tick)
             utility_chat_sig = (
                 _utility_chat_paint_sig(self.utility_chat_overlay.active_messages),
-                self.cfg.get("hud_alpha"),
                 self.cfg.get("utility_chat_scale"),
                 self.edit_mode,
                 tab_h,

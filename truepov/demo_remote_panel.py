@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -35,7 +36,7 @@ from truepov.config import (
     PLAYER_LOCK_SAVE_SKIP_DEFAULT,
     _normalize_round_lead,
 )
-from truepov.i18n import t, ui_font_css
+from truepov.i18n import t
 from truepov.ui_theme import (
     DarkCheckBox as _DarkCheckBox,
     StyledComboBox as _StyledComboBox,
@@ -46,6 +47,7 @@ from truepov.ui_theme import (
     make_settings_card as _make_settings_card,
     set_dynamic_prop,
 )
+from truepov.win32 import _sync_interactive_cursor
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -69,15 +71,6 @@ class DemoRemotePanel(QWidget):
         )
 
         self.setObjectName("remoteRoot")
-        self._base_qss = """
-            QWidget#remoteRoot QPushButton[class="navBtn"] {
-                background: #16191e; border: 1px solid #2e343f; border-radius: 4px;
-                padding: 5px 8px; color: #dcdfe4; font-family: "Segoe UI", sans-serif; font-size: 11.5px; font-weight: 600;
-            }
-            QWidget#remoteRoot QPushButton[class="navBtn"]:hover { background: #232832; border-color: #487bb0; color: #f2f6fb; }
-            QWidget#remoteRoot QPushButton[class="navBtn"]:disabled { background: #16181c; color: #525965; border-color: #22262e; }
-            """
-        self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css()))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -90,11 +83,12 @@ class DemoRemotePanel(QWidget):
         self.hdr.setFixedHeight(22)
         self.hdr.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr_row.addWidget(self.hdr)
-        hdr_row.addStretch(1)
         self.info_lbl = QLabel("")
+        self.info_lbl.setProperty("class", "statusPill")
+        self.info_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.info_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.info_lbl.setFixedHeight(20)
-        hdr_row.addWidget(self.info_lbl)
+        hdr_row.addWidget(self.info_lbl, 1)
         root.addLayout(hdr_row)
 
         # Card 1: Navigation
@@ -147,8 +141,8 @@ class DemoRemotePanel(QWidget):
         cnav_l.addLayout(nav_grid)
 
         sep_nav = QWidget()
+        sep_nav.setProperty("class", "hSep")
         sep_nav.setFixedHeight(1)
-        sep_nav.setStyleSheet("background-color: #252b34;")
         cnav_l.addWidget(sep_nav)
 
         self.chk_halftime_skip = _DarkCheckBox(t("remote.skip_halftime"))
@@ -171,6 +165,7 @@ class DemoRemotePanel(QWidget):
         _configure_slider_page_step(self.sld_round_lead)
         _install_unfocused_wheel_guard(self.sld_round_lead)
         self.sld_round_lead.sliderPressed.connect(self._on_round_lead_pressed)
+        self.sld_round_lead.sliderReleased.connect(self._on_round_lead_released)
         self.sld_round_lead.valueChanged.connect(self._on_round_lead_slider)
         self.btn_round_lead_auto = QPushButton("")
         self.btn_round_lead_auto.setProperty("class", "segBtn")
@@ -248,8 +243,8 @@ class DemoRemotePanel(QWidget):
         clk_l.addWidget(self.cmb_lock_player)
 
         sep_rules = QWidget()
+        sep_rules.setProperty("class", "hSep")
         sep_rules.setFixedHeight(1)
-        sep_rules.setStyleSheet("background-color: #252b34;")
         clk_l.addWidget(sep_rules)
 
         death_delay_row = QHBoxLayout()
@@ -276,6 +271,7 @@ class DemoRemotePanel(QWidget):
         self.lbl_lock_delay_val.setProperty("class", "valLbl")
         self.lbl_lock_delay_val.setMinimumWidth(52)
         self.lbl_lock_delay_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_lock_delay_val.setToolTip(t("remote.death_wait_tooltip"))
         death_delay_row.addWidget(self.lbl_lock_delay)
         death_delay_row.addWidget(self.sld_lock_delay, 1)
         death_delay_row.addWidget(self.lbl_lock_delay_val)
@@ -312,10 +308,11 @@ class DemoRemotePanel(QWidget):
                 fm.horizontalAdvance(self.lbl_round_lead.text()),
                 fm.horizontalAdvance(self.lbl_kill_lead.text()),
                 fm.horizontalAdvance(self.lbl_death_lead.text()),
+                fm.horizontalAdvance(self.lbl_lock_delay.text()),
             )
             + 8,
         )
-        for lbl in (self.lbl_round_lead, self.lbl_kill_lead, self.lbl_death_lead):
+        for lbl in (self.lbl_round_lead, self.lbl_kill_lead, self.lbl_death_lead, self.lbl_lock_delay):
             lbl.setFixedWidth(max_w)
 
         val_font = QFont(self.lbl_round_lead.font())
@@ -330,11 +327,15 @@ class DemoRemotePanel(QWidget):
             f"{PLAYER_LOCK_ROUND_LEAD_MAX}{suf}",
         )
         max_val_w = max(48, max(vfm.horizontalAdvance(s) for s in val_samples) + 16)
-        for vlbl in (self.btn_round_lead_auto, self.lbl_kill_lead_val, self.lbl_death_lead_val):
+        for vlbl in (
+            self.btn_round_lead_auto,
+            self.lbl_kill_lead_val,
+            self.lbl_death_lead_val,
+            self.lbl_lock_delay_val,
+        ):
             vlbl.setFixedWidth(max_val_w)
 
     def retranslate_ui(self):
-        self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css()))
         self.hdr.setText(t("remote.pane"))
         if getattr(self.card_nav, "title_label", None) is not None:
             self.card_nav.title_label.setText(t("remote.card.navigation"))
@@ -355,6 +356,7 @@ class DemoRemotePanel(QWidget):
         self.lbl_lock_delay.setText(t("remote.death_wait"))
         self.lbl_lock_delay.setToolTip(t("remote.death_wait_tooltip"))
         self.sld_lock_delay.setToolTip(t("remote.death_wait_tooltip"))
+        self.lbl_lock_delay_val.setToolTip(t("remote.death_wait_tooltip"))
         self.chk_save_skip.setText(t("remote.skip_own_save"))
         self.chk_save_skip.setToolTip(t("remote.skip_own_save_tooltip"))
         self.chk_enemy_save_skip.setText(t("remote.skip_enemy_save"))
@@ -435,6 +437,10 @@ class DemoRemotePanel(QWidget):
     def _on_round_lead_pressed(self):
         if self._round_lead_auto:
             self._round_lead_auto = False
+            self._refresh_round_lead_ui()
+
+    def _on_round_lead_released(self):
+        if self.overlay.cfg.get("player_lock_round_lead") != _normalize_round_lead(self._current_round_lead_value()):
             self._on_player_lock_changed()
 
     def _on_round_lead_slider(self, val: int):
@@ -610,6 +616,16 @@ class DemoRemotePanel(QWidget):
             self.chk_enemy_save_skip,
         ):
             w.setEnabled(lock_active)
+        for w in (
+            self.btn_prev_round,
+            self.btn_next_round,
+            self.btn_prev_kill,
+            self.btn_next_kill,
+            self.btn_prev_death,
+            self.btn_next_death,
+            self.sld_lock_delay,
+        ):
+            _sync_interactive_cursor(w)
 
     def clear_feedback(self):
         self._feedback_key = ""
@@ -661,22 +677,11 @@ class DemoRemotePanel(QWidget):
             self._last_info_text = text
             self._last_info_kind = kind
             self.info_lbl.setVisible(kind != "hidden")
-            self.info_lbl.setText(text)
-            if kind == "feedback":
-                self.info_lbl.setStyleSheet(
-                    "background: rgba(240, 179, 106, 0.14); border: none; border-radius: 9px; "
-                    "padding: 1px 8px; color: #f0b36a; font-size: 10.5px; font-weight: 600;"
-                )
-            elif kind == "live":
-                self.info_lbl.setStyleSheet(
-                    "background: rgba(72, 123, 176, 0.22); border: none; border-radius: 9px; "
-                    "padding: 1px 8px; color: #b8d2ef; font-size: 10.5px; font-weight: 600;"
-                )
-            elif kind == "idle":
-                self.info_lbl.setStyleSheet(
-                    "background: rgba(255, 255, 255, 0.04); border: none; border-radius: 9px; "
-                    "padding: 1px 8px; color: #8c96a6; font-size: 10.5px; font-weight: 500;"
-                )
+            set_dynamic_prop(self.info_lbl, "kind", kind)
+            avail = max(80, self.info_lbl.width() - 16) if self.info_lbl.width() > 24 else 200
+            elided = QFontMetrics(self.info_lbl.font()).elidedText(text, Qt.ElideRight, avail)
+            self.info_lbl.setText(elided)
+            self.info_lbl.setToolTip(text if elided != text else "")
 
     def refresh_state(self):
         lock_sid = str(getattr(self.overlay, "_lock_target_sid", "") or "")

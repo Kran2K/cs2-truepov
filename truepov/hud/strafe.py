@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -646,7 +647,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         w_log = self._logical_width()
-        s = self.width() / max(1.0, w_log)
+        s = max(0.01, self.width() / max(1.0, w_log))
         painter.scale(s, s)
 
         hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
@@ -660,7 +661,7 @@ class StrafeOverlay(_DraggableHudOverlay):
 
         thresh_spd = self.weapon_max_speed * ACCURATE_SPEED_RATIO
 
-        speed_int = max(0, int(round(self.display_speed)))
+        speed_int = max(0, int(round(self.display_speed))) if math.isfinite(self.display_speed) else 0
         spd_col = QColor("#f0f4f8") if speed_int > 0 else QColor("#7c8490")
 
         self._draw_hud_text(painter, QRectF(6.0, 5.0, 34.0, 19.0), Qt.AlignLeft | Qt.AlignVCenter, str(speed_int), 14.5, QFont.DemiBold, spd_col, s)
@@ -709,5 +710,6 @@ class StrafeOverlay(_DraggableHudOverlay):
             painter,
             s,
             title_rect=title_rect,
-            title_align=Qt.AlignHCenter | Qt.AlignTop,
+            title_align=Qt.AlignCenter,
+            title_pill=True,
         )

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -62,24 +63,18 @@ class VoicePanel(QWidget):
         self.hdr.setFixedHeight(22)
         self.hdr.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr_row.addWidget(self.hdr)
-        hdr_row.addStretch(1)
         self.voice_status_lbl = QLabel("")
+        self.voice_status_lbl.setProperty("class", "statusPill")
+        self.voice_status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.voice_status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.voice_status_lbl.setFixedHeight(20)
-        self.voice_status_lbl.setStyleSheet(
-            "background: rgba(255, 255, 255, 0.04); border: none; border-radius: 9px; "
-            "padding: 1px 8px; color: #9aa4b2; font-size: 10px; font-weight: 600;"
-        )
         self.voice_status_lbl.setVisible(False)
-        hdr_row.addWidget(self.voice_status_lbl)
+        hdr_row.addWidget(self.voice_status_lbl, 1)
         self.btn_voice_reset = QPushButton(t("voice.reset"))
+        self.btn_voice_reset.setProperty("class", "mixerReset")
         self.btn_voice_reset.setFixedHeight(20)
         self.btn_voice_reset.setToolTip(t("voice.reset_tooltip"))
         self.btn_voice_reset.setCursor(Qt.PointingHandCursor)
-        self.btn_voice_reset.setStyleSheet(
-            "QPushButton { background: #16191e; border: 1px solid #2e343f; border-radius: 4px; color: #b8c2d0; padding: 1px 8px; font-size: 10.5px; }"
-            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
-            "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
-        )
         self.btn_voice_reset.clicked.connect(self.overlay.clear_voice_mixer)
         hdr_row.addWidget(self.btn_voice_reset)
         root.addLayout(hdr_row)
@@ -112,18 +107,12 @@ class VoicePanel(QWidget):
         self.chk_voice_reaction.toggled.connect(lambda val: self.overlay.set_voice_enemy_reaction(bool(val)))
         reaction_row.addWidget(self.chk_voice_reaction, 1)
 
-        step_css = (
-            "QPushButton { background: #16191e; border: 1px solid #2e343f; border-radius: 4px; "
-            "color: #dcdfe4; font-size: 12px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f4f7fb; }"
-            "QPushButton:disabled { background: #16181c; color: #4c535e; border-color: #22262e; }"
-        )
         self.btn_reaction_minus = QPushButton("−")
+        self.btn_reaction_minus.setProperty("class", "stepBtn")
         self.btn_reaction_minus.setFixedSize(24, 24)
         self.btn_reaction_minus.setAutoRepeat(True)
         self.btn_reaction_minus.setCursor(Qt.PointingHandCursor)
         self.btn_reaction_minus.setToolTip(t("voice.kill_reaction_sec_tooltip"))
-        self.btn_reaction_minus.setStyleSheet(step_css)
         self.btn_reaction_minus.clicked.connect(lambda: self._step_reaction_sec(-1))
 
         self.spn_voice_reaction_sec = QSpinBox()
@@ -141,11 +130,11 @@ class VoicePanel(QWidget):
         self.spn_voice_reaction_sec.valueChanged.connect(self._on_voice_reaction_sec_changed)
 
         self.btn_reaction_plus = QPushButton("+")
+        self.btn_reaction_plus.setProperty("class", "stepBtn")
         self.btn_reaction_plus.setFixedSize(24, 24)
         self.btn_reaction_plus.setAutoRepeat(True)
         self.btn_reaction_plus.setCursor(Qt.PointingHandCursor)
         self.btn_reaction_plus.setToolTip(t("voice.kill_reaction_sec_tooltip"))
-        self.btn_reaction_plus.setStyleSheet(step_css)
         self.btn_reaction_plus.clicked.connect(lambda: self._step_reaction_sec(1))
 
         reaction_row.addWidget(self.btn_reaction_minus)
@@ -260,8 +249,8 @@ class VoicePanel(QWidget):
         t_list = sorted((p for p in players if _p_team(p) == 2), key=lambda p: str(p.get("name", "")).lower())
         other_list = sorted((p for p in players if _p_team(p) not in (2, 3)), key=lambda p: str(p.get("name", "")).lower())
         groups = [
-            (t("voice.group.ct"), "#7ab3ea", ct_list),
-            (t("voice.group.t"), "#e3b859", t_list),
+            (t("voice.group.ct"), HUD_TEAM_COLORS[3].name(), ct_list),
+            (t("voice.group.t"), HUD_TEAM_COLORS[2].name(), t_list),
             (t("voice.group.other"), "#8c96a6", other_list),
         ]
         groups = [(title, col, grp) for title, col, grp in groups if grp]
@@ -305,6 +294,8 @@ class VoicePanel(QWidget):
                 row_l.addWidget(name_lbl, 1)
 
                 btn_m = QPushButton("M")
+                btn_m.setProperty("class", "mixerBtn")
+                btn_m.setProperty("muteActive", "false")
                 btn_m.setFixedSize(22, 18)
                 btn_m.setCursor(Qt.PointingHandCursor)
                 btn_m.setToolTip(t("voice.mute_tooltip"))
@@ -312,6 +303,8 @@ class VoicePanel(QWidget):
                 row_l.addWidget(btn_m)
 
                 btn_s = QPushButton("S")
+                btn_s.setProperty("class", "mixerBtn")
+                btn_s.setProperty("soloActive", "false")
                 btn_s.setFixedSize(22, 18)
                 btn_s.setCursor(Qt.PointingHandCursor)
                 btn_s.setToolTip(t("voice.solo_tooltip"))
@@ -381,13 +374,7 @@ class VoicePanel(QWidget):
         for m_key, btn in self._voice_mode_btns.items():
             is_solo_override = m_key == vmode and bool(solo) and m_key != "off"
             set_dynamic_prop(btn, "active", "true" if (m_key == vmode and not is_solo_override) else "false")
-            if is_solo_override:
-                btn.setStyleSheet(
-                    "QPushButton { background: #223244; border: 1px solid #35506d; border-radius: 4px; color: #b8c8da; font-weight: 600; padding: 3px 8px; font-size: 11px; }"
-                    "QPushButton:hover { background: #2a3e54; }"
-                )
-            elif btn.styleSheet():
-                btn.setStyleSheet("")
+            set_dynamic_prop(btn, "soloOverride", "true" if is_solo_override else "false")
 
         voice_on = vmode != "off"
         with block_signals(self.chk_voice_hud):
@@ -409,8 +396,11 @@ class VoicePanel(QWidget):
         self.spn_voice_reaction_sec.setEnabled(stepper_on)
         self.btn_reaction_minus.setEnabled(stepper_on and reaction_sec > VOICE_REACTION_SEC_MIN)
         self.btn_reaction_plus.setEnabled(stepper_on and reaction_sec < VOICE_REACTION_SEC_MAX)
+        _sync_interactive_cursor(self.btn_reaction_minus)
+        _sync_interactive_cursor(self.btn_reaction_plus)
 
         self.btn_voice_reset.setEnabled(bool(muted or solo))
+        _sync_interactive_cursor(self.btn_voice_reset)
         status_parts: list[str] = []
         if solo:
             status_parts.append(t("voice.status.solo", count=len(solo)))
@@ -418,28 +408,12 @@ class VoicePanel(QWidget):
             status_parts.append(t("voice.status.muted", count=len(muted)))
         if reaction_map:
             status_parts.append(t("voice.status.reaction", count=len(reaction_map)))
-        self.voice_status_lbl.setText(" · ".join(status_parts))
+        status_full = " · ".join(status_parts)
+        avail_w = max(72, self.voice_status_lbl.width() - 16) if self.voice_status_lbl.width() > 24 else 140
+        elided_st = QFontMetrics(self.voice_status_lbl.font()).elidedText(status_full, Qt.ElideRight, avail_w)
+        self.voice_status_lbl.setText(elided_st)
+        self.voice_status_lbl.setToolTip(status_full if elided_st != status_full else "")
         self.voice_status_lbl.setVisible(bool(status_parts))
-
-        m_off_css = (
-            "QPushButton { background: #1f2329; border: 1px solid #303640; border-radius: 3px; "
-            "color: #7c8594; font-size: 10px; font-weight: 600; padding: 0px; }"
-            "QPushButton:hover { background: #282d35; border-color: #487bb0; color: #dcdfe4; }"
-            "QPushButton:disabled { background: #16181c; border-color: #22262e; color: #464d58; }"
-        )
-        m_on_css = (
-            "QPushButton { background: #9e343b; border: 1px solid #d45b63; border-radius: 3px; "
-            "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: #b43c44; }"
-            "QPushButton:disabled { background: #482326; border-color: #633136; color: #9c7b7e; }"
-        )
-        s_off_css = m_off_css
-        s_on_css = (
-            "QPushButton { background: #a87b22; border: 1px solid #e0b048; border-radius: 3px; "
-            "color: #ffffff; font-size: 10px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: #bf8d28; }"
-            "QPushButton:disabled { background: #4c3b1b; border-color: #685226; color: #9e8d6a; }"
-        )
 
         init_teams = {int(p["idx"]): int(p.get("init_team", 0)) for p in self.overlay.players}
         for p_idx, (dot_lbl, name_lbl, _, btn_m, btn_s) in self._mixer_rows.items():
@@ -476,7 +450,7 @@ class VoicePanel(QWidget):
             btn_s.setEnabled(voice_on)
             btn_m.setToolTip(t("voice.mute_tooltip") if voice_on else t("voice.enable_mode_tooltip"))
             btn_s.setToolTip(t("voice.solo_tooltip") if voice_on else t("voice.enable_mode_tooltip"))
-            btn_m.setStyleSheet(m_on_css if p_idx in muted else m_off_css)
-            btn_s.setStyleSheet(s_on_css if p_idx in solo else s_off_css)
+            set_dynamic_prop(btn_m, "muteActive", "true" if p_idx in muted else "false")
+            set_dynamic_prop(btn_s, "soloActive", "true" if p_idx in solo else "false")
             _sync_interactive_cursor(btn_m)
             _sync_interactive_cursor(btn_s)

@@ -238,10 +238,16 @@ def draw_site_label(
 
 
 def _paint_edit_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha: int) -> None:
+    frame_rect = QRectF(0.5, 0.5, float(overlay.width()) - 1.0, float(overlay.height()) - 1.0)
     painter.save()
+    painter.setCompositionMode(QPainter.CompositionMode_DestinationOver)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(15, 18, 24, 24))
+    painter.drawRoundedRect(frame_rect, 4.0, 4.0)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
     painter.setPen(QPen(QColor(72, 123, 176, max(border_alpha, 200)), 1.2))
     painter.setBrush(Qt.NoBrush)
-    painter.drawRoundedRect(QRectF(0.5, 0.5, float(overlay.width()) - 1.0, float(overlay.height()) - 1.0), 6, 6)
+    painter.drawRoundedRect(frame_rect, 4.0, 4.0)
 
     title_txt = t("hud.title.radar")
     tf = QFont()
@@ -249,7 +255,7 @@ def _paint_edit_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha:
     tf.setWeight(QFont.DemiBold)
     tf.setPixelSize(10)
     pill_w = min(max(44.0, QFontMetricsF(tf).horizontalAdvance(title_txt) + 12.0), max(44.0, float(overlay.width()) - 10.0))
-    title_pill = QRectF(5.0, 5.0, pill_w, 16.0)
+    title_pill = QRectF(4.0, 4.0, pill_w, 15.0)
     painter.setPen(Qt.NoPen)
     painter.setBrush(QColor(18, 20, 24, 215))
     painter.drawRoundedRect(title_pill, 3.0, 3.0)
@@ -257,7 +263,7 @@ def _paint_edit_chrome(overlay: TruePovOverlay, painter: QPainter, border_alpha:
     painter.setPen(QColor("#b8c6d8"))
     painter.drawText(title_pill, Qt.AlignCenter, title_txt)
 
-    grip = QRectF(float(overlay.width()) - 24.0, float(overlay.height()) - 24.0, 20.0, 20.0)
+    grip = QRectF(float(overlay.width()) - 22.0, float(overlay.height()) - 22.0, 18.0, 18.0)
     painter.setBrush(QColor(31, 35, 41, 230))
     painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0))
     painter.drawRoundedRect(grip, 4.0, 4.0)

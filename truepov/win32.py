@@ -111,6 +111,25 @@ def _sync_interactive_cursor(widget: QWidget):
     widget.setCursor(Qt.PointingHandCursor if widget.isEnabled() else Qt.ArrowCursor)
 
 
+def enable_dark_titlebar(hwnd: int) -> None:
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi")
+        val = ctypes.c_int(1)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 1903+)
+            res = dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd),
+                ctypes.c_uint(attr),
+                ctypes.byref(val),
+                ctypes.sizeof(val),
+            )
+            if res == 0:
+                return
+    except Exception:
+        pass
+
+
 def _primary_screen_geom() -> QRect:
     scr = QApplication.primaryScreen()
     return scr.geometry() if scr is not None else QRect(0, 0, 1920, 1080)

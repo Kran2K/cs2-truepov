@@ -277,7 +277,11 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     --bg: #15171a;
     --panel: #1b1f25;
     --inset: #16191e;
+    --elevated: #1f2329;
+    --elevated-hover: #282d35;
     --border: #272d37;
+    --border-input: #2e343f;
+    --border-control: #303640;
     --border-hover: #487bb0;
     --focus: #8cc4ff;
     --text: #dcdfe4;
@@ -286,7 +290,9 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     --accent: #335d8a;
     --accent-border: #487bb0;
     --accent-hover: #3d6da1;
+    --accent-pressed: #284a6e;
     --ok: #4cc38a;
+    --warn: #e5a95c;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -330,16 +336,18 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
   .lang-select {
     background: var(--inset);
     color: var(--text);
-    border: 1px solid #303640;
+    border: 1px solid var(--border-control);
     border-radius: 4px;
     padding: 4px 8px;
     font-family: inherit;
     font-size: 12px;
     cursor: pointer;
   }
-  .lang-select:hover, .lang-select:focus-visible {
-    border-color: var(--border-hover);
-    outline: none;
+  .lang-select:hover { border-color: var(--border-hover); }
+  .lang-select:focus-visible {
+    border-color: var(--focus);
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
   }
   .card {
     background: var(--panel);
@@ -350,11 +358,9 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
   }
   .section-title {
     margin: 0 0 10px;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #9aa4b2;
   }
   .presets {
     display: flex;
@@ -363,8 +369,8 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     margin-bottom: 14px;
   }
   .btn {
-    border: 1px solid #303640;
-    background: #1f2329;
+    border: 1px solid var(--border-control);
+    background: var(--elevated);
     color: var(--text);
     border-radius: 4px;
     padding: 5px 11px;
@@ -374,13 +380,16 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     cursor: pointer;
     transition: background 0.12s, border-color 0.12s, color 0.12s;
   }
-  .btn:hover { background: #282d35; border-color: var(--border-hover); color: var(--strong); }
+  .btn:hover { background: var(--elevated-hover); border-color: var(--border-hover); color: var(--strong); }
+  .btn:active { background: var(--inset); border-color: #699dd1; }
   .btn.active {
     background: var(--accent);
     border-color: var(--accent-border);
     color: #f4f7fb;
     font-weight: 600;
   }
+  .btn.active:hover { background: var(--accent-hover); }
+  .btn.active:active { background: var(--accent-pressed); }
   .btn-primary {
     background: var(--accent);
     border-color: var(--accent-border);
@@ -390,6 +399,7 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     min-width: 86px;
   }
   .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-border); }
+  .btn-primary:active { background: var(--accent-pressed); border-color: var(--accent-border); }
   .btn:focus-visible, .url-input:focus-visible, label.layer input:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 1px;
@@ -429,7 +439,7 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     min-width: 0;
     padding: 7px 10px;
     border-radius: 4px;
-    border: 1px solid #2e343f;
+    border: 1px solid var(--border-input);
     background: var(--inset);
     color: #b8d2ef;
     font-family: Consolas, ui-monospace, monospace;
@@ -452,6 +462,7 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     color: var(--muted);
   }
   .status.ok { color: var(--ok); }
+  .status.warn { color: var(--warn); }
   .checker {
     position: relative;
     border: 1px solid var(--border);
@@ -507,7 +518,7 @@ __LANG_OPTIONS__
     <div class="presets">
       <button class="btn" type="button" data-preset="all">__PRESET_ALL__</button>
       <button class="btn" type="button" data-preset="radar">__PRESET_RADAR__</button>
-      <button class="btn" type="button" data-preset="keys,strafe,utility_hit">__PRESET_HUD__</button>
+      <button class="btn" type="button" data-preset="keys,strafe,utility_hit,voice,skip_banner,utility_chat">__PRESET_HUD__</button>
       <button class="btn" type="button" data-preset="radar,voice">__PRESET_RADAR_VOICE__</button>
     </div>
 
@@ -561,9 +572,24 @@ __LANG_OPTIONS__
     langSelect.addEventListener("change", () => {
       const next = new URL(location.href);
       next.searchParams.set("lang", langSelect.value);
+      const sel = selectedAliases();
+      if (sel.length === LAYER_DEFS.length) {
+        next.searchParams.delete("layers");
+      } else if (sel.length === 0) {
+        next.searchParams.set("layers", "none");
+      } else {
+        next.searchParams.set("layers", sel.join(","));
+      }
       location.href = next.toString();
     });
   }
+
+  const initLayersParam = new URLSearchParams(location.search).get("layers");
+  const initLayerSet = initLayersParam === null
+    ? null
+    : (initLayersParam.trim().toLowerCase() === "none"
+        ? new Set()
+        : new Set(initLayersParam.split(",").map(s => s.trim().toLowerCase()).filter(Boolean)));
 
   const checkboxes = new Map();
   for (const def of LAYER_DEFS) {
@@ -571,7 +597,7 @@ __LANG_OPTIONS__
     label.className = "layer";
     const input = document.createElement("input");
     input.type = "checkbox";
-    input.checked = true;
+    input.checked = initLayerSet === null || initLayerSet.has(def.alias) || initLayerSet.has(String(def.id));
     input.dataset.alias = def.alias;
     const text = document.createElement("span");
     text.textContent = def.label;
@@ -611,9 +637,9 @@ __LANG_OPTIONS__
   let retryTimer = null;
   let activeQuery = "";
 
-  function setStatus(text, ok) {
+  function setStatus(text, state) {
     connStatus.textContent = text;
-    connStatus.className = ok ? "status ok" : "status";
+    connStatus.className = state ? ("status " + state) : "status";
   }
 
   function closeWs() {
@@ -635,14 +661,19 @@ __LANG_OPTIONS__
     closeWs();
     decoder.reset();
     emptyHint.classList.remove("hidden");
-    setStatus(I18N.connecting, false);
+    setStatus(I18N.connecting, "");
     const wsProto = location.protocol === "https:" ? "wss://" : "ws://";
     const sock = new WebSocket(wsProto + location.host + "/ws" + activeQuery);
     sock.binaryType = "arraybuffer";
     ws = sock;
 
     sock.onopen = () => {
-      if (ws === sock) setStatus(I18N.connected, true);
+      if (ws === sock) {
+        setStatus(I18N.connected, "ok");
+        if (selectedAliases().length === 0) {
+          emptyHint.classList.add("hidden");
+        }
+      }
     };
 
     sock.onmessage = (ev) => {
@@ -650,8 +681,9 @@ __LANG_OPTIONS__
       if (res !== null) {
         const dv = new DataView(ev.data);
         const visibleMask = dv.byteLength >= 5 ? dv.getUint8(4) : 0;
-        emptyHint.classList.toggle("hidden", visibleMask !== 0);
-        setStatus(I18N.liveRes.replace("{w}", String(res.canvasW)).replace("{h}", String(res.canvasH)), true);
+        const noneSelected = selectedAliases().length === 0;
+        emptyHint.classList.toggle("hidden", visibleMask !== 0 || noneSelected);
+        setStatus(I18N.liveRes.replace("{w}", String(res.canvasW)).replace("{h}", String(res.canvasH)), "ok");
       }
     };
 
@@ -659,7 +691,7 @@ __LANG_OPTIONS__
       if (ws === sock) {
         ws = null;
         emptyHint.classList.remove("hidden");
-        setStatus(I18N.reconnecting, false);
+        setStatus(I18N.reconnecting, "warn");
         retryTimer = setTimeout(connect, 1000);
       }
     };
@@ -696,21 +728,22 @@ __LANG_OPTIONS__
   function flashCopied() {
     copyBtn.textContent = I18N.copied;
     if (copyTimer !== null) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copyBtn.textContent = I18N.copyUrl; }, 1400);
+    copyTimer = setTimeout(() => { copyBtn.textContent = I18N.copyUrl; }, 1500);
+  }
+
+  function fallbackCopy() {
+    urlOut.select();
+    try {
+      if (document.execCommand("copy")) flashCopied();
+    } catch (_) {}
   }
 
   copyBtn.addEventListener("click", () => {
     const val = urlOut.value;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(val).then(flashCopied).catch(() => {
-        urlOut.select();
-        document.execCommand("copy");
-        flashCopied();
-      });
+      navigator.clipboard.writeText(val).then(flashCopied).catch(fallbackCopy);
     } else {
-      urlOut.select();
-      document.execCommand("copy");
-      flashCopied();
+      fallbackCopy();
     }
   });
 

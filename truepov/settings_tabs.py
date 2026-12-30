@@ -118,6 +118,7 @@ class SettingsTabsMixin:
         self.chk_radar = _ToggleSwitch(t("settings.radar.toggle"))
         self.chk_radar.setToolTip(t("settings.radar.toggle_tooltip"))
         self.mode_btn = QPushButton()
+        self.mode_btn.setProperty("class", "modeBtn")
         self.mode_btn.setCursor(Qt.PointingHandCursor)
         self.mode_btn.clicked.connect(self._toggle_mode)
         r_top.addWidget(self.chk_radar, 1)
@@ -310,6 +311,7 @@ class SettingsTabsMixin:
         self.spn_strafe_width.setButtonSymbols(QSpinBox.NoButtons)
         self.spn_strafe_width.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.spn_strafe_width.setFixedWidth(52)
+        self.spn_strafe_width.setKeyboardTracking(False)
         self.spn_strafe_width.setCursor(Qt.IBeamCursor)
         self.spn_strafe_width.setToolTip(t("settings.hud.width_tooltip"))
         self.spn_strafe_width.setContentsMargins(0, 0, 0, 0)
@@ -319,6 +321,7 @@ class SettingsTabsMixin:
             )
             self.spn_strafe_width.lineEdit().setTextMargins(0, 0, 0, 0)
             self.spn_strafe_width.lineEdit().setContentsMargins(0, 0, 0, 0)
+            self.spn_strafe_width.lineEdit().returnPressed.connect(self.spn_strafe_width.clearFocus)
         self.spn_strafe_width.setValue(sw_init)
         _install_unfocused_wheel_guard(self.spn_strafe_width)
         self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
@@ -487,9 +490,7 @@ class SettingsTabsMixin:
         web_url_box = QFrame()
         web_url_box.setObjectName("webUrlBox")
         web_url_box.setFixedHeight(26)
-        web_url_box.setStyleSheet(
-            "QFrame#webUrlBox { background: #14171c; border: 1px solid #2b313c; border-radius: 4px; }"
-        )
+        self._web_url_box = web_url_box
         web_url_l = QHBoxLayout(web_url_box)
         web_url_l.setContentsMargins(8, 0, 6, 0)
         web_url_l.setSpacing(0)
@@ -508,11 +509,13 @@ class SettingsTabsMixin:
             "QSpinBox { background: transparent; border: none; padding: 0px; margin: 0px; "
             "color: #e4e8ee; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; }"
         )
+        self.spn_web_port.installEventFilter(self)
         if self.spn_web_port.lineEdit() is not None:
             self.spn_web_port.lineEdit().setStyleSheet(
                 "QLineEdit { background: transparent; border: none; padding: 0px; margin: 0px; "
                 "color: #e4e8ee; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; }"
             )
+            self.spn_web_port.lineEdit().installEventFilter(self)
             self.spn_web_port.lineEdit().textChanged.connect(self._on_web_port_text_changed)
             self.spn_web_port.lineEdit().returnPressed.connect(self._on_apply_web_port)
         _install_unfocused_wheel_guard(self.spn_web_port)
@@ -522,15 +525,9 @@ class SettingsTabsMixin:
         web_url_l.addStretch(1)
 
         self.btn_apply_web_port = QPushButton(t("settings.web.apply_port"))
+        self.btn_apply_web_port.setProperty("class", "primaryCompact")
         self.btn_apply_web_port.setCursor(Qt.PointingHandCursor)
         self.btn_apply_web_port.setFixedHeight(26)
-        self.btn_apply_web_port.setStyleSheet(
-            "QPushButton { background: #335d8a; border: 1px solid #487bb0; border-radius: 4px; "
-            "padding: 0px 10px; font-size: 11px; font-weight: 600; color: #f0f4f8; }"
-            "QPushButton:hover { background: #3d6da1; }"
-            "QPushButton:pressed { background: #284a6e; }"
-            "QPushButton:disabled { background: #181b20; border-color: #252932; color: #5b626e; font-weight: 500; }"
-        )
         self.btn_apply_web_port.clicked.connect(self._on_apply_web_port)
         web_addr_row.addWidget(web_url_box, 1)
         web_addr_row.addWidget(self.btn_apply_web_port)

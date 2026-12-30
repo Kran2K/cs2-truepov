@@ -230,7 +230,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
-        s = self.width() / max(1.0, w_log)
+        s = max(0.01, self.width() / max(1.0, w_log))
         painter.scale(s, s)
 
         mask = self.display_mask
@@ -275,10 +275,15 @@ class KeystrokeOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(pill, 3.0, 3.0)
             self._draw_hud_text(painter, pill, Qt.AlignCenter, nd_txt, 7.5, QFont.Normal, QColor("#e5a95c"), s, fit_width=True)
 
+        title_rect = (
+            QRectF(w_log - 62.0, 3.0, 58.0, 12.5)
+            if style in ("classic", "mouse")
+            else QRectF(4.0, 2.0, 58.0, 12.5)
+        )
         self._draw_edit_chrome(
             painter,
             s,
-            title_rect=QRectF(w_log - 62.0, 3.0, 58.0, 12.5),
+            title_rect=title_rect,
             title_align=Qt.AlignCenter,
             title_pill=True,
         )

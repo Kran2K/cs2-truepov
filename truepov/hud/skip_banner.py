@@ -25,7 +25,8 @@ class SkipBannerOverlay(_DraggableHudOverlay):
     REL_Y_KEY = "skip_banner_rel_y"
     SCALE_KEY = "skip_banner_scale"
     ENABLED_KEY = "skip_banner_enabled"
-    HUD_TITLE = ""
+    HUD_TITLE = "Skip Banner"
+    HUD_TITLE_KEY = "settings.hud.skip_banner"
 
     def __init__(self, overlay: "TruePovOverlay"):
         self.active_skip: SkipBanner | None = None
@@ -110,7 +111,7 @@ class SkipBannerOverlay(_DraggableHudOverlay):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
-        s = self.width() / float(self.BASE_W)
+        s = max(0.01, self.width() / float(self.BASE_W))
         painter.scale(s, s)
 
         painter.save()
@@ -248,4 +249,10 @@ class SkipBannerOverlay(_DraggableHudOverlay):
         )
         painter.restore()
 
-        self._draw_edit_chrome(painter, s)
+        self._draw_edit_chrome(
+            painter,
+            s,
+            title_rect=QRectF(4.0, 2.0, 60.0, 11.5),
+            title_align=Qt.AlignCenter,
+            title_pill=True,
+        )

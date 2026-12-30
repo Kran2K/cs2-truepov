@@ -9,7 +9,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -85,7 +85,7 @@ from truepov.ui_theme import (
     build_launcher_qss,
 )
 from truepov.watch_controller import WatchControllerMixin
-from truepov.win32 import configure_runtime_stability
+from truepov.win32 import _sync_interactive_cursor, configure_runtime_stability, enable_dark_titlebar
 
 APP_DIR = get_app_dir()
 MAPS_DIR = APP_DIR / "maps"
@@ -341,7 +341,7 @@ class DemoDropBanner(QWidget):
             painter.setPen(QColor("#e88484"))
             painter.drawText(
                 QRectF(14.0, 12.0, float(text_w), h - 38.0),
-                Qt.AlignCenter | Qt.TextWordWrap,
+                Qt.AlignCenter | Qt.TextWordWrap | Qt.TextWrapAnywhere,
                 self._title,
             )
             hint = t("launcher.error_copied_hint") if self._copied_error else t("launcher.error_copy_hint")
@@ -398,6 +398,7 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
 
         self.setAcceptDrops(True)
         self.setWindowTitle("TruePOV")
+        enable_dark_titlebar(int(self.winId()))
         icon = app.windowIcon() if app is not None and not app.windowIcon().isNull() else _load_app_icon()
         if not icon.isNull():
             self.setWindowIcon(icon)
@@ -533,6 +534,8 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self.watch_btn.setCursor(Qt.PointingHandCursor)
         self.watch_btn.setToolTip(t("launcher.watch_tooltip"))
         self.watch_btn.setEnabled(False)
+        self.watch_btn.installEventFilter(self)
+        _sync_interactive_cursor(self.watch_btn)
         self.watch_btn.clicked.connect(self._on_watch_clicked)
         btn_row.addWidget(self.watch_btn)
 
@@ -782,6 +785,7 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         if self.width() < min_w:
             self.resize(min_w, self.height())
         self._sync_fixed_height()
+        QTimer.singleShot(0, lambda: self._refresh_status_elision() if not self._closing else None)
 
     def _flush_args_edit(self):
         val = self.args_edit.text().strip()
@@ -808,6 +812,14 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
     def _set_status_key(self, key: str, color: str = _STATUS_COLOR, **kwargs: object):
         self._status_spec = (key, dict(kwargs), color)
         self._set_status(t(key, **kwargs), color, keep_spec=True)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.EnabledChange and watched is getattr(self, "watch_btn", None):
+            try:
+                _sync_interactive_cursor(self.watch_btn)
+            except RuntimeError:
+                pass
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

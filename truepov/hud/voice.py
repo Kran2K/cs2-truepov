@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
 from truepov.config import VOICE_MAX_ROWS, VOICE_PLAYER_RGB
-from truepov.hud.base import _DraggableHudOverlay
+from truepov.hud.base import _DraggableHudOverlay, measure_hud_text
 from truepov.i18n import hud_font_families, t
 from truepov.models import VoiceSpeaker, lerp
 from truepov.settings_controls import HUD_TEAM_COLORS
@@ -207,6 +207,8 @@ class VoiceOverlay(_DraggableHudOverlay):
         row_h = 24.0
         base_y = max(float(self.BASE_H), self.height() / s) - 6.0
         now = time.monotonic()
+        hud_alpha = max(0.15, min(0.95, float(self.overlay.cfg.get("hud_alpha", 0.60))))
+        card_bg_scale = hud_alpha / 0.60
 
         font = QFont()
         font.setFamilies(hud_font_families())
@@ -238,8 +240,13 @@ class VoiceOverlay(_DraggableHudOverlay):
             ry = base_y - (idx + 1) * row_h
             team_col = HUD_TEAM_COLORS.get(team_num, QColor(232, 232, 232))
             place_txt = f"@{place}" if (not is_reaction and is_alive and place) else ""
-            place_w = fm.horizontalAdvance(place_txt) / s if place_txt else 0.0
             place_gap = 5.0 if place_txt else 0.0
+            elided_place = ""
+            place_w = 0.0
+            if place_txt:
+                max_place_cap = (self.BASE_W - 67.0) * 0.45
+                elided_place = fm.elidedText(place_txt, Qt.ElideRight, max_place_cap * s)
+                place_w = fm.horizontalAdvance(elided_place) / s
             if is_reaction:
                 badge_text = t("hud.voice.enemy_badge")
                 badge_w = badge_fm.horizontalAdvance(badge_text) / s + 9.0
@@ -249,7 +256,8 @@ class VoiceOverlay(_DraggableHudOverlay):
                 badge_x = 61.0 + text_w + 6.0
                 box_w = min(self.BASE_W - 4.0, max(124.0, badge_x + badge_w + 4.0))
                 box_rect = QRectF(2.0, ry + 0.5, box_w, row_h - 1.0)
-                painter.setBrush(QColor(21, 23, 26, max(15, int(180 * alpha))))
+                react_bg_a = max(20, min(240, int(round(180 * card_bg_scale * alpha))))
+                painter.setBrush(QColor(21, 23, 26, react_bg_a))
                 painter.setPen(QPen(QColor(215, 68, 68, max(18, int(215 * alpha))), 1.1))
                 painter.drawRoundedRect(box_rect, 2.0, 2.0)
 
@@ -264,19 +272,19 @@ class VoiceOverlay(_DraggableHudOverlay):
                         painter.setBrush(QColor(215, 68, 68, max(20, int(225 * alpha))))
                         painter.drawRoundedRect(QRectF(4.0, bar_y, fill_w, 1.4), 0.7, 0.7)
             else:
-                if place_txt:
+                if elided_place:
                     max_name_w_px = max(36.0, self.BASE_W - 67.0 - place_gap - place_w) * s
                 else:
                     max_name_w_px = max_text_w_px
                 elided = fm.elidedText(name, Qt.ElideRight, max_name_w_px)
                 text_w = fm.horizontalAdvance(elided) / s
                 if is_pov:
-                    suffix_w = (place_gap + place_w) if place_txt else 0.0
+                    suffix_w = (place_gap + place_w) if elided_place else 0.0
                     pill_w = min(self.BASE_W - 4.0, max(110.0, 61.0 + text_w + suffix_w + 10.0))
                     pill_rect = QRectF(2.0, ry + 0.5, pill_w, row_h - 1.0)
                     grad = QLinearGradient(pill_rect.left(), 0.0, pill_rect.right(), 0.0)
-                    grad.setColorAt(0.0, QColor(18, 22, 28, max(15, int(155 * alpha))))
-                    grad.setColorAt(1.0, QColor(18, 22, 28, max(8, int(40 * alpha))))
+                    grad.setColorAt(0.0, QColor(18, 22, 28, max(15, min(235, int(round(155 * card_bg_scale * alpha))))))
+                    grad.setColorAt(1.0, QColor(18, 22, 28, max(8, min(160, int(round(40 * card_bg_scale * alpha))))))
                     painter.setBrush(grad)
                     painter.setPen(QPen(QColor(team_col.red(), team_col.green(), team_col.blue(), max(10, int(90 * alpha))), 0.8))
                     painter.drawRoundedRect(pill_rect, 3.5, 3.5)
@@ -338,16 +346,16 @@ class VoiceOverlay(_DraggableHudOverlay):
                 s,
             )
 
-            if place_txt:
+            if elided_place:
                 max_place_w = max(18.0, self.BASE_W - (61.0 + text_w + place_gap) - 6.0)
-                elided_place = fm.elidedText(place_txt, Qt.ElideRight, max_place_w * s)
+                place_draw = fm.elidedText(elided_place, Qt.ElideRight, max_place_w * s)
                 place_rect = QRectF(61.0 + text_w + place_gap, ry + 1.5, max_place_w + 4.0, 21.0)
                 place_col = QColor(118, 224, 104, max(20, int(252 * alpha)))
                 self._draw_hud_text(
                     painter,
                     place_rect.translated(1.2, 1.2),
                     Qt.AlignLeft | Qt.AlignVCenter,
-                    elided_place,
+                    place_draw,
                     14.0,
                     QFont.Bold,
                     QColor(0, 0, 0, max(15, int(210 * alpha))),
@@ -357,7 +365,7 @@ class VoiceOverlay(_DraggableHudOverlay):
                     painter,
                     place_rect,
                     Qt.AlignLeft | Qt.AlignVCenter,
-                    elided_place,
+                    place_draw,
                     14.0,
                     QFont.Bold,
                     place_col,
@@ -381,13 +389,22 @@ class VoiceOverlay(_DraggableHudOverlay):
                     tight_vcenter=True,
                 )
 
-        if self.overlay.edit_mode and not self.overlay.has_voice:
+        if self.overlay.edit_mode and not self.overlay.has_voice and not self.overlay._is_preview:
+            nd_txt = t("hud.voice.no_data")
+            nd_w = min(
+                max(64.0, measure_hud_text(nd_txt, 8.5, QFont.Normal, s) + 10.0),
+                max(64.0, self.BASE_W - 76.0),
+            )
+            pill = QRectF(self.BASE_W - nd_w - 4.0, 3.0, nd_w, 13.0)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(18, 20, 24, 215))
+            painter.drawRoundedRect(pill, 3.0, 3.0)
             self._draw_hud_text(
                 painter,
-                QRectF(self.BASE_W - 184.0, 2.0, 178.0, 14.0),
-                Qt.AlignRight | Qt.AlignTop,
-                t("hud.voice.no_data"),
-                9.0,
+                pill,
+                Qt.AlignCenter,
+                nd_txt,
+                8.5,
                 QFont.Normal,
                 QColor("#e5a95c"),
                 s,

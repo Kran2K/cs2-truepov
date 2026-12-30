@@ -32,6 +32,7 @@ BG_ELEVATED_HOVER = "#282d35"
 
 BORDER_SUBTLE = "#262c35"
 BORDER_CARD = "#272d37"
+BORDER_INPUT = "#2e343f"
 BORDER_CONTROL = "#303640"
 BORDER_HOVER = "#487bb0"
 BORDER_FOCUS = "#8cc4ff"
@@ -44,13 +45,33 @@ ACCENT_PRESSED = "#284a6e"
 TEXT_PRIMARY = "#dcdfe4"
 TEXT_STRONG = "#eef2f7"
 TEXT_SECONDARY = "#b8c2d0"
+TEXT_LABEL = "#9aa4b2"
 TEXT_MUTED = "#8c96a6"
 TEXT_DIM = "#6d7785"
 TEXT_DISABLED = "#58606d"
 
+DANGER_BG = "#4a2226"
+DANGER_BG_HOVER = "#5c292e"
+DANGER_BG_PRESSED = "#3d1c1f"
+DANGER_BORDER = "#8a3a42"
+DANGER_BORDER_HOVER = "#a6464f"
+DANGER_TEXT = "#ffd6da"
+
 STATUS_OK = "#4cc38a"
 STATUS_WARN = "#e5a95c"
 STATUS_ERROR = "#d87070"
+
+TOOLTIP_CSS = f"""
+QToolTip {{
+    background-color: {BG_CARD};
+    color: {TEXT_STRONG};
+    border: 1px solid #3a4250;
+    border-radius: 4px;
+    padding: 4px 7px;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 11px;
+}}
+"""
 
 SCROLLBAR_CSS = f"""
 QScrollBar:vertical {{
@@ -93,7 +114,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
 
 
 def build_launcher_qss() -> str:
-    return f"""
+    return (
+        f"""
         QWidget {{ background: {BG_BASE}; color: {TEXT_PRIMARY}; font-family: "Segoe UI", sans-serif; font-size: 12px; }}
         QPushButton {{
             background: {ACCENT}; border: 1px solid {ACCENT_BORDER}; border-radius: 4px;
@@ -109,14 +131,15 @@ def build_launcher_qss() -> str:
         QPushButton.sec:focus {{ border-color: {BORDER_FOCUS}; }}
         QPushButton.sec[active="true"] {{ background: #263d57; border-color: {BORDER_HOVER}; color: #f0f4f8; }}
         QPushButton.sec:disabled {{ background: #1a1d22; color: #5b626e; border-color: #262a31; }}
-        QLineEdit {{ background: {BG_INPUT}; border: 1px solid #2e343f; border-radius: 4px; padding: 4px 8px; color: {TEXT_PRIMARY}; }}
+        QLineEdit {{ background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; border-radius: 4px; padding: 4px 8px; color: {TEXT_PRIMARY}; }}
         QLineEdit:hover {{ border-color: #3f4857; }}
-        QLineEdit:focus {{ border-color: {BORDER_HOVER}; }}
+        QLineEdit:focus {{ border-color: {BORDER_FOCUS}; }}
         QComboBox#langCombo {{
             background: #181b21; border: 1px solid {BORDER_CARD}; border-radius: 4px;
-            color: #9aa4b2; font-size: 11px; padding: 1px 20px 1px 7px; min-height: 18px;
+            color: {TEXT_LABEL}; font-size: 11px; padding: 1px 20px 1px 7px; min-height: 18px;
         }}
-        QComboBox#langCombo:hover, QComboBox#langCombo:focus {{ border-color: {BORDER_HOVER}; color: {TEXT_PRIMARY}; }}
+        QComboBox#langCombo:hover {{ border-color: {BORDER_HOVER}; color: {TEXT_PRIMARY}; }}
+        QComboBox#langCombo:focus {{ border-color: {BORDER_FOCUS}; color: {TEXT_PRIMARY}; }}
         QComboBox#langCombo::drop-down {{ border: none; width: 16px; }}
         QComboBox#langCombo QAbstractItemView {{
             background: #1a1d22; border: 1px solid {BORDER_CONTROL}; color: {TEXT_PRIMARY};
@@ -139,6 +162,9 @@ def build_launcher_qss() -> str:
         QPushButton#updateDismissBtn:pressed {{ background: #1f3042; color: #ffffff; }}
         QPushButton#updateDismissBtn:focus {{ color: #ffffff; border: 1px solid {BORDER_FOCUS}; border-radius: 4px; }}
     """
+        + TOOLTIP_CSS
+        + SCROLLBAR_CSS
+    )
 
 
 def build_settings_base_qss() -> str:
@@ -178,6 +204,34 @@ def build_settings_base_qss() -> str:
             background-color: #111317;
             border: 1px solid #252a33;
             border-radius: 6px;
+        }}
+        QFrame#webUrlBox {{
+            background-color: {BG_INSET};
+            border: 1px solid #2b313c;
+            border-radius: 4px;
+        }}
+        QFrame#webUrlBox:hover {{ border-color: {BORDER_HOVER}; }}
+        QFrame#webUrlBox[focused="true"] {{ border-color: {BORDER_FOCUS}; }}
+        QWidget[class="vSep"], QWidget[class="hSep"] {{
+            background-color: {BORDER_SUBTLE};
+        }}
+        QLabel[class="statusPill"] {{
+            background: rgba(255, 255, 255, 0.04);
+            border: none;
+            border-radius: 9px;
+            padding: 1px 8px;
+            color: {TEXT_MUTED};
+            font-size: 10.5px;
+            font-weight: 600;
+        }}
+        QLabel[class="statusPill"][kind="idle"] {{ font-weight: 500; }}
+        QLabel[class="statusPill"][kind="live"] {{
+            background: rgba(72, 123, 176, 0.22);
+            color: #b8d2ef;
+        }}
+        QLabel[class="statusPill"][kind="feedback"] {{
+            background: rgba(240, 179, 106, 0.14);
+            color: #f0b36a;
         }}
         QLabel, QCheckBox {{
             background: transparent;
@@ -243,8 +297,84 @@ def build_settings_base_qss() -> str:
         QPushButton[class="primary"]:hover {{ background: {ACCENT_HOVER}; }}
         QPushButton[class="primary"]:pressed {{ background: {ACCENT_PRESSED}; }}
         QPushButton[class="primary"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="primary"]:disabled {{ background: #1f2a36; border-color: #293644; color: #5f6c7a; }}
+        QPushButton[class="primaryCompact"] {{
+            background: {ACCENT}; border: 1px solid {ACCENT_BORDER}; border-radius: 4px;
+            padding: 0px 10px; font-size: 11px; font-weight: 600; color: #f0f4f8;
+        }}
+        QPushButton[class="primaryCompact"]:hover {{ background: {ACCENT_HOVER}; }}
+        QPushButton[class="primaryCompact"]:pressed {{ background: {ACCENT_PRESSED}; }}
+        QPushButton[class="primaryCompact"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="primaryCompact"]:disabled {{
+            background: #181b20; border-color: #252932; color: #5b626e; font-weight: 500;
+        }}
+        QPushButton[class="modeBtn"] {{
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; border-radius: 4px;
+            color: {TEXT_SECONDARY}; font-weight: 500; padding: 3px 9px; font-size: 11.5px;
+        }}
+        QPushButton[class="modeBtn"]:hover {{ background: #232830; border-color: {BORDER_HOVER}; color: #f0f4f8; }}
+        QPushButton[class="modeBtn"]:pressed {{ background: #121519; }}
+        QPushButton[class="modeBtn"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="modeBtn"][active="true"] {{
+            background: {ACCENT}; border-color: {ACCENT_BORDER}; color: #f0f4f8; font-weight: 600;
+        }}
+        QPushButton[class="modeBtn"][active="true"]:hover {{ background: {ACCENT_HOVER}; }}
+        QPushButton[class="modeBtn"][active="true"]:pressed {{ background: {ACCENT_PRESSED}; }}
+        QPushButton[class="modeBtn"]:disabled,
+        QPushButton[class="modeBtn"][active="true"]:disabled {{
+            background: #16181c; color: #5b626e; border-color: #232730;
+        }}
+        QPushButton[class="navBtn"] {{
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; border-radius: 4px;
+            padding: 5px 8px; color: {TEXT_PRIMARY}; font-family: "Segoe UI", sans-serif;
+            font-size: 11.5px; font-weight: 600;
+        }}
+        QPushButton[class="navBtn"]:hover {{ background: #232832; border-color: {BORDER_HOVER}; color: #f2f6fb; }}
+        QPushButton[class="navBtn"]:pressed {{ background: #121519; border-color: #699dd1; }}
+        QPushButton[class="navBtn"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="navBtn"]:disabled {{ background: #16181c; color: #525965; border-color: #22262e; }}
+        QPushButton[class="stepBtn"] {{
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; border-radius: 4px;
+            color: {TEXT_PRIMARY}; font-size: 12px; font-weight: 700; padding: 0px;
+        }}
+        QPushButton[class="stepBtn"]:hover {{ background: #232830; border-color: {BORDER_HOVER}; color: #f4f7fb; }}
+        QPushButton[class="stepBtn"]:pressed {{ background: #121519; }}
+        QPushButton[class="stepBtn"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="stepBtn"]:disabled {{ background: #16181c; color: #4c535e; border-color: #22262e; }}
+        QPushButton[class="mixerReset"] {{
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; border-radius: 4px;
+            color: {TEXT_SECONDARY}; padding: 1px 8px; font-size: 10.5px;
+        }}
+        QPushButton[class="mixerReset"]:hover {{ background: #232830; border-color: {BORDER_HOVER}; color: #f0f4f8; }}
+        QPushButton[class="mixerReset"]:pressed {{ background: #121519; }}
+        QPushButton[class="mixerReset"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="mixerReset"]:disabled {{ background: #16181c; color: #4c535e; border-color: #22262e; }}
+        QPushButton[class="mixerBtn"] {{
+            background: {BG_ELEVATED}; border: 1px solid {BORDER_CONTROL}; border-radius: 3px;
+            color: #7c8594; font-size: 10px; font-weight: 600; padding: 0px;
+        }}
+        QPushButton[class="mixerBtn"]:hover {{ background: {BG_ELEVATED_HOVER}; border-color: {BORDER_HOVER}; color: {TEXT_PRIMARY}; }}
+        QPushButton[class="mixerBtn"]:pressed {{ background: {BG_INPUT}; }}
+        QPushButton[class="mixerBtn"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="mixerBtn"]:disabled {{ background: #16181c; border-color: #22262e; color: #464d58; }}
+        QPushButton[class="mixerBtn"][muteActive="true"] {{
+            background: #9e343b; border-color: #d45b63; color: #ffffff; font-weight: 700;
+        }}
+        QPushButton[class="mixerBtn"][muteActive="true"]:hover {{ background: #b43c44; }}
+        QPushButton[class="mixerBtn"][muteActive="true"]:pressed {{ background: #7f292f; }}
+        QPushButton[class="mixerBtn"][muteActive="true"]:disabled {{
+            background: #482326; border-color: #633136; color: #9c7b7e;
+        }}
+        QPushButton[class="mixerBtn"][soloActive="true"] {{
+            background: #a87b22; border-color: #e0b048; color: #ffffff; font-weight: 700;
+        }}
+        QPushButton[class="mixerBtn"][soloActive="true"]:hover {{ background: #bf8d28; }}
+        QPushButton[class="mixerBtn"][soloActive="true"]:pressed {{ background: #8a641b; }}
+        QPushButton[class="mixerBtn"][soloActive="true"]:disabled {{
+            background: #4c3b1b; border-color: #685226; color: #9e8d6a;
+        }}
         QPushButton[class="confirmAction"] {{
-            background: {BG_INPUT}; border: 1px solid #2e343f; color: {TEXT_SECONDARY}; font-weight: 500; padding: 5px 10px;
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; color: {TEXT_SECONDARY}; font-weight: 500; padding: 5px 10px;
         }}
         QPushButton[class="confirmAction"]:hover {{ background: #232830; border-color: {BORDER_HOVER}; color: #f0f4f8; }}
         QPushButton[class="confirmAction"]:pressed {{ background: #121519; }}
@@ -256,10 +386,10 @@ def build_settings_base_qss() -> str:
         QPushButton[class="confirmDanger"]:pressed {{ background: #2c1a1c; }}
         QPushButton[class="confirmDanger"]:focus {{ border-color: {BORDER_FOCUS}; }}
         QPushButton[armed="true"] {{
-            background: #4a2226; border: 1px solid #8a3a42; color: #ffd6da; font-weight: 600; padding: 5px 10px;
+            background: {DANGER_BG}; border: 1px solid {DANGER_BORDER}; color: {DANGER_TEXT}; font-weight: 600; padding: 5px 10px;
         }}
-        QPushButton[armed="true"]:hover {{ background: #5c292e; border-color: #a6464f; color: #ffffff; }}
-        QPushButton[armed="true"]:pressed {{ background: #3d1c1f; }}
+        QPushButton[armed="true"]:hover {{ background: {DANGER_BG_HOVER}; border-color: {DANGER_BORDER_HOVER}; color: #ffffff; }}
+        QPushButton[armed="true"]:pressed {{ background: {DANGER_BG_PRESSED}; }}
         QPushButton[armed="true"]:focus {{ border-color: {BORDER_FOCUS}; }}
         QPushButton[class="tabBtn"] {{
             background: transparent; border: none; border-radius: 4px;
@@ -281,6 +411,11 @@ def build_settings_base_qss() -> str:
         QPushButton[class="segBtn"][active="true"] {{
             background: {ACCENT}; border: 1px solid {ACCENT_BORDER}; color: #f4f7fb; font-weight: 600;
         }}
+        QPushButton[class="segBtn"][soloOverride="true"] {{
+            background: #223244; border: 1px solid #35506d; color: #b8c8da; font-weight: 600;
+        }}
+        QPushButton[class="segBtn"][soloOverride="true"]:hover {{ background: #2a3e54; }}
+        QPushButton[class="segBtn"][soloOverride="true"]:pressed {{ background: #1b2836; }}
         QPushButton[class="segBtn"]:disabled {{
             background: {BG_INPUT}; border-color: #22262e; color: #525965;
         }}
@@ -303,7 +438,8 @@ def build_settings_base_qss() -> str:
             color: {TEXT_PRIMARY}; font-family: "Segoe UI", sans-serif; font-size: 12px;
             padding: 3px 22px 3px 8px; min-height: 18px;
         }}
-        QComboBox:hover, QComboBox:focus {{ border-color: {BORDER_HOVER}; }}
+        QComboBox:hover {{ border-color: {BORDER_HOVER}; }}
+        QComboBox:focus {{ border-color: {BORDER_FOCUS}; }}
         QComboBox:disabled {{ background: #16181c; color: {TEXT_DISABLED}; border-color: #232730; }}
         QComboBox::drop-down {{ border: none; width: 18px; }}
         QComboBox QAbstractItemView {{
@@ -311,22 +447,23 @@ def build_settings_base_qss() -> str:
             selection-background-color: {ACCENT}; selection-color: #f0f4f8; outline: 0;
         }}
         QSpinBox {{
-            background: {BG_INPUT}; border: 1px solid #2e343f; border-radius: 4px;
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; border-radius: 4px;
             color: {TEXT_PRIMARY}; font-family: "Segoe UI", sans-serif; font-size: 11.5px;
             padding: 2px 5px; min-height: 18px;
             selection-background-color: {ACCENT}; selection-color: #f0f4f8;
         }}
-        QSpinBox:hover, QSpinBox:focus {{ border-color: {BORDER_HOVER}; }}
+        QSpinBox:hover {{ border-color: {BORDER_HOVER}; }}
+        QSpinBox:focus {{ border-color: {BORDER_FOCUS}; }}
         QSpinBox:disabled {{ background: #16181c; color: {TEXT_DISABLED}; border-color: #232730; }}
         QSpinBox[class="inlineSpin"] {{
             background: transparent; border: none; border-radius: 4px;
             color: {TEXT_SECONDARY}; font-size: 11px; font-weight: 600; padding: 0px; min-height: 18px;
         }}
         QSpinBox[class="inlineSpin"]:hover {{
-            background: {BG_INPUT}; border: 1px solid #2e343f; color: {TEXT_PRIMARY};
+            background: {BG_INPUT}; border: 1px solid {BORDER_INPUT}; color: {TEXT_PRIMARY};
         }}
         QSpinBox[class="inlineSpin"]:focus {{
-            background: {BG_INPUT}; border: 1px solid {BORDER_HOVER}; color: #f0f4f8;
+            background: {BG_INPUT}; border: 1px solid {BORDER_FOCUS}; color: #f0f4f8;
         }}
         QSpinBox[class="inlineSpin"]:disabled {{
             background: transparent; border: none; color: {TEXT_DISABLED};
@@ -335,6 +472,7 @@ def build_settings_base_qss() -> str:
             subcontrol-origin: border; width: 0px; height: 0px; border: none;
         }}
         """
+        + TOOLTIP_CSS
         + SCROLLBAR_CSS
     )
 
@@ -543,6 +681,11 @@ class ConfirmActionButton(QPushButton):
         self.setProperty("armed", "false")
         self.clicked.connect(self._handle_click)
         _sync_interactive_cursor(self)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.EnabledChange:
+            _sync_interactive_cursor(self)
+        super().changeEvent(event)
 
     @property
     def armed(self) -> bool:

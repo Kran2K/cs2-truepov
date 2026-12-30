@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 from PySide6.QtWidgets import QWidget
 
 from truepov.config import VK_TAB
-from truepov.i18n import hud_font_families, t, ui_font_families
+from truepov.i18n import hud_font_families, t
 from truepov.win32 import (
     _apply_win32_overlay_styles,
     _configure_overlay_window,
@@ -117,7 +117,9 @@ class _DraggableHudOverlay(QWidget):
     def _effective_scale(self) -> float:
         lw = max(1.0, self._logical_width())
         lh = max(1.0, self._logical_height())
-        return max(self._scale(), 80.0 / lw, 40.0 / lh)
+        min_w = min(80.0, lw * 0.50)
+        min_h = min(40.0, lh * 0.50)
+        return max(self._scale(), min_w / lw, min_h / lh)
 
     def apply_scale(self):
         lw = max(1.0, self._logical_width())
@@ -307,6 +309,7 @@ class _DraggableHudOverlay(QWidget):
     ):
         if not self.overlay.edit_mode:
             return
+        s = max(0.01, s)
         w = self._logical_width()
         h = self._logical_height()
         frame_rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
@@ -350,11 +353,5 @@ class _DraggableHudOverlay(QWidget):
         painter.setBrush(QColor(31, 35, 41, 230))
         painter.setPen(QPen(QColor(72, 123, 176, 200), 1.0 / s))
         painter.drawRoundedRect(grip, 4.0, 4.0)
-        gf = QFont()
-        gf.setFamilies(ui_font_families())
-        gf.setWeight(QFont.Bold)
-        gf.setPixelSize(10)
-        painter.setFont(gf)
-        painter.setPen(QColor("#dcdfe4"))
-        painter.drawText(grip, Qt.AlignCenter, "↘")
+        self._draw_hud_text(painter, grip, Qt.AlignCenter, "↘", 10.0, QFont.Bold, QColor("#dcdfe4"), s)
         painter.restore()

@@ -11,7 +11,7 @@ from truepov.config import UTILITY_CHAT_MAX_ROWS, VOICE_PLAYER_RGB
 from truepov.hud.base import _DraggableHudOverlay, draw_mini_kill_skull, measure_hud_text
 from truepov.i18n import hud_font_families, t
 from truepov.models import UtilityChatMessage, UtilityHitCard
-from truepov.settings_controls import UTILITY_CHAT_COLORS
+from truepov.settings_controls import HUD_TEAM_COLORS, UTILITY_CHAT_COLORS
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -96,11 +96,12 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         count = card_data.count
         primary_val = card_data.primary_val
         bar_frac = card_data.bar_frac
-        fade_alpha = card_data.fade_alpha
+        fade_alpha = float(card_data.fade_alpha)
         kills = card_data.kills
         is_burning = card_data.is_burning
-        if fade_alpha <= 0.01:
+        if not math.isfinite(fade_alpha) or fade_alpha <= 0.01:
             return
+        fade_alpha = min(1.0, fade_alpha)
 
         hud_alpha = float(self.overlay.cfg.get("hud_alpha", 0.60))
         bg_alpha = max(15, min(240, int(round(255 * hud_alpha * fade_alpha))))
@@ -311,16 +312,17 @@ class UtilityChatOverlay(_DraggableHudOverlay):
             dot_r_c, dot_g_c, dot_b_c = msg.dot_rgb
             name = msg.name
             nade_code = msg.nade_code
-            raw_alpha = msg.alpha
+            raw_alpha = float(msg.alpha)
             place = msg.place
-            alpha = max(0.0, min(1.0, float(raw_alpha)))
-            if alpha <= 0.01:
+            if not math.isfinite(raw_alpha) or raw_alpha <= 0.01:
                 continue
+            alpha = max(0.0, min(1.0, raw_alpha))
             ry = base_y - (idx + 1) * row_h
             a255 = max(5, min(255, int(round(252 * alpha))))
             sh_col = QColor(0, 0, 0, max(5, int(round(215 * alpha))))
             team_tag = "[CT]" if team_num == 3 else "[T]"
-            team_col = QColor(154, 194, 236, a255) if team_num == 3 else QColor(232, 196, 118, a255)
+            t_base = HUD_TEAM_COLORS.get(team_num, HUD_TEAM_COLORS[2])
+            team_col = QColor(t_base.red(), t_base.green(), t_base.blue(), a255)
             nade_base = UTILITY_CHAT_COLORS.get(nade_code, QColor(220, 224, 230))
             nade_txt = t(f"hud.utility_chat.{nade_code}") if nade_code in UTILITY_CHAT_COLORS else t("hud.utility_chat.fallback")
             nade_col = QColor(nade_base.red(), nade_base.green(), nade_base.blue(), a255)
