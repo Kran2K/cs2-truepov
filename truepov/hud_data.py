@@ -30,6 +30,13 @@ from truepov.config import (
     resolve_player_record,
 )
 from truepov.models import (
+    P_AIR,
+    P_ALIVE,
+    P_COLOR,
+    P_IDX,
+    P_MAX_SPEED,
+    P_SPEED,
+    P_TEAM,
     UtilityChatMessage,
     UtilityHitCard,
     VoiceSpeaker,
@@ -38,6 +45,11 @@ from truepov.models import (
 
 
 class HudDataMixin:
+    def _player_by_idx(self, p_idx: int) -> dict | None:
+        by_idx = getattr(self, "_players_by_idx", None)
+        if by_idx is not None:
+            return by_idx.get(int(p_idx))
+        return next((p for p in self.players if int(p.get("idx", -1)) == int(p_idx)), None)
     def _get_key_mask_at(self, p_idx: int, tick: int) -> int:
         if p_idx < 0 or p_idx >= len(self.keystrokes):
             return 0
@@ -56,18 +68,18 @@ class HudDataMixin:
         i0 = int(clamped)
         i1 = min(n - 1, i0 + 1)
         u = clamped - i0
-        p0 = next((p for p in self.frames[i0][2] if p[0] == self.pov_idx), None)
-        if p0 is None or p0[6] != 1:
+        p0 = next((p for p in self.frames[i0][2] if p[P_IDX] == self.pov_idx), None)
+        if p0 is None or p0[P_ALIVE] != 1:
             return (0.0, 250, False)
-        s0 = float(p0[10]) if len(p0) > 10 else 0.0
-        max_spd = int(p0[11]) if len(p0) > 11 else 250
-        is_air = bool(p0[12]) if len(p0) > 12 else False
+        s0 = float(p0[P_SPEED]) if len(p0) > P_SPEED else 0.0
+        max_spd = int(p0[P_MAX_SPEED]) if len(p0) > P_MAX_SPEED else 250
+        is_air = bool(p0[P_AIR]) if len(p0) > P_AIR else False
         if i1 == i0:
             return (s0, max_spd, is_air)
-        p1 = next((p for p in self.frames[i1][2] if p[0] == self.pov_idx), None)
-        if p1 is None or p1[6] != 1:
+        p1 = next((p for p in self.frames[i1][2] if p[P_IDX] == self.pov_idx), None)
+        if p1 is None or p1[P_ALIVE] != 1:
             return (s0, max_spd, is_air)
-        s1 = float(p1[10]) if len(p1) > 10 else s0
+        s1 = float(p1[P_SPEED]) if len(p1) > P_SPEED else s0
         return (lerp(s0, s1, u), max_spd, is_air)
 
     def _strafe_window_ticks(self) -> int:
@@ -130,9 +142,9 @@ class HudDataMixin:
                     idx_f = fi - step
                     if idx_f < 0:
                         break
-                    pst = next((p for p in self.frames[idx_f][2] if p[0] == p_idx), None)
-                    if pst is not None and pst[6] == 1:
-                        death_spd = float(pst[10]) if len(pst) > 10 else 0.0
+                    pst = next((p for p in self.frames[idx_f][2] if p[P_IDX] == p_idx), None)
+                    if pst is not None and pst[P_ALIVE] == 1:
+                        death_spd = float(pst[P_SPEED]) if len(pst) > P_SPEED else 0.0
                         break
             out.append((u, death_spd))
         return out
@@ -149,14 +161,14 @@ class HudDataMixin:
         out: list[tuple[float, float, int, bool, bool]] = []
         for fi in range(lo, hi):
             ft, _, p_states = self.frames[fi]
-            pst = next((p for p in p_states if p[0] == p_idx), None)
+            pst = next((p for p in p_states if p[P_IDX] == p_idx), None)
             if pst is None:
                 continue
             u = max(0.0, min(1.0, (ft - tl_start) / float(win_ticks)))
-            is_alive = bool(pst[6] == 1)
-            spd = float(pst[10]) if (is_alive and len(pst) > 10) else 0.0
-            max_spd = int(pst[11]) if len(pst) > 11 else 250
-            is_air = bool(pst[12]) if (is_alive and len(pst) > 12) else False
+            is_alive = bool(pst[P_ALIVE] == 1)
+            spd = float(pst[P_SPEED]) if (is_alive and len(pst) > P_SPEED) else 0.0
+            max_spd = int(pst[P_MAX_SPEED]) if len(pst) > P_MAX_SPEED else 250
+            is_air = bool(pst[P_AIR]) if (is_alive and len(pst) > P_AIR) else False
             out.append((u, spd, max_spd, is_air, is_alive))
         if out and out[-1][4] and out[-1][0] < 0.999 and p_idx == self.pov_idx:
             live_spd, live_max_spd, live_is_air = self._get_pov_weapon_state(render_tick)
@@ -199,7 +211,7 @@ class HudDataMixin:
 
     def _get_active_flash_card(
         self, p_idx: int, cur_tick: int
-    ) -> tuple[str, int, int, float, float, float, int, bool] | None:
+    ) -> UtilityHitCard | None:
         tr = max(1.0, self.tickrate)
         events: list[tuple[int, int, float]] = []
         if 0 <= p_idx < len(self.flash_hits) and self.flash_hits[p_idx]:
@@ -380,8 +392,8 @@ class HudDataMixin:
         pov_alive = False
         if self.frames:
             fi = max(0, min(len(self.frames) - 1, int(self._tick_to_frame(float(display_tick)))))
-            pov_st = next((p for p in self.frames[fi][2] if p[0] == self.pov_idx), None)
-            pov_alive = bool(pov_st and pov_st[6] == 1)
+            pov_st = next((p for p in self.frames[fi][2] if p[P_IDX] == self.pov_idx), None)
+            pov_alive = bool(pov_st and pov_st[P_ALIVE] == 1)
 
         if not pov_alive or not (0 <= self.pov_idx < len(self.footsteps)):
             return None
@@ -408,7 +420,7 @@ class HudDataMixin:
             fi = max(0, min(len(self.frames) - 1, int(self._tick_to_frame(tick))))
         else:
             fi = max(0, min(len(self.frames) - 1, int(self.exact_frame)))
-        return {int(p[0]): (int(p[5]), bool(p[6]), str(p[7])) for p in self.frames[fi][2]}
+        return {int(p[P_IDX]): (int(p[P_TEAM]), bool(p[P_ALIVE]), str(p[P_COLOR])) for p in self.frames[fi][2]}
 
     def _pov_team_pidxs(self, meta: dict[int, tuple[int, bool, str]] | None = None) -> tuple[int, set[int]]:
         if meta is None:
@@ -417,7 +429,7 @@ class HudDataMixin:
             pov_team = meta[self.pov_idx][0]
             team_pidxs = {pid for pid, (tm, _, _) in meta.items() if tm == pov_team}
         else:
-            pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
+            pov_pl = self._player_by_idx(self.pov_idx)
             pov_team = int(pov_pl.get("init_team", 0)) if pov_pl else 0
             if pov_team in (2, 3):
                 team_pidxs = {int(p["idx"]) for p in self.players if int(p.get("init_team", 0)) == pov_team}
@@ -696,7 +708,7 @@ class HudDataMixin:
         round_info = self.current_round_info()
         kill_info = self.current_locked_kill_info()
         death_info = self.current_locked_death_info()
-        pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
+        pov_pl = self._player_by_idx(self.pov_idx)
         cur_tick = int(round(self._exact_tick))
         start_tick = int(self._frame_ticks[0]) if self._frame_ticks else 0
         total_ticks = (

@@ -85,7 +85,7 @@ paths:
         | `skip_ended` | Auto-skip countdown ends or is cancelled | `{previous_mode}` |
         | `match_ended` | Match reaches end or CS2 returns to menu | `{tick, round, total_rounds, returned_to_menu_after_watch}` |
         | `web_overlay_clients` | Web Overlay WebSocket client count changes | `{running, url, clients}` |
-        | `settings_changed` | Settings updated or reset via HTTP API | `{launcher, overlay}` |
+        | `settings_changed` | Settings updated, reset, preset applied, or UI language changed | `{launcher, overlay}` |
       parameters:
         - name: filter
           in: query
@@ -134,7 +134,7 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
     post:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -173,9 +173,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
         "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -184,7 +188,7 @@ paths:
       operationId: postSettings
     patch:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -223,9 +227,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
         "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -234,7 +242,7 @@ paths:
       operationId: patchSettings
     put:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -273,9 +281,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
         "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -316,7 +328,7 @@ paths:
                 launcher:
                   type: boolean
                   default: false
-                  description: "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved)."
+                  description: "When true, also reset `insecure` to `true` (and `extra_args` to `\"\"` only when `allow_extra_args` is enabled; `language`, `last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved)."
       responses:
         "200":
           description: "Settings after reset"
@@ -330,9 +342,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
         "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -452,9 +468,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
         "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -557,7 +577,7 @@ paths:
         | --- | --- | --- |
         | `load` | `demo` (required), `watch`, `lock_player`, `minimize`, `focus` | `{ok, action, demo, queued_watch}` |
         | `watch` | `lock_player`, `minimize` | `{ok, action, queued}` or `{ok, action, mode}` |
-        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `kill_lead`, `death_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
+        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`/`player_lock_delay`, `round_lead`/`player_lock_round_lead`, `kill_lead`/`player_lock_kill_lead`, `death_lead`/`player_lock_death_lead`, `save_skip`/`player_lock_save_skip`, `enemy_save_skip`/`player_lock_enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
         | `spec_player` | `player`/`steamid` (disables Player Lock if active) | `{ok, action, player}` |
         | `jump_round` | `round` (1-based, clamped) or `delta` | `{ok, round, total_rounds}` |
         | `jump_kill` | `kill` (1-based, clamped) or `delta` | `{ok, kill, total_kills}` |
@@ -568,7 +588,7 @@ paths:
         | `set_enemies` / `toggle_enemies` | `visible` (`bool`, for `set_enemies`) | `{ok, enemies_visible}` |
         | `set_edit_mode` / `toggle_edit_mode` | `enabled` (`bool`, for `set_edit_mode`) | `{ok, edit_mode}` |
         | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
-        | `cancel_skip` | — | `{ok, cancelled}` |
+        | `cancel_skip` | — | `{ok, cancelled}` (`cancelled`: `boolean`) |
         | `skip_now` | — | `{ok, skipped}` |
         | `reset_layout` | — | `SettingsResponse` |
         | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
@@ -635,6 +655,8 @@ paths:
         "404":
           "$ref": "#/components/responses/ErrorResponse"
         "409":
+          "$ref": "#/components/responses/ErrorResponse"
+        "411":
           "$ref": "#/components/responses/ErrorResponse"
         "413":
           "$ref": "#/components/responses/ErrorResponse"
@@ -1630,7 +1652,19 @@ components:
           type: integer
           minimum: 0
           maximum: 10
+        player_lock_delay:
+          type: integer
+          minimum: 0
+          maximum: 10
         round_lead:
+          oneOf:
+            - type: string
+              enum:
+                - auto
+            - type: integer
+              minimum: 0
+              maximum: 20
+        player_lock_round_lead:
           oneOf:
             - type: string
               enum:
@@ -1642,13 +1676,25 @@ components:
           type: integer
           minimum: 0
           maximum: 10
+        player_lock_kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
         death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        player_lock_death_lead:
           type: integer
           minimum: 0
           maximum: 10
         save_skip:
           type: boolean
+        player_lock_save_skip:
+          type: boolean
         enemy_save_skip:
+          type: boolean
+        player_lock_enemy_save_skip:
           type: boolean
         halftime_skip:
           type: boolean

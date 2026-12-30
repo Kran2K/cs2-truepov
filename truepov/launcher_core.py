@@ -21,6 +21,7 @@ from truepov.config import (
     LOCAL_HTTP_PORT,
     atomic_write_text,
     get_app_dir,
+    is_loopback_http_url,
     migrate_overlay_cfg_keys,
     resolve_player_record,
     validate_overlay_cfg_updates,
@@ -58,13 +59,6 @@ GSI_CFG_CONTENT = f""""CS2 TruePOV Radar Integration"
     }}
 }}
 """
-_GSI_REQUIRED_MARKERS = (
-    '"throttle" "0.01"',
-    '"bomb"',
-    '"allplayers_weapons"',
-    '"player_weapons"',
-    '"phase_countdowns"',
-)
 
 
 def _api_error(status: int, message: str) -> tuple[int, dict]:
@@ -325,7 +319,7 @@ def install_gsi_cfg(cs2_dir: Path) -> None:
     gsi_path = cs2_dir / "game" / "csgo" / "cfg" / "gamestate_integration_truepov.cfg"
     if gsi_path.parent.exists():
         txt = gsi_path.read_text(encoding="utf-8", errors="ignore") if gsi_path.exists() else ""
-        if any(marker not in txt for marker in _GSI_REQUIRED_MARKERS):
+        if txt != GSI_CFG_CONTENT:
             atomic_write_text(gsi_path, GSI_CFG_CONTENT)
 
 
@@ -379,17 +373,6 @@ def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--minimize", action="store_true", help="Minimize the launcher window")
     parser.add_argument("--preset", default=None, help="Apply a saved settings preset by name")
     return parser.parse_args(argv)
-
-
-def _is_loopback_http_url(url: str) -> bool:
-    try:
-        parsed = urllib.parse.urlsplit(url.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() != "http":
-        return False
-    host = (parsed.hostname or "").lower()
-    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -483,7 +466,7 @@ def forward_to_running_instance(
                 if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and not _is_pid_alive(raw_pid):
                     return False
                 cand_url = str(info["api_url"]).strip() if info.get("api_url") else ""
-                if cand_url and _is_loopback_http_url(cand_url):
+                if cand_url and is_loopback_http_url(cand_url):
                     api_url = cand_url
     except (OSError, ValueError):
         pass

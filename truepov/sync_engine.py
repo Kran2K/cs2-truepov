@@ -21,11 +21,35 @@ from truepov.config import (
     TRUEVIEW_SYNC_DEFAULT,
 )
 from truepov.models import (
+    P_ALIVE,
+    P_HAS_C4,
+    P_IDX,
+    P_SPOTTED,
+    P_TEAM,
+    P_X,
+    P_Y,
+    P_YAW,
+    P_Z,
     catmull_rom,
     catmull_rom_angle,
     lerp,
     lerp_angle,
 )
+
+_TELEPORT_DIST_SQ = 250.0 * 250.0
+
+
+def _interp_catmull_pose(p0, p1, p2, p3, u: float) -> tuple[float, float, float, float]:
+    if p0 is None or p0[P_ALIVE] != 1 or (p1[P_X] - p0[P_X]) ** 2 + (p1[P_Y] - p0[P_Y]) ** 2 > _TELEPORT_DIST_SQ:
+        p0 = p1
+    if p3 is None or p3[P_ALIVE] != 1 or (p3[P_X] - p2[P_X]) ** 2 + (p3[P_Y] - p2[P_Y]) ** 2 > _TELEPORT_DIST_SQ:
+        p3 = p2
+    return (
+        catmull_rom(p0[P_X], p1[P_X], p2[P_X], p3[P_X], u),
+        catmull_rom(p0[P_Y], p1[P_Y], p2[P_Y], p3[P_Y], u),
+        catmull_rom(p0[P_Z], p1[P_Z], p2[P_Z], p3[P_Z], u),
+        catmull_rom_angle(p0[P_YAW], p1[P_YAW], p2[P_YAW], p3[P_YAW], u),
+    )
 
 
 class SyncEngineMixin:
@@ -57,9 +81,9 @@ class SyncEngineMixin:
                 if st == "none":
                     continue
                 if st == "carried" and c_idx >= 0:
-                    cp = next((p for p in p_states if p[0] == c_idx and p[6] == 1), None)
+                    cp = next((p for p in p_states if p[P_IDX] == c_idx and p[P_ALIVE] == 1), None)
                     if cp is not None:
-                        bx, by, bz = cp[1], cp[2], cp[3]
+                        bx, by, bz = cp[P_X], cp[P_Y], cp[P_Z]
                 self.c4_per_frame[fi] = (st, float(bx), float(by), float(bz), int(c_idx), tuple(int(s) for s in sp_idxs))
             return
 
@@ -94,19 +118,19 @@ class SyncEngineMixin:
                     last_carrier = -1
                 prev_round_id = rid
 
-            carrier = next((p for p in p_states if p[8] == 1 and p[6] == 1), None)
+            carrier = next((p for p in p_states if p[P_HAS_C4] == 1 and p[P_ALIVE] == 1), None)
             if carrier is not None:
-                last_xyz = (carrier[1], carrier[2], carrier[3])
+                last_xyz = (carrier[P_X], carrier[P_Y], carrier[P_Z])
                 last_state = "carried"
-                last_carrier = carrier[0]
+                last_carrier = carrier[P_IDX]
             elif is_planted:
                 if last_state != "planted":
                     nearest = min(plant_ticks.keys(), key=lambda pt: abs(pt - t), default=None)
                     if nearest is not None and abs(nearest - t) <= 128:
                         p_idx = self.sid_to_idx.get(plant_ticks[nearest], -1)
-                        pl = next((p for p in p_states if p[0] == p_idx), None)
+                        pl = next((p for p in p_states if p[P_IDX] == p_idx), None)
                         if pl:
-                            last_xyz = (pl[1], pl[2], pl[3])
+                            last_xyz = (pl[P_X], pl[P_Y], pl[P_Z])
                     last_state = "planted"
                     last_carrier = -1
             elif last_state == "carried":
@@ -145,8 +169,8 @@ class SyncEngineMixin:
         for fi in range(lo, hi):
             fr = self.frames[fi]
             for p in fr[2]:
-                if p[0] == self.pov_idx and p[6] == 1:
-                    samples.append((float(fr[0]), float(p[1]), float(p[2])))
+                if p[P_IDX] == self.pov_idx and p[P_ALIVE] == 1:
+                    samples.append((float(fr[0]), float(p[P_X]), float(p[P_Y])))
                     break
         if len(samples) < 2:
             return
@@ -252,14 +276,14 @@ class SyncEngineMixin:
             err = 0.0
             matched = 0
             for p in self.frames[fi][2]:
-                if not p[6]:
+                if not p[P_ALIVE]:
                     continue
-                tgt = targets_map.get(p[0])
+                tgt = targets_map.get(p[P_IDX])
                 if tgt is not None:
                     gx, gy, gyaw = tgt
-                    err += abs(p[1] - gx) + abs(p[2] - gy)
+                    err += abs(p[P_X] - gx) + abs(p[P_Y] - gy)
                     if include_yaw:
-                        ang_diff = abs(((p[4] - gyaw + 540.0) % 360.0) - 180.0)
+                        ang_diff = abs(((p[P_YAW] - gyaw + 540.0) % 360.0) - 180.0)
                         err += ang_diff * 0.25
                     matched += 1
             return (err / matched) if matched >= req_match else None
@@ -328,8 +352,8 @@ class SyncEngineMixin:
             for i0, i1 in ((best_i - 1, best_i), (best_i, best_i + 1)):
                 if i0 < 0 or i1 >= n_frames:
                     continue
-                p0_map = {p[0]: p for p in self.frames[i0][2] if p[6]}
-                p1_map = {p[0]: p for p in self.frames[i1][2] if p[6]}
+                p0_map = {p[P_IDX]: p for p in self.frames[i0][2] if p[P_ALIVE]}
+                p1_map = {p[P_IDX]: p for p in self.frames[i1][2] if p[P_ALIVE]}
                 num = 0.0
                 den = 0.0
                 pairs = []
@@ -337,12 +361,12 @@ class SyncEngineMixin:
                     p0 = p0_map.get(pid)
                     p1 = p1_map.get(pid)
                     if p0 is not None and p1 is not None:
-                        vx = p1[1] - p0[1]
-                        vy = p1[2] - p0[2]
-                        if vx * vx + vy * vy > 250.0 * 250.0:
+                        vx = p1[P_X] - p0[P_X]
+                        vy = p1[P_Y] - p0[P_Y]
+                        if vx * vx + vy * vy > _TELEPORT_DIST_SQ:
                             continue
-                        dx = gx - p0[1]
-                        dy = gy - p0[2]
+                        dx = gx - p0[P_X]
+                        dy = gy - p0[P_Y]
                         num += dx * vx + dy * vy
                         den += vx * vx + vy * vy
                         pairs.append((p0, p1, gx, gy, gyaw))
@@ -351,9 +375,9 @@ class SyncEngineMixin:
                 u = max(0.0, min(1.0, num / den))
                 err_u = 0.0
                 for p0, p1, gx, gy, gyaw in pairs:
-                    ix = lerp(p0[1], p1[1], u)
-                    iy = lerp(p0[2], p1[2], u)
-                    iyaw = lerp_angle(p0[4], p1[4], u)
+                    ix = lerp(p0[P_X], p1[P_X], u)
+                    iy = lerp(p0[P_Y], p1[P_Y], u)
+                    iyaw = lerp_angle(p0[P_YAW], p1[P_YAW], u)
                     ang_diff = abs(((iyaw - gyaw + 540.0) % 360.0) - 180.0)
                     err_u += abs(ix - gx) + abs(iy - gy) + ang_diff * 0.25
                 avg_u = err_u / len(pairs)
@@ -457,11 +481,11 @@ class SyncEngineMixin:
         prev_alive: dict[int, int] = {}
         for i in range(start_i, f_idx + 1):
             t, _, p_states = self.frames[i]
-            pov_st = next((p for p in p_states if p[0] == self.pov_idx), None)
+            pov_st = next((p for p in p_states if p[P_IDX] == self.pov_idx), None)
             if not pov_st:
                 continue
-            pov_team = pov_st[5]
-            teammates = {p[0] for p in p_states if p[5] == pov_team}
+            pov_team = pov_st[P_TEAM]
+            teammates = {p[P_IDX] for p in p_states if p[P_TEAM] == pov_team}
             for p in p_states:
                 p_id, px, py, _, _, p_team, p_alive, _, _, spot_idxs = p[:10]
                 was_alive = prev_alive.get(p_id, p_alive)
@@ -496,8 +520,8 @@ class SyncEngineMixin:
                     self.last_seen[p_id]["active"] = False
 
         cur_p_states = self.frames[f_idx][2]
-        pov_st_now = next((p for p in cur_p_states if p[0] == self.pov_idx), None)
-        if pov_st_now is not None and pov_st_now[5] == 3 and self.c4_per_frame:
+        pov_st_now = next((p for p in cur_p_states if p[P_IDX] == self.pov_idx), None)
+        if pov_st_now is not None and pov_st_now[P_TEAM] == 3 and self.c4_per_frame:
             c4_win = int(C4_DECAY_SEC * self.tickrate)
             for i in range(f_idx, -1, -1):
                 t_i, _, p_states_i = self.frames[i]
@@ -507,19 +531,19 @@ class SyncEngineMixin:
                 if c4_f is None:
                     break
                 st_i, bx_i, by_i, bz_i, carrier_i, spot_idxs_i = c4_f
-                ct_ids = {p[0] for p in p_states_i if p[5] == 3}
+                ct_ids = {p[P_IDX] for p in p_states_i if p[P_TEAM] == 3}
                 if st_i == "carried" and carrier_i >= 0:
-                    cp = next((p for p in p_states_i if p[0] == carrier_i), None)
+                    cp = next((p for p in p_states_i if p[P_IDX] == carrier_i), None)
                     if (
                         cp is not None
-                        and cp[6] == 1
-                        and cp[5] != 3
-                        and (any(s in ct_ids for s in cp[9]) or any(s in ct_ids for s in spot_idxs_i))
+                        and cp[P_ALIVE] == 1
+                        and cp[P_TEAM] != 3
+                        and (any(s in ct_ids for s in cp[P_SPOTTED]) or any(s in ct_ids for s in spot_idxs_i))
                     ):
                         self.last_seen_c4 = {
-                            "x": cp[1],
-                            "y": cp[2],
-                            "z": cp[3],
+                            "x": cp[P_X],
+                            "y": cp[P_Y],
+                            "z": cp[P_Z],
                             "tick": t_i,
                             "style": "carried_enemy",
                             "carrier_id": carrier_i,
@@ -648,28 +672,19 @@ class SyncEngineMixin:
         idx2 = min(n - 1, idx1 + 1)
         u = rf - idx1
         f1 = self.frames[idx1]
-        p1 = next((p for p in f1[2] if p[0] == p_idx), None)
-        if p1 is None or p1[6] != 1:
+        p1 = next((p for p in f1[2] if p[P_IDX] == p_idx), None)
+        if p1 is None or p1[P_ALIVE] != 1:
             return None
         if idx2 == idx1 or u <= 1e-4 or (self.frames[idx2][0] - f1[0]) > 8:
-            return (p1[1], p1[2], p1[3], p1[4])
-        p2 = next((p for p in self.frames[idx2][2] if p[0] == p_idx), None)
-        if p2 is None or p2[6] != 1 or (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 > 250.0 * 250.0:
-            return (p1[1], p1[2], p1[3], p1[4])
+            return (p1[P_X], p1[P_Y], p1[P_Z], p1[P_YAW])
+        p2 = next((p for p in self.frames[idx2][2] if p[P_IDX] == p_idx), None)
+        if p2 is None or p2[P_ALIVE] != 1 or (p2[P_X] - p1[P_X]) ** 2 + (p2[P_Y] - p1[P_Y]) ** 2 > _TELEPORT_DIST_SQ:
+            return (p1[P_X], p1[P_Y], p1[P_Z], p1[P_YAW])
         idx0 = idx1 - 1 if (idx1 > 0 and (f1[0] - self.frames[idx1 - 1][0]) <= 4) else idx1
         idx3 = idx2 + 1 if (idx2 + 1 < n and (self.frames[idx2 + 1][0] - self.frames[idx2][0]) <= 4) else idx2
-        p0 = next((p for p in self.frames[idx0][2] if p[0] == p_idx), None) if idx0 != idx1 else None
-        if p0 is None or p0[6] != 1 or (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2 > 250.0 * 250.0:
-            p0 = p1
-        p3 = next((p for p in self.frames[idx3][2] if p[0] == p_idx), None) if idx3 != idx2 else None
-        if p3 is None or p3[6] != 1 or (p3[1] - p2[1]) ** 2 + (p3[2] - p2[2]) ** 2 > 250.0 * 250.0:
-            p3 = p2
-        return (
-            catmull_rom(p0[1], p1[1], p2[1], p3[1], u),
-            catmull_rom(p0[2], p1[2], p2[2], p3[2], u),
-            catmull_rom(p0[3], p1[3], p2[3], p3[3], u),
-            catmull_rom_angle(p0[4], p1[4], p2[4], p3[4], u),
-        )
+        p0 = next((p for p in self.frames[idx0][2] if p[P_IDX] == p_idx), None) if idx0 != idx1 else None
+        p3 = next((p for p in self.frames[idx3][2] if p[P_IDX] == p_idx), None) if idx3 != idx2 else None
+        return _interp_catmull_pose(p0, p1, p2, p3, u)
 
     def _get_interp_frame(self):
         if not self.frames:
@@ -687,25 +702,18 @@ class SyncEngineMixin:
         else:
             idx0 = idx1 - 1 if (idx1 > 0 and (f1[0] - self.frames[idx1 - 1][0]) <= 4) else idx1
             idx3 = idx2 + 1 if (idx2 + 1 < n and (self.frames[idx2 + 1][0] - self.frames[idx2][0]) <= 4) else idx2
-            p2_map = {p[0]: p for p in self.frames[idx2][2]}
-            p0_map = {p[0]: p for p in self.frames[idx0][2]} if idx0 != idx1 else None
-            p3_map = {p[0]: p for p in self.frames[idx3][2]} if idx3 != idx2 else None
+            p2_map = {p[P_IDX]: p for p in self.frames[idx2][2]}
+            p0_map = {p[P_IDX]: p for p in self.frames[idx0][2]} if idx0 != idx1 else None
+            p3_map = {p[P_IDX]: p for p in self.frames[idx3][2]} if idx3 != idx2 else None
             out = []
             for p1 in f1[2]:
-                if p1[6] == 1:
-                    p2 = p2_map.get(p1[0])
-                    if p2 is not None and p2[6] == 1 and (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 <= 250.0 * 250.0:
-                        p0 = p0_map.get(p1[0]) if p0_map is not None else None
-                        if p0 is None or p0[6] != 1 or (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2 > 250.0 * 250.0:
-                            p0 = p1
-                        p3 = p3_map.get(p1[0]) if p3_map is not None else None
-                        if p3 is None or p3[6] != 1 or (p3[1] - p2[1]) ** 2 + (p3[2] - p2[2]) ** 2 > 250.0 * 250.0:
-                            p3 = p2
+                if p1[P_ALIVE] == 1:
+                    p2 = p2_map.get(p1[P_IDX])
+                    if p2 is not None and p2[P_ALIVE] == 1 and (p2[P_X] - p1[P_X]) ** 2 + (p2[P_Y] - p1[P_Y]) ** 2 <= _TELEPORT_DIST_SQ:
+                        p0 = p0_map.get(p1[P_IDX]) if p0_map is not None else None
+                        p3 = p3_map.get(p1[P_IDX]) if p3_map is not None else None
                         row = list(p1)
-                        row[1] = catmull_rom(p0[1], p1[1], p2[1], p3[1], u)
-                        row[2] = catmull_rom(p0[2], p1[2], p2[2], p3[2], u)
-                        row[3] = catmull_rom(p0[3], p1[3], p2[3], p3[3], u)
-                        row[4] = catmull_rom_angle(p0[4], p1[4], p2[4], p3[4], u)
+                        row[P_X], row[P_Y], row[P_Z], row[P_YAW] = _interp_catmull_pose(p0, p1, p2, p3, u)
                         out.append(row)
                         continue
                 out.append(p1)
@@ -717,12 +725,12 @@ class SyncEngineMixin:
             pov_pose = self._interp_player_pose_at(pov_rt, self.pov_idx)
             if pov_pose is not None:
                 for i, p in enumerate(out):
-                    if p[0] == self.pov_idx:
-                        if p[6] == 1 and (pov_pose[0] - p[1]) ** 2 + (pov_pose[1] - p[2]) ** 2 <= 250.0 * 250.0:
+                    if p[P_IDX] == self.pov_idx:
+                        if p[P_ALIVE] == 1 and (pov_pose[0] - p[P_X]) ** 2 + (pov_pose[1] - p[P_Y]) ** 2 <= _TELEPORT_DIST_SQ:
                             if not copied:
                                 out = list(out)
                             row = list(p)
-                            row[1], row[2], row[3], row[4] = pov_pose
+                            row[P_X], row[P_Y], row[P_Z], row[P_YAW] = pov_pose
                             out[i] = row
                         break
         return rt, out

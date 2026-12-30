@@ -107,7 +107,6 @@ class OverlaySettingsWindow(QWidget):
         self._drag_origin = None
         self._last_conn_sig: tuple | None = None
         self._slider_labels: list[QLabel] = []
-        self._hotkey_status_msg: str = ""
         self.setObjectName("settingsRoot")
         self.setFocusPolicy(Qt.ClickFocus)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -350,7 +349,6 @@ class OverlaySettingsWindow(QWidget):
         outer.addWidget(self._body_scroll, 1)
 
         left_pane = QWidget()
-        self._left_pane = left_pane
         left_pane.setMinimumWidth(340)
         left_l = QVBoxLayout(left_pane)
         left_l.setContentsMargins(0, 0, 0, 0)

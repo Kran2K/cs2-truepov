@@ -12,10 +12,9 @@ import threading
 import time
 import urllib.parse
 
+from truepov.config import WEB_OVERLAY_PORT_DEFAULT as WEB_OVERLAY_PORT, _is_allowed_loopback_host
 from truepov.i18n import SUPPORTED_LANGUAGES, get_language, normalize_language, t, ui_font_css
 
-WEB_OVERLAY_PORT = 8767
-WEB_OVERLAY_URL = f"http://127.0.0.1:{WEB_OVERLAY_PORT}"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_LAYERS = 7
 _MAX_WS_CLIENTS = 32
@@ -742,9 +741,6 @@ __LANG_OPTIONS__
     return page.encode("utf-8")
 
 
-_WEB_OVERLAY_SETUP_HTML = render_web_overlay_setup_html("en")
-
-
 def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
     n = len(payload)
     b0 = 0x80 | (opcode & 0x0F)
@@ -974,15 +970,7 @@ class WebOverlayServer:
             self._conn_sem.release()
 
     def _allowed_host(self, host: str) -> bool:
-        h = host.strip().lower()
-        return h in {
-            f"127.0.0.1:{self.port}",
-            f"localhost:{self.port}",
-            f"[::1]:{self.port}",
-            "127.0.0.1",
-            "localhost",
-            "[::1]",
-        }
+        return _is_allowed_loopback_host(host, self.port)
 
     def _allowed_ws_origin(self, origin: str | None) -> bool:
         if origin is None:

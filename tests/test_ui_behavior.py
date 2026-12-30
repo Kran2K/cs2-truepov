@@ -165,7 +165,7 @@ class UiBehaviorTests(unittest.TestCase):
                 ov.quit_overlay()
 
     def test_web_overlay_setup_html_consistency(self):
-        html = wos._WEB_OVERLAY_SETUP_HTML.decode("utf-8")
+        html = wos.render_web_overlay_setup_html("en").decode("utf-8")
         for label in ("Radar", "Keystrokes", "Velocity / Strafe", "Utility Hit", "Voice HUD", "Skip Banner", "Utility Chat"):
             self.assertIn(f'"label": "{label}"', html)
         self.assertIn("syncActivePreset", html)

@@ -31,8 +31,11 @@ from truepov.config import (
     KEY_SHIFT,
     KEY_SPACE,
     KEY_W,
+    _sanitize_map_name,
     atomic_write_text,
+    get_app_dir,
 )
+from truepov.models import P_ALIVE, P_IDX, P_SPOTTED, P_TEAM, P_X, P_Y
 
 
 class ParseCancelled(Exception):
@@ -191,12 +194,6 @@ if not isinstance(sys.modules.get("polars"), _LitePolars):
     sys.modules["polars"] = _LitePolars("polars")
 
 from demoparser2 import DemoParser
-
-
-def get_app_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent.parent
 
 
 def find_steam_dir() -> Path | None:
@@ -451,12 +448,8 @@ def _parse_overview_txt(txt: str, map_name: str) -> dict:
     return meta
 
 
-_SAFE_MAP_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
 def sanitize_map_name(map_name: object) -> str:
-    s = str(map_name or "").strip()
-    return s if _SAFE_MAP_NAME_RE.match(s) else "unknown"
+    return _sanitize_map_name(map_name) or "unknown"
 
 
 def extract_map_overview(map_name: str, pak=None) -> dict:
@@ -931,7 +924,7 @@ def build_round_facts(
                 j1 = bisect.bisect_right(frame_ticks, next_fe)
                 prev_map: dict[int, tuple[float, float, int]] | None = None
                 for fi in range(j0, min(j1, n_frames)):
-                    cur_map = {int(p[0]): (p[1], p[2], int(p[6])) for p in frames[fi][2]}
+                    cur_map = {int(p[P_IDX]): (p[P_X], p[P_Y], int(p[P_ALIVE])) for p in frames[fi][2]}
                     if prev_map is not None:
                         revives = 0
                         teleports = 0
@@ -962,8 +955,8 @@ def build_round_facts(
         if n_frames > 0:
             fi_end = min(n_frames - 1, max(0, bisect.bisect_right(frame_ticks, re_act + 12) - 1))
             for p in frames[fi_end][2]:
-                if int(p[6]) == 1:
-                    tm = int(p[5])
+                if int(p[P_ALIVE]) == 1:
+                    tm = int(p[P_TEAM])
                     if tm == 3:
                         ct_end += 1
                     elif tm == 2:
@@ -1036,27 +1029,27 @@ def build_round_facts(
                 spotters_by_team: dict[int, set[int]] = {}
                 if in_save_win:
                     for p in p_states:
-                        if int(p[6]) == 1:
-                            pid_i = int(p[0])
-                            tm_i = int(p[5])
+                        if int(p[P_ALIVE]) == 1:
+                            pid_i = int(p[P_IDX])
+                            tm_i = int(p[P_TEAM])
                             alive_counts[tm_i] = alive_counts.get(tm_i, 0) + 1
                             s_ids = alive_ids_by_team.get(tm_i)
                             if s_ids is None:
                                 s_ids = set()
                                 alive_ids_by_team[tm_i] = s_ids
                             s_ids.add(pid_i)
-                            if p[9]:
+                            if p[P_SPOTTED]:
                                 sp_set = spotters_by_team.get(tm_i)
                                 if sp_set is None:
                                     sp_set = set()
                                     spotters_by_team[tm_i] = sp_set
-                                for sp_id in p[9]:
+                                for sp_id in p[P_SPOTTED]:
                                     sp_set.add(int(sp_id))
 
                 for p in p_states:
-                    pid = int(p[0])
-                    tm = int(p[5])
-                    al = int(p[6])
+                    pid = int(p[P_IDX])
+                    tm = int(p[P_TEAM])
+                    al = int(p[P_ALIVE])
                     seen_pids.add(pid)
                     if tm in (2, 3) and pid not in fallback_team:
                         fallback_team[pid] = tm
@@ -1094,8 +1087,8 @@ def build_round_facts(
                         if tk - last_spot.get(pid, -9999) >= 32:
                             en_by_pov = any(pid in sp_set for k, sp_set in spotters_by_team.items() if k != my_tm)
                             pov_by_en = False
-                            if p[9]:
-                                for sp_id in p[9]:
+                            if p[P_SPOTTED]:
+                                for sp_id in p[P_SPOTTED]:
                                     sp_i = int(sp_id)
                                     if any(sp_i in ids for k, ids in alive_ids_by_team.items() if k != my_tm):
                                         pov_by_en = True

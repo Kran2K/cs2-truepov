@@ -6,6 +6,7 @@ import difflib
 import re
 import sys
 from pathlib import Path
+from typing import assert_never
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -16,68 +17,8 @@ from truepov import config as _ov_cfg
 from truepov import i18n as _i18n
 
 LAUNCHER_PATH = ROOT_DIR / "truepov_launcher.py"
+HTTP_SERVER_PATH = ROOT_DIR / "truepov" / "http_server.py"
 OPENAPI_PATH = ROOT_DIR / "openapi.yaml"
-
-_OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
-    "radar_enabled": "Enable POV radar overlay.",
-    "trueview_sync": "Sync overlay POV data with CS2 TrueView lead compensation.",
-    "rotate": "Rotate radar with player view angle.",
-    "always_centered": "Keep active POV player centered on the radar.",
-    "square": "Use square radar background shape.",
-    "stretch_43": "Match 4:3 stretched aspect ratio.",
-    "radar_utility": "Show smokes, molotovs, and grenades on radar.",
-    "radar_elev_arrows": "Show elevation indicator arrows on radar icons.",
-    "radar_scale": "Radar map zoom scale.",
-    "icon_scale": "Radar player and utility icon scale.",
-    "bg_alpha": "Radar background opacity.",
-    "sync_offset_ticks": "Manual tick sync offset.",
-    "web_overlay_port": "Local TCP port for the browser-source web overlay server.",
-    "hud_color": "HUD color preset ID.",
-    "hud_alpha": "Shared HUD widget background opacity.",
-    "key_enemies": "Hotkey to toggle enemy visibility on radar.",
-    "key_settings": "Hotkey to toggle settings, demo remote, and layout edit mode.",
-    "keys_enabled": "Show keystrokes overlay.",
-    "keys_style": "Keystrokes widget layout style.",
-    "strafe_enabled": "Show velocity/strafe overlay.",
-    "strafe_style": "Velocity/strafe widget display mode.",
-    "strafe_window_sec": "History window in seconds for the strafe graph.",
-    "utility_hit_enabled": "Show enemy utility hit indicator.",
-    "skip_banner_enabled": "Show auto-skip / next round countdown banner.",
-    "utility_chat_enabled": "Show simulated team utility radio chat.",
-    "voice_mode": "Demo voice chat playback filter.",
-    "voice_hud_enabled": "Show active voice speakers HUD.",
-    "voice_enemy_reaction": "Briefly unmute enemies killed by the active POV player.",
-    "voice_enemy_reaction_sec": "Enemy reaction unmute duration in seconds.",
-    "player_lock_delay": "Seconds to wait after the locked player dies before skipping.",
-    "player_lock_round_lead": "Seconds before round start to jump to ('auto' jumps 1s before first voice comm, else 3s).",
-    "player_lock_kill_lead": "Seconds before kill to jump to when using Prev/Next Kill.",
-    "player_lock_death_lead": "Seconds before death to jump to when using Prev/Next Death.",
-    "player_lock_save_skip": "Auto-skip save rounds for the locked player's team.",
-    "player_lock_enemy_save_skip": "Auto-skip enemy save rounds.",
-    "halftime_skip": "Auto-skip halftime intermission.",
-    "rel_x": "Radar X position as fraction of CS2 client width.",
-    "rel_y": "Radar Y position as fraction of CS2 client height.",
-    "rel_size": "Radar size as fraction of CS2 client height.",
-    "keys_rel_x": "Keystrokes X position as fraction of CS2 client width.",
-    "keys_rel_y": "Keystrokes Y position as fraction of CS2 client height.",
-    "keys_scale": "Keystrokes widget scale multiplier.",
-    "strafe_rel_x": "Velocity/strafe X position as fraction of CS2 client width.",
-    "strafe_rel_y": "Velocity/strafe Y position as fraction of CS2 client height.",
-    "strafe_scale": "Velocity/strafe widget scale multiplier.",
-    "strafe_width": "Velocity/strafe widget width in pixels.",
-    "utility_hit_rel_x": "Utility hit X position as fraction of CS2 client width.",
-    "utility_hit_rel_y": "Utility hit Y position as fraction of CS2 client height.",
-    "utility_hit_scale": "Utility hit widget scale multiplier.",
-    "skip_banner_rel_x": "Skip banner X position as fraction of CS2 client width.",
-    "skip_banner_rel_y": "Skip banner Y position as fraction of CS2 client height.",
-    "skip_banner_scale": "Skip banner scale multiplier.",
-    "utility_chat_rel_x": "Utility chat X position as fraction of CS2 client width.",
-    "utility_chat_rel_y": "Utility chat Y position as fraction of CS2 client height.",
-    "utility_chat_scale": "Utility chat widget scale multiplier.",
-    "voice_rel_x": "Voice HUD X position as fraction of CS2 client width.",
-    "voice_rel_y": "Voice HUD Y position as fraction of CS2 client height.",
-    "voice_scale": "Voice HUD scale multiplier.",
-}
 
 _YAML_RESERVED = {
     "true",
@@ -90,6 +31,12 @@ _YAML_RESERVED = {
     "y",
     "n",
     "~",
+    ".nan",
+    ".inf",
+    "-.inf",
+    "+.inf",
+    "...",
+    "---",
 }
 _NUMERIC_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
 _PLAIN_SAFE_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
@@ -153,10 +100,16 @@ _SCALAR_HTML = """<!doctype html>
 """
 
 
-def _extract_launcher_routes_and_actions(path: Path) -> tuple[list[str], list[str]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _extract_launcher_routes_and_actions(
+    launcher_path: Path, http_server_path: Path | None = None
+) -> tuple[list[str], list[str]]:
+    tree = ast.parse(launcher_path.read_text(encoding="utf-8"), filename=str(launcher_path))
     routes: list[str] = []
     actions: list[str] = []
+
+    def _add_route(r: str) -> None:
+        if r not in routes:
+            routes.append(r)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_api_request":
@@ -170,9 +123,19 @@ def _extract_launcher_routes_and_actions(path: Path) -> tuple[list[str], list[st
                     and isinstance(sub.comparators[0], ast.Constant)
                     and isinstance(sub.comparators[0].value, str)
                 ):
-                    r = sub.comparators[0].value
-                    if r not in routes:
-                        routes.append(r)
+                    _add_route(sub.comparators[0].value)
+                elif (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id == "path"
+                    and sub.func.attr == "startswith"
+                    and len(sub.args) == 1
+                    and isinstance(sub.args[0], ast.Constant)
+                    and sub.args[0].value == "/presets/"
+                ):
+                    _add_route("/presets/{name}/apply")
+                    _add_route("/presets/{name}")
         elif isinstance(node, ast.FunctionDef) and node.name == "_handle_control_action":
             for stmt in node.body:
                 if (
@@ -185,6 +148,22 @@ def _extract_launcher_routes_and_actions(path: Path) -> tuple[list[str], list[st
                     for k_node in stmt.value.keys:
                         if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
                             actions.append(k_node.value)
+
+    if http_server_path is not None and http_server_path.is_file():
+        http_tree = ast.parse(http_server_path.read_text(encoding="utf-8"), filename=str(http_server_path))
+        for node in ast.walk(http_tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "do_GET":
+                for sub in ast.walk(node):
+                    if (
+                        isinstance(sub, ast.Compare)
+                        and isinstance(sub.left, ast.Name)
+                        and sub.left.id == "req_path"
+                        and len(sub.ops) == 1
+                        and isinstance(sub.ops[0], ast.Eq)
+                        and isinstance(sub.comparators[0], ast.Constant)
+                        and isinstance(sub.comparators[0].value, str)
+                    ):
+                        _add_route(sub.comparators[0].value)
 
     if not routes:
         raise RuntimeError("Could not extract routes from _dispatch_api_request")
@@ -200,71 +179,70 @@ def _format_num(val: float | int) -> float | int:
     return round(f, 6) if abs(f - round(f, 6)) < 1e-12 else f
 
 
-def _build_overlay_settings_schema(overlay_consts: dict[str, object]) -> dict[str, object]:
-    defaults: dict[str, object] = overlay_consts["DEFAULT_OVERLAY_CFG"]  # type: ignore[assignment]
-    float_bounds: dict[str, tuple[float, float, int | None]] = overlay_consts["_OVERLAY_FLOAT_BOUNDS"]  # type: ignore[assignment]
-    int_bounds: dict[str, tuple[int, int]] = overlay_consts["_OVERLAY_INT_BOUNDS"]  # type: ignore[assignment]
-    bool_keys: tuple[str, ...] = overlay_consts["_OVERLAY_BOOL_KEYS"]  # type: ignore[assignment]
-    str_enums: dict[str, tuple[str, ...]] = overlay_consts["_OVERLAY_STR_ENUMS"]  # type: ignore[assignment]
-    hotkey_keys: tuple[str, ...] = overlay_consts["_OVERLAY_HOTKEY_KEYS"]  # type: ignore[assignment]
-    hud_presets: list[tuple[int, str]] = overlay_consts["HUD_COLOR_PRESETS"]  # type: ignore[assignment]
-    lead_auto = str(overlay_consts["PLAYER_LOCK_ROUND_LEAD_AUTO"])
-    lead_min = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
-    lead_max = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
-
+def _build_overlay_settings_schema() -> dict[str, object]:
+    hud_presets = [(cid, label) for cid, label, _ in _ov_cfg.HUD_COLOR_PRESET_SPECS]
     props: dict[str, object] = {}
-    for key, default_val in defaults.items():
-        desc = _OVERLAY_KEY_DESCRIPTIONS.get(key, "")
-        if key in bool_keys:
-            schema: dict[str, object] = {"type": "boolean", "default": bool(default_val)}
-        elif key in float_bounds:
-            lo, hi, dec = float_bounds[key]
-            d_val = round(float(default_val), dec) if dec is not None else round(float(default_val), 6)  # type: ignore[arg-type]
-            schema = {
-                "type": "number",
-                "minimum": _format_num(lo),
-                "maximum": _format_num(hi),
-                "default": d_val,
-            }
-        elif key in int_bounds:
-            lo_i, hi_i = int_bounds[key]
-            schema = {
-                "type": "integer",
-                "minimum": int(lo_i),
-                "maximum": int(hi_i),
-                "default": int(default_val),  # type: ignore[arg-type]
-            }
-        elif key in str_enums:
-            schema = {
-                "type": "string",
-                "enum": list(str_enums[key]),
-                "default": str(default_val),
-            }
-        elif key == "hud_color":
-            preset_ids = sorted(cid for cid, _ in hud_presets)
-            preset_desc = ", ".join(f"{cid} = {label}" for cid, label in sorted(hud_presets))
-            desc = f"{desc} ({preset_desc}).".strip()
-            schema = {
-                "type": "integer",
-                "enum": preset_ids,
-                "default": int(default_val),  # type: ignore[arg-type]
-            }
-        elif key == "player_lock_round_lead":
-            schema = {
-                "oneOf": [
-                    {"type": "string", "enum": [lead_auto]},
-                    {"type": "integer", "minimum": lead_min, "maximum": lead_max},
-                ],
-                "default": default_val,
-            }
-        elif key in hotkey_keys:
-            schema = {"type": "string", "default": str(default_val)}
-        else:
-            raise RuntimeError(f"Unhandled overlay setting key: {key}")
+    for spec in _ov_cfg.OVERLAY_SETTING_SPECS:
+        desc = spec.description
+        match spec.kind:
+            case "bool":
+                schema: dict[str, object] = {"type": "boolean", "default": bool(spec.default)}
+            case "float":
+                lo = float(spec.min_val)  # type: ignore[arg-type]
+                hi = float(spec.max_val)  # type: ignore[arg-type]
+                d_val = (
+                    round(float(spec.default), spec.decimals)  # type: ignore[arg-type]
+                    if spec.decimals is not None
+                    else round(float(spec.default), 6)  # type: ignore[arg-type]
+                )
+                schema = {
+                    "type": "number",
+                    "minimum": _format_num(lo),
+                    "maximum": _format_num(hi),
+                    "default": d_val,
+                }
+            case "int":
+                schema = {
+                    "type": "integer",
+                    "minimum": int(spec.min_val),  # type: ignore[arg-type]
+                    "maximum": int(spec.max_val),  # type: ignore[arg-type]
+                    "default": int(spec.default),  # type: ignore[arg-type]
+                }
+            case "enum":
+                schema = {
+                    "type": "string",
+                    "enum": list(spec.enum_values or ()),
+                    "default": str(spec.default),
+                }
+            case "hud_color":
+                preset_ids = sorted(cid for cid, _ in hud_presets)
+                preset_desc = ", ".join(f"{cid} = {label}" for cid, label in sorted(hud_presets))
+                desc = f"{desc} ({preset_desc}).".strip()
+                schema = {
+                    "type": "integer",
+                    "enum": preset_ids,
+                    "default": int(spec.default),  # type: ignore[arg-type]
+                }
+            case "round_lead":
+                schema = {
+                    "oneOf": [
+                        {"type": "string", "enum": [_ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO]},
+                        {
+                            "type": "integer",
+                            "minimum": int(spec.min_val),  # type: ignore[arg-type]
+                            "maximum": int(spec.max_val),  # type: ignore[arg-type]
+                        },
+                    ],
+                    "default": spec.default,
+                }
+            case "hotkey":
+                schema = {"type": "string", "default": str(spec.default)}
+            case _:
+                assert_never(spec.kind)
 
         if desc:
             schema["description"] = desc
-        props[key] = schema
+        props[spec.key] = schema
 
     return {"type": "object", "properties": props}
 
@@ -335,7 +313,7 @@ Binary frames (little-endian): 6-byte header `<HHBB` (`canvas_w`, `canvas_h`, `v
 | `skip_ended` | Auto-skip countdown ends or is cancelled | `{previous_mode}` |
 | `match_ended` | Match reaches end or CS2 returns to menu | `{tick, round, total_rounds, returned_to_menu_after_watch}` |
 | `web_overlay_clients` | Web Overlay WebSocket client count changes | `{running, url, clients}` |
-| `settings_changed` | Settings updated or reset via HTTP API | `{launcher, overlay}` |"""
+| `settings_changed` | Settings updated, reset, preset applied, or UI language changed | `{launcher, overlay}` |"""
 
     control_description = """Execute a launcher, demo playback, player-lock, voice, or CS2 action.
 
@@ -346,7 +324,7 @@ Actions `spec_player`, `jump_round`, `jump_kill`, `jump_death`, `jump_tick`, `pa
 | --- | --- | --- |
 | `load` | `demo` (required), `watch`, `lock_player`, `minimize`, `focus` | `{ok, action, demo, queued_watch}` |
 | `watch` | `lock_player`, `minimize` | `{ok, action, queued}` or `{ok, action, mode}` |
-| `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `kill_lead`, `death_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
+| `lock_player` | `enabled`, `player`/`steamid`, `death_delay`/`player_lock_delay`, `round_lead`/`player_lock_round_lead`, `kill_lead`/`player_lock_kill_lead`, `death_lead`/`player_lock_death_lead`, `save_skip`/`player_lock_save_skip`, `enemy_save_skip`/`player_lock_enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
 | `spec_player` | `player`/`steamid` (disables Player Lock if active) | `{ok, action, player}` |
 | `jump_round` | `round` (1-based, clamped) or `delta` | `{ok, round, total_rounds}` |
 | `jump_kill` | `kill` (1-based, clamped) or `delta` | `{ok, kill, total_kills}` |
@@ -357,7 +335,7 @@ Actions `spec_player`, `jump_round`, `jump_kill`, `jump_death`, `jump_tick`, `pa
 | `set_enemies` / `toggle_enemies` | `visible` (`bool`, for `set_enemies`) | `{ok, enemies_visible}` |
 | `set_edit_mode` / `toggle_edit_mode` | `enabled` (`bool`, for `set_edit_mode`) | `{ok, edit_mode}` |
 | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
-| `cancel_skip` | — | `{ok, cancelled}` |
+| `cancel_skip` | — | `{ok, cancelled}` (`cancelled`: `boolean`) |
 | `skip_now` | — | `{ok, skipped}` |
 | `reset_layout` | — | `SettingsResponse` |
 | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
@@ -383,6 +361,7 @@ def _build_api_paths(
         "404": {"$ref": "#/components/responses/ErrorResponse"},
         "405": {"$ref": "#/components/responses/ErrorResponse"},
         "409": {"$ref": "#/components/responses/ErrorResponse"},
+        "411": {"$ref": "#/components/responses/ErrorResponse"},
         "413": {"$ref": "#/components/responses/ErrorResponse"},
         "415": {"$ref": "#/components/responses/ErrorResponse"},
         "500": {"$ref": "#/components/responses/ErrorResponse"},
@@ -416,8 +395,7 @@ def _build_api_paths(
         "description": (
             "Accepts either nested `{launcher, overlay}` objects or flat top-level keys "
             "(`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). "
-            "Out-of-range numeric values are clamped and persisted immediately. "
-            "Wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, "
+            "Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, "
             "`allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. "
             "Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
         ),
@@ -442,8 +420,10 @@ def _build_api_paths(
             "400": err_responses["400"],
             "401": err_responses["401"],
             "403": err_responses["403"],
+            "411": err_responses["411"],
             "413": err_responses["413"],
             "415": err_responses["415"],
+            "500": err_responses["500"],
             "503": err_responses["503"],
             "504": err_responses["504"],
         },
@@ -565,7 +545,7 @@ def _build_api_paths(
                                     "launcher": {
                                         "type": "boolean",
                                         "default": False,
-                                        "description": "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved).",
+                                        "description": "When true, also reset `insecure` to `true` (and `extra_args` to `\"\"` only when `allow_extra_args` is enabled; `language`, `last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved).",
                                     }
                                 },
                             }
@@ -584,8 +564,10 @@ def _build_api_paths(
                     "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
+                    "411": err_responses["411"],
                     "413": err_responses["413"],
                     "415": err_responses["415"],
+                    "500": err_responses["500"],
                     "503": err_responses["503"],
                     "504": err_responses["504"],
                 },
@@ -685,8 +667,10 @@ def _build_api_paths(
                     "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
+                    "411": err_responses["411"],
                     "413": err_responses["413"],
                     "415": err_responses["415"],
+                    "500": err_responses["500"],
                     "503": err_responses["503"],
                     "504": err_responses["504"],
                 },
@@ -824,6 +808,7 @@ def _build_api_paths(
                     "403": err_responses["403"],
                     "404": err_responses["404"],
                     "409": err_responses["409"],
+                    "411": err_responses["411"],
                     "413": err_responses["413"],
                     "415": err_responses["415"],
                     "500": err_responses["500"],
@@ -837,11 +822,11 @@ def _build_api_paths(
     return paths
 
 
-def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) -> dict[str, object]:
-    voice_modes = list(overlay_consts["VOICE_MODES"])  # type: ignore[arg-type]
-    lead_auto = str(overlay_consts["PLAYER_LOCK_ROUND_LEAD_AUTO"])
-    lead_min = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MIN"])  # type: ignore[arg-type]
-    lead_max = int(overlay_consts["PLAYER_LOCK_ROUND_LEAD_MAX"])  # type: ignore[arg-type]
+def _build_api_schemas(actions: list[str]) -> dict[str, object]:
+    voice_modes = list(_ov_cfg.VOICE_MODES)
+    lead_auto = _ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO
+    lead_min = _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN
+    lead_max = _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX
 
     return {
         "ErrorResponse": {
@@ -987,13 +972,13 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                         },
                         "kill_lead": {
                             "type": "integer",
-                            "minimum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MAX"]),  # type: ignore[arg-type]
+                            "minimum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
                         },
                         "death_lead": {
                             "type": "integer",
-                            "minimum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MAX"]),  # type: ignore[arg-type]
+                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
                         },
                         "save_skip": {"type": "boolean"},
                         "enemy_save_skip": {"type": "boolean"},
@@ -1064,7 +1049,7 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                         },
                     },
                 },
-                "OverlaySettings": _build_overlay_settings_schema(overlay_consts),
+                "OverlaySettings": _build_overlay_settings_schema(),
                 "SettingsResponse": {
                     "type": "object",
                     "required": ["ok", "launcher", "overlay"],
@@ -1195,8 +1180,13 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                         "steamid": {"type": "string"},
                         "death_delay": {
                             "type": "integer",
-                            "minimum": int(overlay_consts["PLAYER_LOCK_DEATH_DELAY_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(overlay_consts["PLAYER_LOCK_DEATH_DELAY_MAX"]),  # type: ignore[arg-type]
+                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
+                        },
+                        "player_lock_delay": {
+                            "type": "integer",
+                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
                         },
                         "round_lead": {
                             "oneOf": [
@@ -1204,18 +1194,36 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                                 {"type": "integer", "minimum": lead_min, "maximum": lead_max},
                             ]
                         },
+                        "player_lock_round_lead": {
+                            "oneOf": [
+                                {"type": "string", "enum": [lead_auto]},
+                                {"type": "integer", "minimum": lead_min, "maximum": lead_max},
+                            ]
+                        },
                         "kill_lead": {
                             "type": "integer",
-                            "minimum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MAX"]),  # type: ignore[arg-type]
+                            "minimum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
+                        },
+                        "player_lock_kill_lead": {
+                            "type": "integer",
+                            "minimum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
                         },
                         "death_lead": {
                             "type": "integer",
-                            "minimum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MAX"]),  # type: ignore[arg-type]
+                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
+                        },
+                        "player_lock_death_lead": {
+                            "type": "integer",
+                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
+                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
                         },
                         "save_skip": {"type": "boolean"},
+                        "player_lock_save_skip": {"type": "boolean"},
                         "enemy_save_skip": {"type": "boolean"},
+                        "player_lock_enemy_save_skip": {"type": "boolean"},
                         "halftime_skip": {"type": "boolean"},
                         "round": {"type": "integer"},
                         "kill": {"type": "integer"},
@@ -1229,8 +1237,8 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                         "enemy_reaction": {"type": "boolean"},
                         "enemy_reaction_sec": {
                             "type": "integer",
-                            "minimum": int(overlay_consts["VOICE_REACTION_SEC_MIN"]),  # type: ignore[arg-type]
-                            "maximum": int(overlay_consts["VOICE_REACTION_SEC_MAX"]),  # type: ignore[arg-type]
+                            "minimum": _ov_cfg.VOICE_REACTION_SEC_MIN,
+                            "maximum": _ov_cfg.VOICE_REACTION_SEC_MAX,
                         },
                         "mute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
                         "unmute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
@@ -1247,52 +1255,7 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
 
 
 def build_openapi_spec() -> dict[str, object]:
-    overlay_consts: dict[str, object] = {
-        "LOCAL_HTTP_PORT": _ov_cfg.LOCAL_HTTP_PORT,
-        "PLAYER_LOCK_DEATH_DELAY_MIN": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
-        "PLAYER_LOCK_DEATH_DELAY_MAX": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
-        "PLAYER_LOCK_DEATH_DELAY_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_DEFAULT,
-        "PLAYER_LOCK_ROUND_LEAD_AUTO": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO,
-        "PLAYER_LOCK_ROUND_LEAD_MIN": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN,
-        "PLAYER_LOCK_ROUND_LEAD_MAX": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX,
-        "PLAYER_LOCK_ROUND_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_DEFAULT,
-        "PLAYER_LOCK_KILL_LEAD_MIN": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
-        "PLAYER_LOCK_KILL_LEAD_MAX": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
-        "PLAYER_LOCK_KILL_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_KILL_LEAD_DEFAULT,
-        "PLAYER_LOCK_DEATH_LEAD_MIN": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
-        "PLAYER_LOCK_DEATH_LEAD_MAX": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
-        "PLAYER_LOCK_DEATH_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_DEFAULT,
-        "PLAYER_LOCK_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_SAVE_SKIP_DEFAULT,
-        "PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
-        "HALFTIME_SKIP_DEFAULT": _ov_cfg.HALFTIME_SKIP_DEFAULT,
-        "KEYSTROKE_STYLES": _ov_cfg.KEYSTROKE_STYLES,
-        "KEYSTROKE_STYLE_KEYS": _ov_cfg.KEYSTROKE_STYLE_KEYS,
-        "KEYSTROKE_STYLE_DEFAULT": _ov_cfg.KEYSTROKE_STYLE_DEFAULT,
-        "STRAFE_STYLES": _ov_cfg.STRAFE_STYLES,
-        "STRAFE_WIDTH_MIN": _ov_cfg.STRAFE_WIDTH_MIN,
-        "STRAFE_WIDTH_MAX": _ov_cfg.STRAFE_WIDTH_MAX,
-        "STRAFE_WIDTH_DEFAULT": _ov_cfg.STRAFE_WIDTH_DEFAULT,
-        "STRAFE_TIME_MIN": _ov_cfg.STRAFE_TIME_MIN,
-        "STRAFE_TIME_MAX": _ov_cfg.STRAFE_TIME_MAX,
-        "STRAFE_TIME_DEFAULT": _ov_cfg.STRAFE_TIME_DEFAULT,
-        "SYNC_OFFSET_TICKS_MIN": _ov_cfg.SYNC_OFFSET_TICKS_MIN,
-        "SYNC_OFFSET_TICKS_MAX": _ov_cfg.SYNC_OFFSET_TICKS_MAX,
-        "SYNC_OFFSET_TICKS_DEFAULT": _ov_cfg.SYNC_OFFSET_TICKS_DEFAULT,
-        "TRUEVIEW_SYNC_DEFAULT": _ov_cfg.TRUEVIEW_SYNC_DEFAULT,
-        "VOICE_MODES": _ov_cfg.VOICE_MODES,
-        "VOICE_REACTION_SEC_MIN": _ov_cfg.VOICE_REACTION_SEC_MIN,
-        "VOICE_REACTION_SEC_MAX": _ov_cfg.VOICE_REACTION_SEC_MAX,
-        "VOICE_REACTION_SEC_DEFAULT": _ov_cfg.VOICE_REACTION_SEC_DEFAULT,
-        "DEFAULT_HUD_LAYOUT_CFG": _ov_cfg.DEFAULT_HUD_LAYOUT_CFG,
-        "DEFAULT_OVERLAY_CFG": _ov_cfg.DEFAULT_OVERLAY_CFG,
-        "_OVERLAY_FLOAT_BOUNDS": _ov_cfg._OVERLAY_FLOAT_BOUNDS,
-        "_OVERLAY_INT_BOUNDS": _ov_cfg._OVERLAY_INT_BOUNDS,
-        "_OVERLAY_BOOL_KEYS": _ov_cfg._OVERLAY_BOOL_KEYS,
-        "_OVERLAY_STR_ENUMS": _ov_cfg._OVERLAY_STR_ENUMS,
-        "_OVERLAY_HOTKEY_KEYS": _ov_cfg._OVERLAY_HOTKEY_KEYS,
-        "HUD_COLOR_PRESETS": [(cid, label) for cid, label, _ in _ov_cfg.HUD_COLOR_PRESET_SPECS],
-    }
-    routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH)
+    routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH, HTTP_SERVER_PATH)
     local_http_port = int(_ov_cfg.LOCAL_HTTP_PORT)
     web_port = int(_web_overlay.WEB_OVERLAY_PORT)
     layout_keys = list(_ov_cfg.DEFAULT_HUD_LAYOUT_CFG.keys())
@@ -1304,7 +1267,14 @@ def build_openapi_spec() -> dict[str, object]:
 
     missing_routes = [r for r in routes if r not in paths]
     if missing_routes:
-        raise RuntimeError(f"Routes in _dispatch_api_request missing from OpenAPI spec: {missing_routes}")
+        raise RuntimeError(f"Routes in implementation missing from OpenAPI spec: {missing_routes}")
+    extra_routes = [r for r in paths if r not in routes]
+    if extra_routes:
+        raise RuntimeError(f"Routes in OpenAPI spec not found in implementation: {extra_routes}")
+
+    undoc_actions = [a for a in actions if f"`{a}`" not in control_description]
+    if undoc_actions:
+        raise RuntimeError(f"Actions in _handle_control_action missing from OpenAPI docs: {undoc_actions}")
 
     return {
         "openapi": "3.0.3",
@@ -1336,7 +1306,7 @@ def build_openapi_spec() -> dict[str, object]:
                     },
                 }
             },
-            "schemas": _build_api_schemas(overlay_consts, actions),
+            "schemas": _build_api_schemas(actions),
         },
     }
 
@@ -1378,6 +1348,13 @@ def _format_yaml_key(key: object) -> str:
     return s
 
 
+def _multiline_block_header(s: str) -> str:
+    for ln in s.split("\n"):
+        if ln:
+            return "|-2" if ln.startswith(" ") else "|-"
+    return "|-"
+
+
 def _emit_yaml(val: object, indent: int) -> list[str]:
     pad = " " * indent
     if isinstance(val, dict):
@@ -1387,7 +1364,7 @@ def _emit_yaml(val: object, indent: int) -> list[str]:
         for k, v in val.items():
             key_str = _format_yaml_key(k)
             if isinstance(v, str) and "\n" in v:
-                lines.append(f"{pad}{key_str}: |-")
+                lines.append(f"{pad}{key_str}: {_multiline_block_header(v)}")
                 for ln in v.split("\n"):
                     lines.append(f"{pad}  {ln}" if ln else "")
             elif isinstance(v, dict) and v:
@@ -1421,7 +1398,7 @@ def _emit_yaml(val: object, indent: int) -> list[str]:
             elif isinstance(item, list):
                 lines.append(f"{pad}- []")
             elif isinstance(item, str) and "\n" in item:
-                lines.append(f"{pad}- |-")
+                lines.append(f"{pad}- {_multiline_block_header(item)}")
                 for ln in item.split("\n"):
                     lines.append(f"{pad}  {ln}" if ln else "")
             else:

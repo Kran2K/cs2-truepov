@@ -7,7 +7,10 @@ import re
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, TypedDict, assert_never
+import urllib.parse
 
 
 def get_app_dir() -> Path:
@@ -48,13 +51,9 @@ PLAYER_LOCK_ROUND_LEAD_MAX = 20
 PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC = 3
 PLAYER_LOCK_ROUND_LEAD_VOICE_PRE_SEC = 1.0
 PLAYER_LOCK_ROUND_LEAD_DEFAULT = PLAYER_LOCK_ROUND_LEAD_AUTO
-PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP = (
-    "Jumps to 1s before the first freezetime voice comm, or 3s before round start if no one speaks"
-)
 PLAYER_LOCK_KILL_LEAD_MIN = 0
 PLAYER_LOCK_KILL_LEAD_MAX = 10
 PLAYER_LOCK_KILL_LEAD_DEFAULT = 3
-PLAYER_LOCK_KILL_LEAD_SEC = float(PLAYER_LOCK_KILL_LEAD_DEFAULT)
 PLAYER_LOCK_DEATH_LEAD_MIN = 0
 PLAYER_LOCK_DEATH_LEAD_MAX = 10
 PLAYER_LOCK_DEATH_LEAD_DEFAULT = 3
@@ -65,9 +64,6 @@ SAVE_SKIP_FADE_IN_SEC = 0.8
 SAVE_SKIP_COUNTDOWN_SEC = 4.0
 DEATH_SKIP_FADE_IN_SEC = 0.8
 SAVE_SKIP_MIN_END_SEC = 13.0
-SAVE_SKIP_LABELS: dict[str, str] = {
-    "next_round": "Skip to Next Round",
-}
 HALFTIME_SKIP_DEFAULT = True
 HALFTIME_NORMAL_WAIT_SEC = 15.0
 HALFTIME_SKIP_FADE_IN_SEC = 0.8
@@ -117,30 +113,6 @@ TRUEVIEW_LIVE_SNAP_SPREAD = 0.6
 TRUEVIEW_LIVE_ZERO_SNAP = 0.35
 TRUEVIEW_LIVE_MIN_SPAN = 15.0
 TRUEVIEW_LIVE_MAX_ERR = 8.0
-DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
-    "rel_x": 0.022,
-    "rel_y": 0.030,
-    "rel_size": 350.0 / 1080.0,
-    "keys_rel_x": 0.770,
-    "keys_rel_y": 0.745,
-    "keys_scale": 1.00,
-    "strafe_rel_x": 0.435,
-    "strafe_rel_y": 0.855,
-    "strafe_scale": 1.00,
-    "strafe_width": STRAFE_WIDTH_DEFAULT,
-    "utility_hit_rel_x": 0.450,
-    "utility_hit_rel_y": 0.695,
-    "utility_hit_scale": 1.00,
-    "skip_banner_rel_x": 0.830,
-    "skip_banner_rel_y": 0.875,
-    "skip_banner_scale": 1.00,
-    "utility_chat_rel_x": 0.014,
-    "utility_chat_rel_y": 0.835,
-    "utility_chat_scale": 1.00,
-    "voice_rel_x": 0.014,
-    "voice_rel_y": 0.690,
-    "voice_scale": 1.00,
-}
 VOICE_HOLD_SEC = 1.0
 VOICE_FADE_SEC = 0.25
 VOICE_MAX_ROWS = 10
@@ -331,113 +303,170 @@ def format_hotkey(mods: int, vk: int) -> str | None:
     return "+".join(parts)
 
 
-DEFAULT_OVERLAY_CFG: dict[str, object] = {
-    **DEFAULT_HUD_LAYOUT_CFG,
-    "radar_scale": 0.40,
-    "icon_scale": 1.00,
-    "radar_enabled": True,
-    "rotate": True,
-    "always_centered": True,
-    "square": False,
-    "stretch_43": False,
-    "bg_alpha": 0.50,
-    "sync_offset_ticks": SYNC_OFFSET_TICKS_DEFAULT,
-    "trueview_sync": TRUEVIEW_SYNC_DEFAULT,
-    "web_overlay_port": WEB_OVERLAY_PORT_DEFAULT,
-    "key_enemies": "F7",
-    "key_settings": "F8",
-    "keys_enabled": True,
-    "keys_style": KEYSTROKE_STYLE_DEFAULT,
-    "strafe_enabled": True,
-    "strafe_style": "gauge",
-    "hud_alpha": 0.60,
-    "strafe_window_sec": STRAFE_TIME_DEFAULT,
-    "radar_utility": False,
-    "radar_elev_arrows": False,
-    "utility_hit_enabled": True,
-    "skip_banner_enabled": True,
-    "utility_chat_enabled": True,
-    "voice_mode": "team",
-    "voice_hud_enabled": True,
-    "voice_enemy_reaction": False,
-    "voice_enemy_reaction_sec": VOICE_REACTION_SEC_DEFAULT,
-    "hud_color": 1,
-    "player_lock_delay": PLAYER_LOCK_DEATH_DELAY_DEFAULT,
-    "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
-    "player_lock_kill_lead": PLAYER_LOCK_KILL_LEAD_DEFAULT,
-    "player_lock_death_lead": PLAYER_LOCK_DEATH_LEAD_DEFAULT,
-    "player_lock_save_skip": PLAYER_LOCK_SAVE_SKIP_DEFAULT,
-    "player_lock_enemy_save_skip": PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
-    "halftime_skip": HALFTIME_SKIP_DEFAULT,
-}
+SettingKind = Literal["bool", "float", "int", "enum", "hud_color", "round_lead", "hotkey"]
 
-_OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
-    "rel_x": (-0.5, 1.5, None),
-    "rel_y": (-0.5, 1.5, None),
-    "rel_size": (0.10, 0.90, None),
-    "keys_rel_x": (-0.5, 1.5, None),
-    "keys_rel_y": (-0.5, 1.5, None),
-    "keys_scale": (0.50, 1.80, 2),
-    "strafe_rel_x": (-0.5, 1.5, None),
-    "strafe_rel_y": (-0.5, 1.5, None),
-    "strafe_scale": (0.50, 1.80, 2),
-    "utility_hit_rel_x": (-0.5, 1.5, None),
-    "utility_hit_rel_y": (-0.5, 1.5, None),
-    "utility_hit_scale": (0.50, 1.80, 2),
-    "skip_banner_rel_x": (-0.5, 1.5, None),
-    "skip_banner_rel_y": (-0.5, 1.5, None),
-    "skip_banner_scale": (0.50, 1.80, 2),
-    "utility_chat_rel_x": (-0.5, 1.5, None),
-    "utility_chat_rel_y": (-0.5, 1.5, None),
-    "utility_chat_scale": (0.50, 1.80, 2),
-    "voice_rel_x": (-0.5, 1.5, None),
-    "voice_rel_y": (-0.5, 1.5, None),
-    "voice_scale": (0.50, 1.80, 2),
-    "radar_scale": (0.25, 1.00, 2),
-    "icon_scale": (0.40, 1.40, 2),
-    "bg_alpha": (0.10, 0.95, 2),
-    "hud_alpha": (0.15, 0.95, 2),
-    "strafe_window_sec": (STRAFE_TIME_MIN, STRAFE_TIME_MAX, 1),
-}
 
-_OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "sync_offset_ticks": (SYNC_OFFSET_TICKS_MIN, SYNC_OFFSET_TICKS_MAX),
-    "web_overlay_port": (WEB_OVERLAY_PORT_MIN, WEB_OVERLAY_PORT_MAX),
-    "strafe_width": (STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX),
-    "voice_enemy_reaction_sec": (VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX),
-    "player_lock_delay": (PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX),
-    "player_lock_kill_lead": (PLAYER_LOCK_KILL_LEAD_MIN, PLAYER_LOCK_KILL_LEAD_MAX),
-    "player_lock_death_lead": (PLAYER_LOCK_DEATH_LEAD_MIN, PLAYER_LOCK_DEATH_LEAD_MAX),
-}
+@dataclass(frozen=True, slots=True)
+class SettingSpec:
+    key: str
+    kind: SettingKind
+    default: object
+    description: str
+    min_val: float | int | None = None
+    max_val: float | int | None = None
+    decimals: int | None = None
+    enum_values: tuple[str, ...] | None = None
+    is_layout: bool = False
 
-_OVERLAY_BOOL_KEYS: tuple[str, ...] = (
-    "radar_enabled",
-    "trueview_sync",
-    "rotate",
-    "always_centered",
-    "square",
-    "stretch_43",
-    "radar_utility",
-    "radar_elev_arrows",
-    "keys_enabled",
-    "strafe_enabled",
-    "utility_hit_enabled",
-    "skip_banner_enabled",
-    "utility_chat_enabled",
-    "voice_hud_enabled",
-    "voice_enemy_reaction",
-    "player_lock_save_skip",
-    "player_lock_enemy_save_skip",
-    "halftime_skip",
+
+class LauncherSettingsDict(TypedDict):
+    insecure: bool
+    extra_args: str
+    last_demo_dir: str
+    language: str
+
+
+class OverlaySettingsDict(TypedDict):
+    rel_x: float
+    rel_y: float
+    rel_size: float
+    keys_rel_x: float
+    keys_rel_y: float
+    keys_scale: float
+    strafe_rel_x: float
+    strafe_rel_y: float
+    strafe_scale: float
+    strafe_width: int
+    utility_hit_rel_x: float
+    utility_hit_rel_y: float
+    utility_hit_scale: float
+    skip_banner_rel_x: float
+    skip_banner_rel_y: float
+    skip_banner_scale: float
+    utility_chat_rel_x: float
+    utility_chat_rel_y: float
+    utility_chat_scale: float
+    voice_rel_x: float
+    voice_rel_y: float
+    voice_scale: float
+    radar_scale: float
+    icon_scale: float
+    radar_enabled: bool
+    rotate: bool
+    always_centered: bool
+    square: bool
+    stretch_43: bool
+    bg_alpha: float
+    sync_offset_ticks: int
+    trueview_sync: bool
+    web_overlay_port: int
+    key_enemies: str
+    key_settings: str
+    keys_enabled: bool
+    keys_style: str
+    strafe_enabled: bool
+    strafe_style: str
+    hud_alpha: float
+    strafe_window_sec: float
+    radar_utility: bool
+    radar_elev_arrows: bool
+    utility_hit_enabled: bool
+    skip_banner_enabled: bool
+    utility_chat_enabled: bool
+    voice_mode: str
+    voice_hud_enabled: bool
+    voice_enemy_reaction: bool
+    voice_enemy_reaction_sec: int
+    hud_color: int
+    player_lock_delay: int
+    player_lock_round_lead: str | int
+    player_lock_kill_lead: int
+    player_lock_death_lead: int
+    player_lock_save_skip: bool
+    player_lock_enemy_save_skip: bool
+    halftime_skip: bool
+
+
+OVERLAY_SETTING_SPECS: tuple[SettingSpec, ...] = (
+    SettingSpec("rel_x", "float", 0.022, "Radar X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("rel_y", "float", 0.030, "Radar Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("rel_size", "float", 350.0 / 1080.0, "Radar size as fraction of CS2 client height.", 0.10, 0.90, None, is_layout=True),
+    SettingSpec("keys_rel_x", "float", 0.770, "Keystrokes X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("keys_rel_y", "float", 0.745, "Keystrokes Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("keys_scale", "float", 1.00, "Keystrokes widget scale multiplier.", 0.50, 1.80, 2, is_layout=True),
+    SettingSpec("strafe_rel_x", "float", 0.435, "Velocity/strafe X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("strafe_rel_y", "float", 0.855, "Velocity/strafe Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("strafe_scale", "float", 1.00, "Velocity/strafe widget scale multiplier.", 0.50, 1.80, 2, is_layout=True),
+    SettingSpec("strafe_width", "int", STRAFE_WIDTH_DEFAULT, "Velocity/strafe widget width in pixels.", STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX, is_layout=True),
+    SettingSpec("utility_hit_rel_x", "float", 0.450, "Utility hit X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("utility_hit_rel_y", "float", 0.695, "Utility hit Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("utility_hit_scale", "float", 1.00, "Utility hit widget scale multiplier.", 0.50, 1.80, 2, is_layout=True),
+    SettingSpec("skip_banner_rel_x", "float", 0.830, "Skip banner X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("skip_banner_rel_y", "float", 0.875, "Skip banner Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("skip_banner_scale", "float", 1.00, "Skip banner scale multiplier.", 0.50, 1.80, 2, is_layout=True),
+    SettingSpec("utility_chat_rel_x", "float", 0.014, "Utility chat X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("utility_chat_rel_y", "float", 0.835, "Utility chat Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("utility_chat_scale", "float", 1.00, "Utility chat widget scale multiplier.", 0.50, 1.80, 2, is_layout=True),
+    SettingSpec("voice_rel_x", "float", 0.014, "Voice HUD X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("voice_rel_y", "float", 0.690, "Voice HUD Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
+    SettingSpec("voice_scale", "float", 1.00, "Voice HUD scale multiplier.", 0.50, 1.80, 2, is_layout=True),
+    SettingSpec("radar_scale", "float", 0.40, "Radar map zoom scale.", 0.25, 1.00, 2),
+    SettingSpec("icon_scale", "float", 1.00, "Radar player and utility icon scale.", 0.40, 1.40, 2),
+    SettingSpec("radar_enabled", "bool", True, "Enable POV radar overlay."),
+    SettingSpec("rotate", "bool", True, "Rotate radar with player view angle."),
+    SettingSpec("always_centered", "bool", True, "Keep active POV player centered on the radar."),
+    SettingSpec("square", "bool", False, "Use square radar background shape."),
+    SettingSpec("stretch_43", "bool", False, "Match 4:3 stretched aspect ratio."),
+    SettingSpec("bg_alpha", "float", 0.50, "Radar background opacity.", 0.10, 0.95, 2),
+    SettingSpec("sync_offset_ticks", "int", SYNC_OFFSET_TICKS_DEFAULT, "Manual tick sync offset.", SYNC_OFFSET_TICKS_MIN, SYNC_OFFSET_TICKS_MAX),
+    SettingSpec("trueview_sync", "bool", TRUEVIEW_SYNC_DEFAULT, "Sync overlay POV data with CS2 TrueView lead compensation."),
+    SettingSpec("web_overlay_port", "int", WEB_OVERLAY_PORT_DEFAULT, "Local TCP port for the browser-source web overlay server.", WEB_OVERLAY_PORT_MIN, WEB_OVERLAY_PORT_MAX),
+    SettingSpec("key_enemies", "hotkey", "F7", "Hotkey to toggle enemy visibility on radar."),
+    SettingSpec("key_settings", "hotkey", "F8", "Hotkey to toggle settings, demo remote, and layout edit mode."),
+    SettingSpec("keys_enabled", "bool", True, "Show keystrokes overlay."),
+    SettingSpec("keys_style", "enum", KEYSTROKE_STYLE_DEFAULT, "Keystrokes widget layout style.", enum_values=KEYSTROKE_STYLE_KEYS),
+    SettingSpec("strafe_enabled", "bool", True, "Show velocity/strafe overlay."),
+    SettingSpec("strafe_style", "enum", "gauge", "Velocity/strafe widget display mode.", enum_values=STRAFE_STYLES),
+    SettingSpec("hud_alpha", "float", 0.60, "Shared HUD widget background opacity.", 0.15, 0.95, 2),
+    SettingSpec("strafe_window_sec", "float", STRAFE_TIME_DEFAULT, "History window in seconds for the strafe graph.", STRAFE_TIME_MIN, STRAFE_TIME_MAX, 1),
+    SettingSpec("radar_utility", "bool", False, "Show smokes, molotovs, and grenades on radar."),
+    SettingSpec("radar_elev_arrows", "bool", False, "Show elevation indicator arrows on radar icons."),
+    SettingSpec("utility_hit_enabled", "bool", True, "Show enemy utility hit indicator."),
+    SettingSpec("skip_banner_enabled", "bool", True, "Show auto-skip / next round countdown banner."),
+    SettingSpec("utility_chat_enabled", "bool", True, "Show simulated team utility radio chat."),
+    SettingSpec("voice_mode", "enum", "team", "Demo voice chat playback filter.", enum_values=VOICE_MODES),
+    SettingSpec("voice_hud_enabled", "bool", True, "Show active voice speakers HUD."),
+    SettingSpec("voice_enemy_reaction", "bool", False, "Briefly unmute enemies killed by the active POV player."),
+    SettingSpec("voice_enemy_reaction_sec", "int", VOICE_REACTION_SEC_DEFAULT, "Enemy reaction unmute duration in seconds.", VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX),
+    SettingSpec("hud_color", "hud_color", 1, "HUD color preset ID."),
+    SettingSpec("player_lock_delay", "int", PLAYER_LOCK_DEATH_DELAY_DEFAULT, "Seconds to wait after the locked player dies before skipping.", PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX),
+    SettingSpec("player_lock_round_lead", "round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT, "Seconds before round start to jump to ('auto' jumps 1s before first voice comm, else 3s).", PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX),
+    SettingSpec("player_lock_kill_lead", "int", PLAYER_LOCK_KILL_LEAD_DEFAULT, "Seconds before kill to jump to when using Prev/Next Kill.", PLAYER_LOCK_KILL_LEAD_MIN, PLAYER_LOCK_KILL_LEAD_MAX),
+    SettingSpec("player_lock_death_lead", "int", PLAYER_LOCK_DEATH_LEAD_DEFAULT, "Seconds before death to jump to when using Prev/Next Death.", PLAYER_LOCK_DEATH_LEAD_MIN, PLAYER_LOCK_DEATH_LEAD_MAX),
+    SettingSpec("player_lock_save_skip", "bool", PLAYER_LOCK_SAVE_SKIP_DEFAULT, "Auto-skip save rounds for the locked player's team."),
+    SettingSpec("player_lock_enemy_save_skip", "bool", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT, "Auto-skip enemy save rounds."),
+    SettingSpec("halftime_skip", "bool", HALFTIME_SKIP_DEFAULT, "Auto-skip halftime intermission."),
 )
-
-_OVERLAY_STR_ENUMS: dict[str, tuple[str, ...]] = {
-    "voice_mode": VOICE_MODES,
-    "keys_style": KEYSTROKE_STYLE_KEYS,
-    "strafe_style": STRAFE_STYLES,
+OVERLAY_SPECS_BY_KEY: dict[str, SettingSpec] = {s.key: s for s in OVERLAY_SETTING_SPECS}
+DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
+    s.key: s.default for s in OVERLAY_SETTING_SPECS if s.is_layout  # type: ignore[misc]
 }
-
-_OVERLAY_HOTKEY_KEYS: tuple[str, ...] = ("key_enemies", "key_settings")
+DEFAULT_OVERLAY_CFG: dict[str, object] = {s.key: s.default for s in OVERLAY_SETTING_SPECS}
+_OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
+    s.key: (float(s.min_val), float(s.max_val), s.decimals)  # type: ignore[arg-type]
+    for s in OVERLAY_SETTING_SPECS
+    if s.kind == "float"
+}
+_OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    s.key: (int(s.min_val), int(s.max_val))  # type: ignore[arg-type]
+    for s in OVERLAY_SETTING_SPECS
+    if s.kind == "int"
+}
+_OVERLAY_BOOL_KEYS: tuple[str, ...] = tuple(s.key for s in OVERLAY_SETTING_SPECS if s.kind == "bool")
+_OVERLAY_STR_ENUMS: dict[str, tuple[str, ...]] = {
+    s.key: s.enum_values or () for s in OVERLAY_SETTING_SPECS if s.kind == "enum"
+}
+_OVERLAY_HOTKEY_KEYS: tuple[str, ...] = tuple(s.key for s in OVERLAY_SETTING_SPECS if s.kind == "hotkey")
 
 _OVERLAY_KEY_MIGRATIONS: dict[str, str] = {
     "flash_enabled": "utility_hit_enabled",
@@ -503,6 +532,17 @@ def _steamid64_to_accountid(sid: str) -> int | None:
     return accid if 0 < accid <= 0xFFFFFFFF else None
 
 
+def is_loopback_http_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _is_allowed_loopback_host(host: str, port: int) -> bool:
     h = (host or "").strip().lower()
     return h in {
@@ -555,54 +595,61 @@ def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
     if isinstance(raw, dict):
         migrated, _ = migrate_overlay_cfg_keys(raw)
         for k, v in migrated.items():
-            if k in cfg:
+            if k in OVERLAY_SPECS_BY_KEY:
                 cfg[k] = v
-    for k, (lo, hi, dec) in _OVERLAY_FLOAT_BOUNDS.items():
-        raw_val = cfg.get(k, DEFAULT_OVERLAY_CFG[k])
-        try:
-            if isinstance(raw_val, bool):
-                raise TypeError("bool is not float")
-            f = float(raw_val)
-            if not math.isfinite(f):
-                raise ValueError("non-finite float")
-            f = max(lo, min(hi, f))
-        except (ValueError, TypeError, OverflowError):
-            f = float(DEFAULT_OVERLAY_CFG[k])
-        cfg[k] = round(f, dec) if dec is not None else f
-    for k, (lo, hi) in _OVERLAY_INT_BOUNDS.items():
-        raw_val = cfg.get(k, DEFAULT_OVERLAY_CFG[k])
-        try:
-            if isinstance(raw_val, bool):
-                raise TypeError("bool is not int")
-            f = float(raw_val)
-            if not math.isfinite(f):
-                raise ValueError("non-finite float")
-            cfg[k] = max(lo, min(hi, int(round(f))))
-        except (ValueError, TypeError, OverflowError):
-            cfg[k] = int(DEFAULT_OVERLAY_CFG[k])
-    for k in _OVERLAY_BOOL_KEYS:
-        cfg[k] = _coerce_bool(cfg.get(k, DEFAULT_OVERLAY_CFG[k]), bool(DEFAULT_OVERLAY_CFG[k]))
-    for k, valid in _OVERLAY_STR_ENUMS.items():
-        if cfg.get(k) not in valid:
-            cfg[k] = DEFAULT_OVERLAY_CFG[k]
-    raw_cid = cfg.get("hud_color", 1)
-    try:
-        if isinstance(raw_cid, bool) or (isinstance(raw_cid, float) and not math.isfinite(raw_cid)):
-            raise ValueError("invalid hud_color")
-        cid = int(raw_cid)
-    except (ValueError, TypeError, OverflowError):
-        cid = 1
-    cfg["hud_color"] = cid if cid in HUD_COLOR_IDS else 1
-    cfg["player_lock_round_lead"] = _normalize_round_lead(
-        cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT)
-    )
-    for k in _OVERLAY_HOTKEY_KEYS:
-        val = str(cfg.get(k, DEFAULT_OVERLAY_CFG[k]) or "").strip()
-        parsed = parse_hotkey(val)
-        if parsed is not None and _is_safe_global_hotkey(*parsed):
-            cfg[k] = format_hotkey(*parsed) or val
-        else:
-            cfg[k] = str(DEFAULT_OVERLAY_CFG[k])
+    for spec in OVERLAY_SETTING_SPECS:
+        k = spec.key
+        raw_val = cfg.get(k, spec.default)
+        match spec.kind:
+            case "float":
+                lo = float(spec.min_val)  # type: ignore[arg-type]
+                hi = float(spec.max_val)  # type: ignore[arg-type]
+                try:
+                    if isinstance(raw_val, bool):
+                        raise TypeError("bool is not float")
+                    f = float(raw_val)
+                    if not math.isfinite(f):
+                        raise ValueError("non-finite float")
+                    f = max(lo, min(hi, f))
+                except (ValueError, TypeError, OverflowError):
+                    f = float(spec.default)  # type: ignore[arg-type]
+                cfg[k] = round(f, spec.decimals) if spec.decimals is not None else f
+            case "int":
+                lo_i = int(spec.min_val)  # type: ignore[arg-type]
+                hi_i = int(spec.max_val)  # type: ignore[arg-type]
+                try:
+                    if isinstance(raw_val, bool):
+                        raise TypeError("bool is not int")
+                    f = float(raw_val)
+                    if not math.isfinite(f):
+                        raise ValueError("non-finite float")
+                    cfg[k] = max(lo_i, min(hi_i, int(round(f))))
+                except (ValueError, TypeError, OverflowError):
+                    cfg[k] = int(spec.default)  # type: ignore[arg-type]
+            case "bool":
+                cfg[k] = _coerce_bool(raw_val, bool(spec.default))
+            case "enum":
+                valid = spec.enum_values or ()
+                cfg[k] = raw_val if raw_val in valid else spec.default
+            case "hud_color":
+                try:
+                    if isinstance(raw_val, bool) or (isinstance(raw_val, float) and not math.isfinite(raw_val)):
+                        raise ValueError("invalid hud_color")
+                    cid = int(raw_val)
+                except (ValueError, TypeError, OverflowError):
+                    cid = int(spec.default)  # type: ignore[arg-type]
+                cfg[k] = cid if cid in HUD_COLOR_IDS else int(spec.default)  # type: ignore[arg-type]
+            case "round_lead":
+                cfg[k] = _normalize_round_lead(raw_val)
+            case "hotkey":
+                val = str(raw_val or "").strip()
+                parsed = parse_hotkey(val)
+                if parsed is not None and _is_safe_global_hotkey(*parsed):
+                    cfg[k] = format_hotkey(*parsed) or val
+                else:
+                    cfg[k] = str(spec.default)
+            case _:
+                assert_never(spec.kind)
     if _hotkeys_equal(cfg.get("key_enemies"), cfg.get("key_settings")):
         if _hotkeys_equal(cfg.get("key_settings"), DEFAULT_OVERLAY_CFG["key_enemies"]):
             cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_settings"])
@@ -683,72 +730,76 @@ def validate_overlay_cfg_updates(
         if k in _OVERLAY_KEY_MIGRATIONS:
             errors.append(f"Setting '{k}' was renamed to '{_OVERLAY_KEY_MIGRATIONS[k]}'.")
             continue
-        if k not in DEFAULT_OVERLAY_CFG:
+        spec = OVERLAY_SPECS_BY_KEY.get(k)
+        if spec is None:
             errors.append(f"Unknown overlay setting: {k}")
             continue
-        if k in _OVERLAY_BOOL_KEYS:
-            if not isinstance(val, bool):
-                errors.append(f"'{k}' must be a boolean.")
-                continue
-            clean[k] = val
-        elif k in _OVERLAY_FLOAT_BOUNDS:
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
-                errors.append(f"'{k}' must be a finite number.")
-                continue
-            lo, hi, dec = _OVERLAY_FLOAT_BOUNDS[k]
-            f = float(val)
-            if f < lo or f > hi:
-                errors.append(f"'{k}' must be between {lo} and {hi}.")
-                continue
-            clean[k] = round(f, dec) if dec is not None else f
-        elif k in _OVERLAY_INT_BOUNDS:
-            if isinstance(val, bool) or not isinstance(val, int):
-                errors.append(f"'{k}' must be an integer.")
-                continue
-            lo, hi = _OVERLAY_INT_BOUNDS[k]
-            if val < lo or val > hi:
-                errors.append(f"'{k}' must be between {lo} and {hi}.")
-                continue
-            clean[k] = val
-        elif k in _OVERLAY_STR_ENUMS:
-            valid = _OVERLAY_STR_ENUMS[k]
-            if not isinstance(val, str) or val not in valid:
-                errors.append(f"'{k}' must be one of {list(valid)}.")
-                continue
-            clean[k] = val
-        elif k == "hud_color":
-            if isinstance(val, bool) or not isinstance(val, int):
-                errors.append("'hud_color' must be an integer preset ID.")
-                continue
-            if val not in HUD_COLOR_IDS:
-                errors.append(f"'hud_color' must be one of {sorted(HUD_COLOR_IDS)}.")
-                continue
-            clean[k] = val
-        elif k == "player_lock_round_lead":
-            if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
-                clean[k] = PLAYER_LOCK_ROUND_LEAD_AUTO
-            elif (
-                not isinstance(val, bool)
-                and isinstance(val, int)
-                and PLAYER_LOCK_ROUND_LEAD_MIN <= val <= PLAYER_LOCK_ROUND_LEAD_MAX
-            ):
+        match spec.kind:
+            case "bool":
+                if not isinstance(val, bool):
+                    errors.append(f"'{k}' must be a boolean.")
+                    continue
                 clean[k] = val
-            else:
-                errors.append(
-                    f"'player_lock_round_lead' must be 'auto' or an integer between {PLAYER_LOCK_ROUND_LEAD_MIN} and {PLAYER_LOCK_ROUND_LEAD_MAX}."
-                )
-        elif k in _OVERLAY_HOTKEY_KEYS:
-            if not isinstance(val, str) or not val.strip():
-                errors.append(f"'{k}' must be a non-empty hotkey string.")
-                continue
-            parsed = parse_hotkey(val.strip())
-            if parsed is None:
-                errors.append(f"'{k}' is not a valid hotkey: {val}")
-                continue
-            if not _is_safe_global_hotkey(*parsed):
-                errors.append(f"'{k}' must use Ctrl/Alt for typing keys: {val}")
-                continue
-            clean[k] = format_hotkey(*parsed) or val.strip()
+            case "float":
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                    errors.append(f"'{k}' must be a finite number.")
+                    continue
+                lo = float(spec.min_val)  # type: ignore[arg-type]
+                hi = float(spec.max_val)  # type: ignore[arg-type]
+                f = float(val)
+                if f < lo or f > hi:
+                    errors.append(f"'{k}' must be between {lo} and {hi}.")
+                    continue
+                clean[k] = round(f, spec.decimals) if spec.decimals is not None else f
+            case "int":
+                if isinstance(val, bool) or not isinstance(val, int):
+                    errors.append(f"'{k}' must be an integer.")
+                    continue
+                lo_i = int(spec.min_val)  # type: ignore[arg-type]
+                hi_i = int(spec.max_val)  # type: ignore[arg-type]
+                if val < lo_i or val > hi_i:
+                    errors.append(f"'{k}' must be between {lo_i} and {hi_i}.")
+                    continue
+                clean[k] = val
+            case "enum":
+                valid = spec.enum_values or ()
+                if not isinstance(val, str) or val not in valid:
+                    errors.append(f"'{k}' must be one of {list(valid)}.")
+                    continue
+                clean[k] = val
+            case "hud_color":
+                if isinstance(val, bool) or not isinstance(val, int):
+                    errors.append("'hud_color' must be an integer preset ID.")
+                    continue
+                if val not in HUD_COLOR_IDS:
+                    errors.append(f"'hud_color' must be one of {sorted(HUD_COLOR_IDS)}.")
+                    continue
+                clean[k] = val
+            case "round_lead":
+                lo_r = int(spec.min_val)  # type: ignore[arg-type]
+                hi_r = int(spec.max_val)  # type: ignore[arg-type]
+                if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
+                    clean[k] = PLAYER_LOCK_ROUND_LEAD_AUTO
+                elif not isinstance(val, bool) and isinstance(val, int) and lo_r <= val <= hi_r:
+                    clean[k] = val
+                else:
+                    errors.append(
+                        f"'{k}' must be '{PLAYER_LOCK_ROUND_LEAD_AUTO}' or an integer between {lo_r} and {hi_r}."
+                    )
+            case "hotkey":
+                if not isinstance(val, str) or not val.strip():
+                    errors.append(f"'{k}' must be a non-empty hotkey string.")
+                    continue
+                parsed = parse_hotkey(val.strip())
+                if parsed is None:
+                    errors.append(f"'{k}' is not a valid hotkey: {val}")
+                    continue
+                if not _is_safe_global_hotkey(*parsed):
+                    errors.append(f"'{k}' must use Ctrl/Alt for typing keys: {val}")
+                    continue
+                clean[k] = format_hotkey(*parsed) or val.strip()
+            case _:
+                assert_never(spec.kind)
     if "key_enemies" in clean or "key_settings" in clean:
         if "key_enemies" in clean and "key_settings" in clean:
             eff_enemies = clean["key_enemies"]

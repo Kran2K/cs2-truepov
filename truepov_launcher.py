@@ -50,7 +50,7 @@ from tools.demo_extractor import (
     parse_demo,
     resolve_demo_file,
 )
-from tools.web_overlay_server import WEB_OVERLAY_PORT, WEB_OVERLAY_URL, start_web_overlay_server
+from tools.web_overlay_server import WEB_OVERLAY_PORT, start_web_overlay_server
 from truepov.i18n import (
     DEFAULT_LANGUAGE,
     SUPPORTED_LANGUAGES,
@@ -68,7 +68,6 @@ from truepov.launcher_core import (
     GSI_CFG_CONTENT,
     UPDATE_DOWNLOAD_URL,
     _DEMO_SUFFIXES,
-    _GSI_REQUIRED_MARKERS,
     _PRESET_NAME_RE,
     _VERSION_RE,
     _api_error,
@@ -130,7 +129,6 @@ API_TOKEN_PATH = APP_DIR / "api_token"
 API_INFO_PATH = APP_DIR / "api_info.json"
 _resolve_lock = threading.Lock()
 _stage_lock = threading.Lock()
-_GSI_STALE_SEC = 5.0
 _STATUS_COLOR = "#8c96a6"
 _WARN_COLOR = STATUS_WARN
 _ERROR_COLOR = STATUS_ERROR
@@ -284,8 +282,6 @@ def ensure_gsi_installed(cs2_dir: Path | None = None):
     install_gsi_cfg(target_dir)
 
 
-_FastTooltipStyle = FastTooltipStyle
-
 def _banner_font(pixel_size: int, weight: QFont.Weight | None = None) -> QFont:
     font = QFont()
     font.setFamilies(ui_font_families())
@@ -388,9 +384,6 @@ class DemoDropBanner(QWidget):
         if self._is_error:
             self.setCursor(Qt.PointingHandCursor)
             self.setToolTip(f"{title}\n{t('launcher.error_copy_hint')}")
-        elif self._is_idle():
-            self.setCursor(Qt.PointingHandCursor)
-            self.setToolTip(t("launcher.drop_idle_tooltip"))
         else:
             self.unsetCursor()
             tip_parts = [p for p in (title, match_line, subtitle) if p]
@@ -539,8 +532,8 @@ class LauncherWindow(QWidget):
         self._cleaned_up = False
         self._app_version = get_app_version_fast()
         app = QApplication.instance()
-        if app is not None and not isinstance(app.style(), _FastTooltipStyle):
-            app.setStyle(_FastTooltipStyle(app.style()))
+        if app is not None and not isinstance(app.style(), FastTooltipStyle):
+            app.setStyle(FastTooltipStyle(app.style()))
 
         self.setAcceptDrops(True)
         self.setWindowTitle("TruePOV")
@@ -1224,10 +1217,6 @@ class LauncherWindow(QWidget):
     def _on_watch_clicked(self):
         self._start_watch(async_launch=True)
 
-    def _watch_failed(self, msg: str) -> tuple[bool, str]:
-        self._set_status(msg, _WARN_COLOR)
-        return (False, msg)
-
     def _execute_watch_stage(
         self,
         raw_dem: Path,
@@ -1381,18 +1370,8 @@ class LauncherWindow(QWidget):
             self.settings_btn.style().unpolish(self.settings_btn)
             self.settings_btn.style().polish(self.settings_btn)
 
-    def _read_sync_state(self) -> dict:
-        now = time.monotonic()
-        st = self.sync_state
-        with st.lock:
-            return {
-                "gsi_ok": st.gsi_connected and (now - st.gsi_last_ts < _GSI_STALE_SEC),
-                "netcon_ok": st.netcon_connected,
-                "activity": st.activity,
-                "gsi_phase": st.gsi_phase,
-                "gsi_phase_ends_in": st.gsi_phase_ends_in,
-                "observed_steamid": st.observed_steamid,
-            }
+    def _read_sync_state(self):
+        return self.sync_state.snapshot()
 
     def _poll_cs2_status(self):
         self._sync_settings_btn_state()
@@ -1411,9 +1390,9 @@ class LauncherWindow(QWidget):
             return
 
         sync = self._read_sync_state()
-        gsi_ok = sync["gsi_ok"]
-        netcon_ok = sync["netcon_ok"]
-        activity = sync["activity"]
+        gsi_ok = sync.gsi_fresh
+        netcon_ok = sync.netcon_connected
+        activity = sync.activity
 
         if gsi_ok and activity != "menu":
             if self._watch_state != "watching":
@@ -1535,13 +1514,7 @@ class LauncherWindow(QWidget):
 
     def _on_api_request(self, req: dict):
         try:
-            fn = req.get("fn")
-            if callable(fn):
-                req["result"] = fn()
-            else:
-                req["result"] = self._dispatch_api_request(
-                    req["method"], req["path"], req["query"], req["payload"]
-                )
+            req["result"] = req["fn"]()
         except Exception as e:
             req["error"] = e
             req["result"] = (500, {"ok": False, "error": str(e)})
@@ -1669,9 +1642,9 @@ class LauncherWindow(QWidget):
 
     def _build_status_payload(self) -> dict:
         sync = self._read_sync_state()
-        gsi_ok = sync["gsi_ok"]
-        activity = sync["activity"]
-        gsi_phase_ends_in = sync["gsi_phase_ends_in"]
+        gsi_ok = sync.gsi_fresh
+        activity = sync.activity
+        gsi_phase_ends_in = sync.gsi_phase_ends_in
 
         returned_to_menu = bool(
             self._ever_watched_current_demo
@@ -1712,11 +1685,11 @@ class LauncherWindow(QWidget):
             "cs2": {
                 "running": _is_cs2_running_cached(),
                 "gsi_connected": bool(gsi_ok),
-                "netcon_connected": bool(sync["netcon_ok"]),
+                "netcon_connected": bool(sync.netcon_connected),
                 "activity": activity,
-                "gsi_phase": sync["gsi_phase"],
+                "gsi_phase": sync.gsi_phase,
                 "gsi_phase_ends_in": round(float(gsi_phase_ends_in), 2) if gsi_phase_ends_in >= 0.0 else None,
-                "observed_steamid": sync["observed_steamid"],
+                "observed_steamid": sync.observed_steamid,
                 "window": (
                     {
                         "x": int(cs_rect[0]),
@@ -2659,7 +2632,7 @@ def main():
     app_icon = _load_app_icon()
     if not app_icon.isNull():
         app.setWindowIcon(app_icon)
-    app.setStyle(_FastTooltipStyle(app.style()))
+    app.setStyle(FastTooltipStyle(app.style()))
     win = LauncherWindow(
         init_demo,
         auto_watch=bool(cli.watch),

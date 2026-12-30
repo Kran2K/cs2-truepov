@@ -1,8 +1,26 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Literal, TypeAlias, assert_never
+
+GSI_STALE_SEC = 5.0
+
+P_IDX = 0
+P_X = 1
+P_Y = 2
+P_Z = 3
+P_YAW = 4
+P_TEAM = 5
+P_ALIVE = 6
+P_COLOR = 7
+P_HAS_C4 = 8
+P_SPOTTED = 9
+P_SPEED = 10
+P_MAX_SPEED = 11
+P_AIR = 12
+P_LIFE_STATE = 13
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +196,29 @@ def _utility_chat_paint_sig(msgs: list[UtilityChatMessage]) -> tuple:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SyncSnapshot:
+    gsi_connected: bool
+    gsi_fresh: bool
+    gsi_last_ts: float
+    activity: str
+    observed_steamid: str
+    round_num: int
+    gsi_live_poses: dict[str, tuple[float, float, float, float]]
+    gsi_pos_seq: int
+    gsi_last_change_ts: float
+    gsi_phase: str
+    gsi_phase_ends_in: float
+    gsi_phase_ts: float
+    gsi_timer_seq: int
+    gsi_timer_delta_sec: float
+    gsi_timer_wall_dt: float
+    gsi_timer_ts: float
+    netcon_connected: bool
+    gsi_observer_slots: dict[str, int]
+    gsi_player_names: dict[str, str]
+
+
 @dataclass
 class SyncState:
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -199,6 +240,32 @@ class SyncState:
     netcon_connected: bool = False
     gsi_observer_slots: dict[str, int] = field(default_factory=dict)
     gsi_player_names: dict[str, str] = field(default_factory=dict)
+
+    def snapshot(self, now: float | None = None) -> SyncSnapshot:
+        ts = time.monotonic() if now is None else float(now)
+        with self.lock:
+            gsi_fresh = bool(self.gsi_connected and (ts - self.gsi_last_ts) < GSI_STALE_SEC)
+            return SyncSnapshot(
+                gsi_connected=self.gsi_connected,
+                gsi_fresh=gsi_fresh,
+                gsi_last_ts=self.gsi_last_ts,
+                activity=self.activity,
+                observed_steamid=self.observed_steamid,
+                round_num=self.round_num,
+                gsi_live_poses=dict(self.gsi_live_poses),
+                gsi_pos_seq=self.gsi_pos_seq,
+                gsi_last_change_ts=self.gsi_last_change_ts,
+                gsi_phase=self.gsi_phase,
+                gsi_phase_ends_in=self.gsi_phase_ends_in,
+                gsi_phase_ts=self.gsi_phase_ts,
+                gsi_timer_seq=self.gsi_timer_seq,
+                gsi_timer_delta_sec=self.gsi_timer_delta_sec,
+                gsi_timer_wall_dt=self.gsi_timer_wall_dt,
+                gsi_timer_ts=self.gsi_timer_ts,
+                netcon_connected=self.netcon_connected,
+                gsi_observer_slots=dict(self.gsi_observer_slots),
+                gsi_player_names=dict(self.gsi_player_names),
+            )
 
 
 def lerp(a: float, b: float, t: float) -> float:

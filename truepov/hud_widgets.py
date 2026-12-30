@@ -1662,8 +1662,6 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             fit_width=True,
         )
         cnt_x = max(82.0, 24.0 + title_w + 4.0)
-        if cnt_x > 106.0:
-            cnt_x = 24.0 + title_w + 3.0
         self._draw_hud_text(
             painter,
             QRectF(cnt_x, cy + 6.5, 28.0, 16.0),

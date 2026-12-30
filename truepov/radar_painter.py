@@ -27,6 +27,7 @@ from truepov.config import (
 )
 from truepov.hud_widgets import CS_COLORS
 from truepov.i18n import hud_font_families, t, ui_font_families
+from truepov.models import P_ALIVE, P_COLOR, P_IDX, P_LIFE_STATE, P_SPOTTED, P_TEAM
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -394,7 +395,7 @@ def _paint_bomb_sites(
             if clamped:
                 clamped_sites.append((site_label, w / 2 + sx_b, h / 2 + sy_b))
             else:
-                overlay._draw_site_label(painter, w / 2 + sx_b, h / 2 + sy_b, site_label, base_pt, False)
+                draw_site_label(painter, overlay._get_glyph_path(site_label, base_pt), w / 2 + sx_b, h / 2 + sy_b, False)
     return (clamped_sites, out_pt)
 
 
@@ -498,7 +499,7 @@ def _paint_radar_rim(
         painter.drawEllipse(QPointF(w / 2, h / 2), radius, radius)
 
     for site_label, sx_pos, sy_pos in clamped_sites:
-        overlay._draw_site_label(painter, sx_pos, sy_pos, site_label, out_pt, True)
+        draw_site_label(painter, overlay._get_glyph_path(site_label, out_pt), sx_pos, sy_pos, True)
 
     rim_x_s = max(4.0, dot_r * 0.88 * zoom)
     rim_x_pen = max(2.0, (2.6 / icon_ref_zoom) * zoom)
@@ -531,13 +532,14 @@ def _paint_radar_rim(
         ang = math.atan2(sy_c, sx_c)
         ex = w / 2 + math.cos(ang) * (radius * 0.96)
         ey = h / 2 + math.sin(ang) * (radius * 0.96)
-        overlay._draw_c4_pack(
+        draw_c4_pack(
             painter,
             ex,
             ey,
             rim_c4_size,
             c4_style,
             fade_tick,
+            overlay.tickrate,
             carrier_color=c4_col,
             alpha=c4_a,
             show_pulse=c4_pulse,
@@ -613,9 +615,9 @@ def _resolve_c4_visibility(
         if c4_state in ("dropped", "planted"):
             ground_c4_visible_now = any(s in teammates for s in c4_spot_idxs)
         elif c4_state == "carried" and c4_carrier_id >= 0:
-            cp = next((p for p in p_states if p[0] == c4_carrier_id), None)
-            if cp is not None and cp[6] == 1 and cp[5] != pov_team:
-                enemy_carrier_spotted_now = any(s in teammates for s in cp[9]) or any(
+            cp = next((p for p in p_states if p[P_IDX] == c4_carrier_id), None)
+            if cp is not None and cp[P_ALIVE] == 1 and cp[P_TEAM] != pov_team:
+                enemy_carrier_spotted_now = any(s in teammates for s in cp[P_SPOTTED]) or any(
                     s in teammates for s in c4_spot_idxs
                 )
 
@@ -661,7 +663,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
             _paint_edit_chrome(overlay, painter, border_alpha=200)
         return
 
-    pov_st = next((p for p in p_states if p[0] == overlay.pov_idx), p_states[0])
+    pov_st = next((p for p in p_states if p[P_IDX] == overlay.pov_idx), p_states[0])
     pov_id, pov_x, pov_y, pov_z, pov_yaw, pov_team = pov_st[:6]
     pov_mx, pov_my = overlay._world_to_map_px(pov_x, pov_y)
 
@@ -683,7 +685,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
     icon_mul = overlay.cfg["icon_scale"]
     dot_r = (5.76 * icon_mul) / icon_ref_zoom
 
-    teammates = {p[0] for p in p_states if p[5] == pov_team}
+    teammates = {p[P_IDX] for p in p_states if p[P_TEAM] == pov_team}
     dead_clamps: list[tuple[float, float, QColor]] = []
     fading_clamps: list[tuple[float, float, QColor]] = []
     player_clamps: list[tuple[float, float, QColor]] = []
@@ -722,7 +724,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
         color = CS_COLORS.get(p_color, CS_COLORS["gray"]) if is_teammate else QColor(242, 48, 48)
 
         if not p_alive:
-            life_state = p[13] if len(p) > 13 else None
+            life_state = p[P_LIFE_STATE] if len(p) > P_LIFE_STATE else None
             if life_state is not None and life_state != 1:
                 continue
             dtick = overlay.death_ticks.get(p_id)
@@ -789,11 +791,11 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
             enemy_list.append((p_id, mx, my, pz, color))
 
     _paint_utility_overlays(overlay, painter, tick, pov_z, icon_ref_zoom)
-    hud_col, is_white_hud = overlay._resolve_hud_color(pov_team, pov_st[7])
+    hud_col, is_white_hud = overlay._resolve_hud_color(pov_team, pov_st[P_COLOR])
     _paint_pov_effects(
         overlay,
         painter,
-        pov_st[6] == 1,
+        pov_st[P_ALIVE] == 1,
         pov_mx,
         pov_my,
         pov_yaw,
@@ -827,20 +829,21 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
         painter.restore()
 
     speaking_alphas = overlay._get_radar_speaking_alphas(int(round(fade_tick)))
+    elev_arrows_on = bool(overlay.cfg.get("radar_elev_arrows", False))
 
     for p_id, mx, my, pyaw, pz, color in teammate_list:
         spk_a = speaking_alphas.get(p_id, 0.0)
         if spk_a > 0.02:
-            overlay._draw_voice_ring(painter, mx, my, dot_r, spk_a)
-        overlay._draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 240))
+            draw_voice_ring(painter, mx, my, dot_r, spk_a)
+        draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 240))
         painter.setBrush(color)
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
-        overlay._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
+        draw_elev_arrow(painter, elev_arrows_on, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
 
     if pov_draw is not None:
         _, mx, my, pyaw, _, color = pov_draw
-        overlay._draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 255))
+        draw_chevron(painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 255))
         painter.setBrush(color)
         painter.setPen(QPen(QColor(255, 255, 255, 200), 1.1 / icon_ref_zoom))
         painter.drawEllipse(QPointF(mx, my), dot_r, dot_r)
@@ -849,7 +852,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
         if not overlay.pov_mode:
             spk_a = speaking_alphas.get(p_id, 0.0)
             if spk_a > 0.02:
-                overlay._draw_voice_ring(painter, mx, my, dot_r, spk_a)
+                draw_voice_ring(painter, mx, my, dot_r, spk_a)
         painter.save()
         painter.translate(mx, my)
         painter.rotate(-rot_deg)
@@ -859,31 +862,31 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
         painter.setPen(QPen(QColor(15, 18, 22, 160), 1.0 / icon_ref_zoom))
         painter.drawPolygon(diamond)
         painter.restore()
-        overlay._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
+        draw_elev_arrow(painter, elev_arrows_on, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
 
     if carried_c4_player is not None:
         is_teammate, p_id, mx, my, pyaw, pz, color = carried_c4_player
         if p_id != pov_id and (is_teammate or not overlay.pov_mode):
             spk_a = speaking_alphas.get(p_id, 0.0)
             if spk_a > 0.02:
-                overlay._draw_voice_ring(painter, mx, my, dot_r, spk_a)
+                draw_voice_ring(painter, mx, my, dot_r, spk_a)
         if is_teammate:
-            overlay._draw_chevron(
+            draw_chevron(
                 painter, mx, my, pyaw, dot_r, dot_r, QColor(255, 255, 255, 255 if p_id == pov_id else 240)
             )
             painter.save()
             painter.translate(mx, my)
             painter.rotate(-rot_deg)
-            overlay._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_t", tick, carrier_color=color)
+            draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_t", tick, overlay.tickrate, carrier_color=color)
             painter.restore()
         else:
             painter.save()
             painter.translate(mx, my)
             painter.rotate(-rot_deg)
-            overlay._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_enemy", tick)
+            draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, "carried_enemy", tick, overlay.tickrate)
             painter.restore()
         if p_id != pov_id:
-            overlay._draw_elev_arrow(painter, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
+            draw_elev_arrow(painter, elev_arrows_on, mx, my, pz, pov_z, dot_r, rot_deg, icon_ref_zoom)
 
     if c4_info is not None and c4_state in ("dropped", "planted"):
         _, c4_x, c4_y, _c4_z, _ = c4_info
@@ -900,7 +903,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
                 painter.save()
                 painter.translate(bx, by)
                 painter.rotate(-rot_deg)
-                overlay._draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, c4_style, fade_tick)
+                draw_c4_pack(painter, 0.0, 0.0, dot_r * 1.45, c4_style, fade_tick, overlay.tickrate)
                 painter.restore()
 
     if fading_c4 is not None:
@@ -913,13 +916,14 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
             painter.save()
             painter.translate(bx, by)
             painter.rotate(-rot_deg)
-            overlay._draw_c4_pack(
+            draw_c4_pack(
                 painter,
                 0.0,
                 0.0,
                 dot_r * 1.45,
                 c4_rec["style"],
                 fade_tick,
+                overlay.tickrate,
                 alpha=c4_alpha,
                 show_pulse=False,
             )
@@ -950,6 +954,6 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
     )
     painter.restore()
 
-    _paint_place_label(overlay, painter, h, pov_id, pov_st[6] == 1, tick, hud_col)
+    _paint_place_label(overlay, painter, h, pov_id, pov_st[P_ALIVE] == 1, tick, hud_col)
     if overlay.edit_mode:
         _paint_edit_chrome(overlay, painter, border_alpha=175)

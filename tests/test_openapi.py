@@ -27,6 +27,21 @@ class OpenApiTests(unittest.TestCase):
         self.assertNotIn('"[]"', dumped)
         self.assertNotIn('"{}"', dumped)
 
+        special = generate_openapi.dump_yaml(
+            {
+                "nan": ".nan",
+                "inf": ".inf",
+                "ninf": "-.inf",
+                "dots": "...",
+                "indented": "  leading\nsecond",
+            }
+        )
+        self.assertIn('nan: ".nan"\n', special)
+        self.assertIn('inf: ".inf"\n', special)
+        self.assertIn('ninf: "-.inf"\n', special)
+        self.assertIn('dots: "..."\n', special)
+        self.assertIn("indented: |-2\n    leading\n  second\n", special)
+
     def test_openapi_spec_structure_and_refs(self):
         spec = generate_openapi.build_openapi_spec()
         self.assertEqual(spec["openapi"], "3.0.3")

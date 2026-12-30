@@ -125,7 +125,7 @@ class TypedModelsAndExtractionTests(unittest.TestCase):
 
     def test_web_overlay_pages_share_decoder_helper(self):
         self.assertIn(b"createOverlayDecoder", web_overlay_server._WEB_OVERLAY_HTML)
-        self.assertIn(b"createOverlayDecoder", web_overlay_server._WEB_OVERLAY_SETUP_HTML)
+        self.assertIn(b"createOverlayDecoder", web_overlay_server.render_web_overlay_setup_html("en"))
 
 
 if __name__ == "__main__":

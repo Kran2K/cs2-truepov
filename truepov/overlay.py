@@ -78,6 +78,9 @@ from truepov.hud_widgets import (
 from truepov.lock_engine import PlayerLockMixin
 from truepov.models import (
     LockRoundEntry,
+    P_ALIVE,
+    P_IDX,
+    P_Z,
     SaveSegment,
     SyncState,
     _skip_banner_cancel_key,
@@ -89,11 +92,6 @@ from truepov.models import (
 from truepov.netcon import NetconWorker
 from truepov.radar_painter import (
     _build_radar_mipmaps,
-    draw_c4_pack,
-    draw_chevron,
-    draw_elev_arrow,
-    draw_site_label,
-    draw_voice_ring,
     paint_radar,
 )
 from truepov.settings_window import OverlaySettingsWindow
@@ -472,6 +470,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.tickrate = 64.0
         self.overview = dict(data["overview"])
         self.players = data["players"]
+        self._players_by_idx = {int(p["idx"]): p for p in self.players}
         self.sid_to_idx = {str(p["steamid"]): p["idx"] for p in self.players}
         self.bomb_events = data.get("bomb_events", [])
         self.rounds = data.get("rounds", [])
@@ -540,8 +539,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             for ft, _, p_states in self.frames:
                 ft_i = int(ft)
                 for p in p_states:
-                    pid = int(p[0])
-                    al = int(p[6])
+                    pid = int(p[P_IDX])
+                    al = int(p[P_ALIVE])
                     if 0 <= pid < n_pl and prev_alive_by_idx.get(pid) == 1 and al == 0:
                         p_deaths = self._player_death_ticks[pid]
                         pos = bisect.bisect_left(p_deaths, ft_i)
@@ -841,14 +840,12 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if prev_lock_enabled and prev_lock_sid:
             if prev_lock_sid in self.sid_to_idx:
                 self._set_pov_idx(self.sid_to_idx[prev_lock_sid])
-                with self.sync_state.lock:
-                    observer_slots = dict(self.sync_state.gsi_observer_slots)
-                    p_names = dict(self.sync_state.gsi_player_names)
+                snap = self.sync_state.snapshot()
                 cmds = self._build_spec_commands(
                     self._lock_target_sid,
                     self._lock_target_name,
-                    observer_slots,
-                    p_names,
+                    snap.gsi_observer_slots,
+                    snap.gsi_player_names,
                     attempt=0,
                     lock_accid=self._lock_target_accid,
                 )
@@ -1119,10 +1116,6 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._desktop_radar_sig = None
 
         if "key_enemies" in clean or "key_settings" in clean:
-            if _hotkeys_equal(self.cfg.get("key_enemies"), self.cfg.get("key_settings")):
-                self.cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_enemies"])
-                if _hotkeys_equal(self.cfg.get("key_enemies"), self.cfg.get("key_settings")):
-                    self.cfg["key_enemies"] = str(DEFAULT_OVERLAY_CFG["key_settings"])
             self._register_hotkeys()
 
         if "keys_enabled" in clean:
@@ -1229,9 +1222,9 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         p_states = self.frames[fi][2]
         if not p_states:
             return
-        pov_st = next((p for p in p_states if p[0] == self.pov_idx), p_states[0])
-        pov_id = int(pov_st[0])
-        pov_z = float(pov_st[3])
+        pov_st = next((p for p in p_states if p[P_IDX] == self.pov_idx), p_states[0])
+        pov_id = int(pov_st[P_IDX])
+        pov_z = float(pov_st[P_Z])
         target_lower = 1.0 if pov_z < lower_max_z else 0.0
         snap = (
             not self._lower_floor_initialized
@@ -1309,22 +1302,22 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         cs_rect = find_cs2_client_rect()
         self._sync_refresh_rate(now, cs_rect=cs_rect)
 
-        with self.sync_state.lock:
-            gsi_ok = self.sync_state.gsi_connected and (now - self.sync_state.gsi_last_ts < 5.0)
-            activity = self.sync_state.activity
-            observed_sid = self.sync_state.observed_steamid
-            gsi_live = self.sync_state.gsi_live_poses
-            pos_seq = self.sync_state.gsi_pos_seq
-            pos_change_ts = self.sync_state.gsi_last_change_ts
-            timer_seq = self.sync_state.gsi_timer_seq
-            timer_delta_sec = self.sync_state.gsi_timer_delta_sec
-            timer_wall_dt = self.sync_state.gsi_timer_wall_dt
-            gsi_phase = self.sync_state.gsi_phase
-            gsi_phase_ends_in = self.sync_state.gsi_phase_ends_in
-            gsi_phase_ts = self.sync_state.gsi_phase_ts
-            observer_slots = dict(self.sync_state.gsi_observer_slots)
-            p_names = dict(self.sync_state.gsi_player_names)
-            netcon_ok = self.sync_state.netcon_connected
+        snap = self.sync_state.snapshot(now)
+        gsi_ok = snap.gsi_fresh
+        activity = snap.activity
+        observed_sid = snap.observed_steamid
+        gsi_live = snap.gsi_live_poses
+        pos_seq = snap.gsi_pos_seq
+        pos_change_ts = snap.gsi_last_change_ts
+        timer_seq = snap.gsi_timer_seq
+        timer_delta_sec = snap.gsi_timer_delta_sec
+        timer_wall_dt = snap.gsi_timer_wall_dt
+        gsi_phase = snap.gsi_phase
+        gsi_phase_ends_in = snap.gsi_phase_ends_in
+        gsi_phase_ts = snap.gsi_phase_ts
+        observer_slots = snap.gsi_observer_slots
+        p_names = snap.gsi_player_names
+        netcon_ok = snap.netcon_connected
         gsi_phase_fresh = bool(gsi_ok and gsi_phase_ts > 0.0 and (now - gsi_phase_ts) < 1.5)
         in_menu = gsi_ok and (activity == "menu")
         just_connected = netcon_ok and not self._last_voice_netcon
@@ -1816,50 +1809,6 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._save_cfg_debounced()
         self.update()
 
-    def _draw_chevron(self, painter: QPainter, x: float, y: float, yaw: float, dist: float, size: float, color: QColor):
-        draw_chevron(painter, x, y, yaw, dist, size, color)
-
-    def _draw_voice_ring(self, painter: QPainter, mx: float, my: float, dot_r: float, alpha: float):
-        draw_voice_ring(painter, mx, my, dot_r, alpha)
-
-    def _draw_c4_pack(
-        self,
-        painter: QPainter,
-        x: float,
-        y: float,
-        size: float,
-        style: str,
-        tick: float,
-        carrier_color: QColor | None = None,
-        alpha: float = 1.0,
-        show_pulse: bool = True,
-    ):
-        draw_c4_pack(
-            painter,
-            x,
-            y,
-            size,
-            style,
-            tick,
-            self.tickrate,
-            carrier_color=carrier_color,
-            alpha=alpha,
-            show_pulse=show_pulse,
-        )
-
-    def _draw_elev_arrow(self, painter: QPainter, mx: float, my: float, pz: float, pov_z: float, dot_r: float, rot_deg: float, ref_zoom: float):
-        draw_elev_arrow(
-            painter,
-            bool(self.cfg.get("radar_elev_arrows", False)),
-            mx,
-            my,
-            pz,
-            pov_z,
-            dot_r,
-            rot_deg,
-            ref_zoom,
-        )
-
     def _get_glyph_path(self, text: str, pt_size: int) -> QPainterPath:
         key = (text, pt_size)
         cached = self._glyph_path_cache.get(key)
@@ -1874,9 +1823,6 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             path.translate(-br.center().x(), -br.center().y())
         self._glyph_path_cache[key] = path
         return path
-
-    def _draw_site_label(self, painter: QPainter, x: float, y: float, label: str, pt_size: int, clamped: bool):
-        draw_site_label(painter, self._get_glyph_path(label, pt_size), x, y, clamped)
 
     def paintEvent(self, event):
         if not self.cfg.get("radar_enabled", True):
