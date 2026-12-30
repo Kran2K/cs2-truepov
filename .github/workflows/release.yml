@@ -71,13 +71,9 @@ jobs:
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
-          $targets = @()
-          $targets += Get-ChildItem -Path "dist" -Filter "TruePOV_*.zip" -File
-          if (Test-Path "dist/TruePOV/TruePOV.exe") {
-            $targets += Get-Item "dist/TruePOV/TruePOV.exe"
-          }
-          if (Test-Path "dist/TruePOV/tools/c4_extractor.exe") {
-            $targets += Get-Item "dist/TruePOV/tools/c4_extractor.exe"
+          $targets = @(Get-ChildItem -Path "dist" -Filter "TruePOV_*.zip" -File)
+          if ($targets.Count -eq 0) {
+            throw "No portable zip archive found in dist/"
           }
           $lines = foreach ($f in $targets) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()

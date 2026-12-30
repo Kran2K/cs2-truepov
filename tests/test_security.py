@@ -102,7 +102,7 @@ class SecurityHardeningTests(unittest.TestCase):
 
             # Oversized Content-Length on POST / must be rejected with 413
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            conn.putrequest("POST", "/")
+            conn.putrequest("POST", "/", skip_host=True)
             conn.putheader("Host", f"127.0.0.1:{port}")
             conn.putheader("Content-Length", str(10 * 1024 * 1024))
             conn.endheaders()
@@ -112,7 +112,7 @@ class SecurityHardeningTests(unittest.TestCase):
 
             # Oversized Content-Length on API endpoint must be rejected with 413
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            conn.putrequest("POST", "/settings")
+            conn.putrequest("POST", "/settings", skip_host=True)
             conn.putheader("Host", f"127.0.0.1:{port}")
             conn.putheader("Authorization", f"Bearer {token}")
             conn.putheader("Content-Type", "application/json")

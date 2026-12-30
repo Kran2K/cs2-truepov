@@ -191,15 +191,22 @@ internal static class Program
         demo.EntityEvents.CC4.PostUpdate += e => { activeCC4[e.EntityIndex.Value] = e; RecordState(); };
         demo.EntityEvents.CC4.Delete += e => { activeCC4.Remove(e.EntityIndex.Value); RecordState(); };
 
-        await using var fs = File.OpenRead(args[0]);
-        var reader = DemoFileReader.Create(demo, fs);
+        await using var fs = new FileStream(
+            args[0],
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
         try
         {
+            var reader = DemoFileReader.Create(demo, fs);
             await reader.ReadAllAsync();
         }
-        catch (Exception ex) when (ex is EndOfStreamException || ex is InvalidDataException)
+        catch (Exception ex) when (
+            ex is EndOfStreamException
+            || ex is InvalidDataException
+            || string.Equals(ex.GetType().Name, "InvalidProtocolBufferException", StringComparison.Ordinal))
         {
-            // Truncated demo: emit events collected prior to EOF
+            // Truncated or partially corrupt demo: emit events collected prior to error
         }
 
         await using var stdout = Console.OpenStandardOutput();

@@ -107,11 +107,15 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
         "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
           "$ref": "#/components/responses/ErrorResponse"
   /settings:
     get:
@@ -306,9 +310,19 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/SettingsResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -504,6 +518,14 @@ paths:
         "403":
           "$ref": "#/components/responses/ErrorResponse"
         "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"

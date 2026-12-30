@@ -190,7 +190,7 @@ class _LitePolars(types.ModuleType):
         return _LiteDataFrame(cols or [])
 
 
-if not isinstance(sys.modules.get("polars"), _LitePolars):
+if "polars" not in sys.modules:
     sys.modules["polars"] = _LitePolars("polars")
 
 from demoparser2 import DemoParser
@@ -235,7 +235,10 @@ def find_cs2_dir() -> Path | None:
     if steam_dir is not None:
         vdf = steam_dir / "steamapps" / "libraryfolders.vdf"
         if vdf.exists():
-            txt = vdf.read_text(encoding="utf-8", errors="ignore")
+            try:
+                txt = vdf.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                txt = ""
             blocks = re.split(r'(?m)^\s*"\d+"\s*$', txt)
             prioritized: list[Path] = []
             others: list[Path] = []
@@ -286,7 +289,7 @@ def _load_cs2_english_places() -> dict[str, str]:
             if "resource/csgo_english.txt" in pak:
                 raw = pak.get_file("resource/csgo_english.txt").read()
                 txt = (
-                    raw.decode("utf-16")
+                    raw.decode("utf-16", errors="replace")
                     if raw[:2] in (b"\xff\xfe", b"\xfe\xff")
                     else raw.decode("utf-8", errors="replace")
                 )
@@ -338,7 +341,9 @@ SUPPORTED_MAPS = [
 def _is_na(v) -> bool:
     if v is None:
         return True
-    if hasattr(v, "__iter__") and not isinstance(v, (str, bytes)):
+    if isinstance(v, (str, bytes)):
+        return False
+    if hasattr(v, "__iter__"):
         return False
     try:
         return not math.isfinite(float(v))
@@ -355,6 +360,17 @@ def _is_finite_num(v) -> bool:
         return False
 
 
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    for attempt in range(4):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt >= 3:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def _save_qimage_atomic(img, out_path: Path, fmt: str, quality: int = -1) -> bool:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -363,7 +379,7 @@ def _save_qimage_atomic(img, out_path: Path, fmt: str, quality: int = -1) -> boo
         if not ok or not tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
             return False
-        os.replace(tmp_path, out_path)
+        _replace_with_retry(tmp_path, out_path)
         return True
     except OSError:
         tmp_path.unlink(missing_ok=True)
@@ -429,22 +445,37 @@ def _parse_overview_txt(txt: str, map_name: str) -> dict:
         "lower_max_z": None,
         "bombs": {},
     }
+
+    def _parse_finite(raw: str) -> float | None:
+        try:
+            val = float(raw)
+        except ValueError:
+            return None
+        return val if math.isfinite(val) else None
+
     for key in ("pos_x", "pos_y", "scale"):
         m = re.search(rf'"{key}"\s+"([^"]+)"', clean_txt)
         if m:
-            meta[key] = float(m.group(1))
+            val = _parse_finite(m.group(1))
+            if val is not None and (key != "scale" or val > 0.0):
+                meta[key] = val
 
     for site, kx, ky in (("A", "bombA_x", "bombA_y"), ("B", "bombB_x", "bombB_y")):
         mx = re.search(rf'"{kx}"\s+"([^"]+)"', clean_txt)
         my = re.search(rf'"{ky}"\s+"([^"]+)"', clean_txt)
         if mx and my:
-            meta["bombs"][site] = [float(mx.group(1)), float(my.group(1))]
+            bx = _parse_finite(mx.group(1))
+            by = _parse_finite(my.group(1))
+            if bx is not None and by is not None:
+                meta["bombs"][site] = [bx, by]
 
     m_lower = re.search(r'"lower"\s*\{([^}]*)\}', clean_txt, re.IGNORECASE | re.DOTALL)
     if m_lower:
         m_max = re.search(r'"AltitudeMax"\s+"([^"]+)"', m_lower.group(1), re.IGNORECASE)
         if m_max:
-            meta["lower_max_z"] = float(m_max.group(1))
+            lz = _parse_finite(m_max.group(1))
+            if lz is not None:
+                meta["lower_max_z"] = lz
     return meta
 
 
@@ -678,7 +709,7 @@ def resolve_demo_file(
                                 raise ValueError("Decompressed .zst demo exceeds safety size limit")
                             fout.write(chunk)
                             _report_progress(progress_cb, 2 + int(10 * min(1.0, fin.tell() / total_sz)), last)
-                os.replace(tmp_dem, out_dem)
+                _replace_with_retry(tmp_dem, out_dem)
             except Exception:
                 tmp_dem.unlink(missing_ok=True)
                 raise
@@ -722,7 +753,7 @@ def resolve_demo_file(
                                 raise ValueError("Decompressed .zip demo exceeds safety size limit")
                             dst.write(chunk)
                             _report_progress(progress_cb, 2 + int(10 * min(1.0, done / total_sz)), last)
-                    os.replace(tmp_dem, out_dem)
+                    _replace_with_retry(tmp_dem, out_dem)
                 except Exception:
                     tmp_dem.unlink(missing_ok=True)
                     raise
@@ -780,10 +811,26 @@ def _collect_c4_timeline(
     if proc is None:
         return []
     _check_cancelled(cancel_event)
+    out_bytes = b""
     try:
-        out_bytes, _ = proc.communicate(timeout=60)
+        deadline = time.monotonic() + 60.0
+        while True:
+            _check_cancelled(cancel_event)
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                _terminate_proc(proc)
+                return []
+            try:
+                out_bytes, _ = proc.communicate(timeout=min(0.25, rem))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    except ParseCancelled:
+        _terminate_proc(proc)
+        raise
     except Exception:
         _terminate_proc(proc)
+        _check_cancelled(cancel_event)
         return []
     finally:
         with _c4_procs_lock:
@@ -852,17 +899,22 @@ def _extract_match_info_from_rows(
     rounds_total: list,
 ) -> dict:
     teams: dict[int, tuple[str, int]] = {}
-    rows = sorted(zip(ticks, team_nums, clan_names, rounds_total), key=lambda x: int(x[0]))
-    for _, team_num, clan, score in rows:
-        if team_num is None or team_num != team_num:
+    valid_rows = [
+        (int(tk), team_num, clan, score)
+        for tk, team_num, clan, score in zip(ticks, team_nums, clan_names, rounds_total)
+        if _is_finite_num(tk)
+    ]
+    valid_rows.sort(key=lambda x: x[0])
+    for _, team_num, clan, score in valid_rows:
+        if not _is_finite_num(team_num):
             continue
         t_num = int(team_num)
         if t_num not in (2, 3):
             continue
-        c_name = "" if (clan is None or clan != clan) else str(clan).strip()
+        c_name = "" if _is_na(clan) else str(clan).strip()
         if not c_name:
             c_name = "CT" if t_num == 3 else "T"
-        t_score = int(score) if (score is not None and score == score) else 0
+        t_score = int(score) if _is_finite_num(score) else 0
         teams[t_num] = (c_name, t_score)
 
     t3 = teams.get(3, ("CT", 0))
@@ -1133,13 +1185,20 @@ def build_round_facts(
     return facts_out
 
 
-def _write_cache_atomic(out_json: Path, payload: dict, *, protect: tuple[Path, ...] = ()):
+def _write_cache_atomic(
+    out_json: Path,
+    payload: dict,
+    *,
+    protect: tuple[Path, ...] = (),
+    raise_on_error: bool = False,
+):
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
         atomic_write_text(out_json, json.dumps(payload, separators=(",", ":"), allow_nan=False))
         prune_cache_dir(out_json.parent, protect=(out_json, *protect))
     except Exception:
-        pass
+        if raise_on_error:
+            raise
 
 
 def parse_demo(
@@ -1169,7 +1228,10 @@ def parse_demo(
                     return payload, out_json
             except (OSError, ValueError):
                 pass
-            out_json.unlink(missing_ok=True)
+            try:
+                out_json.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     c4_proc = _start_c4_extractor(dem_path)
     try:
@@ -1254,20 +1316,20 @@ def _extract_rounds_and_bombs(
     round_start_exclude: set[int] = set()
     if "round_start" in ev_map:
         for rt in _to_list(ev_map["round_start"].get("tick")):
-            if not _is_na(rt):
+            if _is_finite_num(rt):
                 ri = int(rt)
                 round_start_ticks.append(ri)
                 round_start_exclude.update((ri, ri + 1, ri + 2))
     round_start_ticks.sort()
 
     freeze_ticks = (
-        sorted(int(t) for t in _to_list(ev_map["round_freeze_end"].get("tick")))
+        sorted(int(t) for t in _to_list(ev_map["round_freeze_end"].get("tick")) if _is_finite_num(t))
         if "round_freeze_end" in ev_map
         else []
     )
     re_tbl = ev_map.get("round_end", {})
     re_ticks = _to_list(re_tbl.get("tick"))
-    valid_ends = sorted(int(t) for t in re_ticks if not _is_na(t) and int(t) > 10)
+    valid_ends = sorted(int(t) for t in re_ticks if _is_finite_num(t) and int(t) > 10)
     max_end_tick = valid_ends[-1] if valid_ends else 0
     rounds = []
     for r_i, end_tick in enumerate(valid_ends):
@@ -1291,7 +1353,7 @@ def _extract_rounds_and_bombs(
             b_tbl = ev_map[ev_name]
             b_ticks = _to_list(b_tbl.get("tick"))
             for t, usid in zip(b_ticks, _col(b_tbl, "user_steamid", len(b_ticks), "")):
-                if _is_na(t):
+                if not _is_finite_num(t):
                     continue
                 bomb_events.append(
                     {"type": ev_name, "tick": int(t), "user_sid": "" if _is_na(usid) else str(usid)}
@@ -1316,6 +1378,9 @@ def _sample_tick_rows(
     prev_t = -10**9
     span_start = 0
     for row_i, t_raw in enumerate(ticks_col):
+        if not _is_finite_num(t_raw):
+            monotonic = False
+            break
         ti = int(t_raw)
         if score_tick_lo <= ti <= score_tick_hi:
             score_row_idxs.append(row_i)
@@ -1338,11 +1403,13 @@ def _sample_tick_rows(
             sampled_indices.extend(range(s_row, e_row))
             tick_slices.append((cur_tick, s_pos, len(sampled_indices)))
     else:
-        all_ticks = sorted(set(int(t) for t in ticks_col))
+        all_ticks = sorted({int(t) for t in ticks_col if _is_finite_num(t)})
         sampled_order = all_ticks[::tick_step]
         by_tick: dict[int, list[int]] = {t: [] for t in sampled_order}
         score_row_idxs.clear()
         for row_i, t_raw in enumerate(ticks_col):
+            if not _is_finite_num(t_raw):
+                continue
             ti = int(t_raw)
             bucket = by_tick.get(ti)
             if bucket is not None:
@@ -1356,7 +1423,7 @@ def _sample_tick_rows(
             tick_slices.append((cur_tick, s_pos, len(sampled_indices)))
 
     if not score_row_idxs and n_rows > 0:
-        score_row_idxs = list(range(max(0, n_rows - 40), n_rows))
+        score_row_idxs = [i for i in range(max(0, n_rows - 40), n_rows) if _is_finite_num(ticks_col[i])]
     return (monotonic, sampled_indices, tick_slices, score_row_idxs)
 
 
@@ -1439,16 +1506,13 @@ def _extract_players_and_frames(
                     pl["name"] = n_str
             if pl["init_team"] not in (2, 3) and team_raw in (2, 3):
                 pl["init_team"] = int(team_raw)
-        if not _is_na(uid_raw):
+        if _is_finite_num(uid_raw):
             uid_i = int(uid_raw)
             if 0 <= uid_i < 64:
                 counts = slot_counts[p_idx]
                 counts[uid_i] = counts.get(uid_i, 0) + 1
-        if not _is_na(ping_raw):
-            try:
-                ping_i = int(round(float(ping_raw)))
-            except (TypeError, ValueError):
-                ping_i = -1
+        if _is_finite_num(ping_raw):
+            ping_i = int(round(float(ping_raw)))
             if 0 <= ping_i <= 500:
                 p_hist = ping_counts[p_idx]
                 p_hist[ping_i] = p_hist.get(ping_i, 0) + 1
@@ -1490,7 +1554,11 @@ def _extract_players_and_frames(
                 continue
 
             inv_raw = invs_col[idx]
-            has_c4 = 1 if (isinstance(inv_raw, list) and any("C4" in item for item in inv_raw)) else 0
+            has_c4 = (
+                1
+                if (isinstance(inv_raw, list) and any(isinstance(item, str) and "C4" in item for item in inv_raw))
+                else 0
+            )
 
             spot_raw = spots_col[idx]
             if isinstance(spot_raw, list) and spot_raw:
@@ -1584,7 +1652,7 @@ def _extract_pre_tick_combat_events(ev_map: dict, sid_get, n_players: int) -> di
         for ht, vsid, asid, wname, hp, dh, da in zip(
             ph_ticks, ph_vics, ph_atts, ph_wpns, ph_hps, ph_dhs, ph_das
         ):
-            if _is_na(ht) or _is_na(vsid):
+            if not _is_finite_num(ht) or _is_na(vsid):
                 continue
             v_idx = sid_get(vsid)
             if v_idx is None:
@@ -1607,19 +1675,19 @@ def _extract_pre_tick_combat_events(ev_map: dict, sid_get, n_players: int) -> di
             elif w_norm in ("inferno", "molotov", "incgrenade"):
                 u_kind = "fire"
             if u_kind is not None and a_idx is not None:
-                dh_u = 0 if _is_na(dh) else int(dh)
+                dh_u = int(dh) if _is_finite_num(dh) else 0
                 if dh_u > 0:
-                    hp_u = 0 if _is_na(hp) else int(hp)
+                    hp_u = int(hp) if _is_finite_num(hp) else 0
                     raw_util_hurt_rows.append((int(ht), u_kind, a_idx, v_idx, dh_u, 1 if hp_u <= 0 else 0))
             _, is_firearm = get_weapon_max_speed(wname)
             if not is_firearm:
                 continue
             ti_h = int(ht)
-            dh_i = 0 if _is_na(dh) else int(dh)
-            da_i = 0 if _is_na(da) else int(da)
+            dh_i = int(dh) if _is_finite_num(dh) else 0
+            da_i = int(da) if _is_finite_num(da) else 0
             if a_idx is not None and (dh_i > 0 or da_i > 0):
                 enemy_hit_rows.append((ti_h, a_idx, v_idx))
-            hp_i = 0 if _is_na(hp) else int(hp)
+            hp_i = int(hp) if _is_finite_num(hp) else 0
             if hp_i > 0:
                 hurt_candidates.add((ti_h, v_idx))
 
@@ -1631,7 +1699,7 @@ def _extract_pre_tick_combat_events(ev_map: dict, sid_get, n_players: int) -> di
         wf_sids = _col(wf_tbl, "user_steamid", len(wf_ticks), "")
         wf_wpns = _col(wf_tbl, "weapon", len(wf_ticks), "")
         for wt, wsid, wname in zip(wf_ticks, wf_sids, wf_wpns):
-            if _is_na(wt) or _is_na(wsid):
+            if not _is_finite_num(wt) or _is_na(wsid):
                 continue
             p_idx = sid_get(wsid)
             if p_idx is None:
@@ -1657,7 +1725,7 @@ def _extract_pre_tick_combat_events(ev_map: dict, sid_get, n_players: int) -> di
             ev_ticks = _to_list(ev_tbl.get("tick"))
             ev_sids = _col(ev_tbl, "user_steamid", len(ev_ticks), "")
             for bt, bsid in zip(ev_ticks, ev_sids):
-                if _is_na(bt) or _is_na(bsid):
+                if not _is_finite_num(bt) or _is_na(bsid):
                     continue
                 p_idx = sid_get(bsid)
                 if p_idx is None:
@@ -1683,17 +1751,17 @@ def _extract_pre_tick_combat_events(ev_map: dict, sid_get, n_players: int) -> di
         fd_ys = _col(fd_tbl, "y", n_fd, 0.0)
         fd_zs = _col(fd_tbl, "z", n_fd, 0.0)
         for ft_r, fsid, feid, fx_r, fy_r, fz_r in zip(fd_ticks, fd_sids, fd_eids, fd_xs, fd_ys, fd_zs):
-            if _is_na(ft_r) or _is_na(fsid):
+            if not _is_finite_num(ft_r) or _is_na(fsid):
                 continue
             a_idx = sid_get(fsid)
             if a_idx is None:
                 a_idx = sid_get(str(fsid))
             if a_idx is None:
                 continue
-            eid_i = 0 if _is_na(feid) else int(feid)
-            fx_v = 0.0 if _is_na(fx_r) else float(fx_r)
-            fy_v = 0.0 if _is_na(fy_r) else float(fy_r)
-            fz_v = 0.0 if _is_na(fz_r) else float(fz_r)
+            eid_i = int(feid) if _is_finite_num(feid) else 0
+            fx_v = float(fx_r) if _is_finite_num(fx_r) else 0.0
+            fy_v = float(fy_r) if _is_finite_num(fy_r) else 0.0
+            fz_v = float(fz_r) if _is_finite_num(fz_r) else 0.0
             fd_by_tick.setdefault(int(ft_r), []).append((a_idx, eid_i, fx_v, fy_v, fz_v))
 
     return {
@@ -1804,7 +1872,7 @@ def _extract_tick_streams(
             p_idx: int, ti: int, mask: int, alive_now: bool, emit_raw, pid: int, arm_raw, def_raw
         ):
             if alive_now:
-                if emit_raw is not None and emit_raw == emit_raw:
+                if _is_finite_num(emit_raw):
                     emit_f = float(emit_raw)
                     if (
                         prev_alive_fs[p_idx]
@@ -1860,7 +1928,7 @@ def _extract_tick_streams(
                 all_places,
             )
         ):
-            if _is_na(sid_raw):
+            if _is_na(sid_raw) or not _is_finite_num(t_raw):
                 continue
             p_idx = sid_get(sid_raw)
             if p_idx is None:
@@ -1951,7 +2019,7 @@ def _pair_utility_events(start_tbl: dict | None, end_tbl: dict | None, freeze_ti
         e_ticks = _to_list(end_tbl.get("tick"))
         e_eids = _col(end_tbl, "entityid", len(e_ticks), None)
         for et, eeid in zip(e_ticks, e_eids):
-            if _is_na(et) or _is_na(eeid):
+            if not _is_finite_num(et) or not _is_finite_num(eeid):
                 continue
             ends_by_eid.setdefault(int(eeid), []).append(int(et))
         for lst in ends_by_eid.values():
@@ -1965,10 +2033,10 @@ def _pair_utility_events(start_tbl: dict | None, end_tbl: dict | None, freeze_ti
     s_zs = _col(start_tbl, "z", n_s, 0.0)
     raw_starts = []
     for st_r, seid_r, sx_r, sy_r, sz_r in zip(s_ticks, s_eids, s_xs, s_ys, s_zs):
-        if _is_na(st_r) or _is_na(sx_r) or _is_na(sy_r):
+        if not _is_finite_num(st_r) or not _is_finite_num(sx_r) or not _is_finite_num(sy_r):
             continue
-        eid_i = -1 if _is_na(seid_r) else int(seid_r)
-        sz_v = 0.0 if _is_na(sz_r) else float(sz_r)
+        eid_i = int(seid_r) if _is_finite_num(seid_r) else -1
+        sz_v = float(sz_r) if _is_finite_num(sz_r) else 0.0
         raw_starts.append((int(st_r), eid_i, float(sx_r), float(sy_r), sz_v))
     raw_starts.sort(key=lambda item: item[0])
 
@@ -2044,7 +2112,7 @@ def _extract_utility_and_kills(
         fs_ticks = _to_list(fs_tbl.get("tick"))
         fs_sids = _col(fs_tbl, "user_steamid", len(fs_ticks), "")
         for ft, fsid in zip(fs_ticks, fs_sids):
-            if _is_na(ft) or _is_na(fsid):
+            if not _is_finite_num(ft) or _is_na(fsid):
                 continue
             p_idx = sid_get(fsid)
             if p_idx is None:
@@ -2102,7 +2170,7 @@ def _extract_utility_and_kills(
         pd_vic = _col(pd_tbl, "user_steamid", n_pd, "")
         pd_wpns = _col(pd_tbl, "weapon", n_pd, "")
         for dt, asid, vsid, wname in zip(pd_ticks, pd_att, pd_vic, pd_wpns):
-            if _is_na(dt) or _is_na(asid) or _is_na(vsid):
+            if not _is_finite_num(dt) or _is_na(asid) or _is_na(vsid):
                 continue
             a_idx = sid_get(asid)
             if a_idx is None:
@@ -2155,7 +2223,7 @@ def _extract_utility_and_kills(
         pb_dur = _col(pb_tbl, "blind_duration", n_pb, 0.0)
         pb_eid = _col(pb_tbl, "entityid", n_pb, 0)
         for bt, asid, vsid, bdur, beid in zip(pb_ticks, pb_att, pb_vic, pb_dur, pb_eid):
-            if _is_na(bt) or _is_na(asid) or _is_na(vsid) or _is_na(bdur):
+            if not _is_finite_num(bt) or _is_na(asid) or _is_na(vsid) or not _is_finite_num(bdur):
                 continue
             dur_f = float(bdur)
             if dur_f < 0.5:
@@ -2173,7 +2241,7 @@ def _extract_utility_and_kills(
             v_team = _team_at_tick(v_idx, t_i)
             if a_team not in (2, 3) or v_team not in (2, 3) or a_team == v_team:
                 continue
-            eid_i = 0 if _is_na(beid) else int(beid)
+            eid_i = int(beid) if _is_finite_num(beid) else 0
             _record_flash_hit(flash_hits, flash_groups, t_i, a_idx, v_idx, eid_i, dur_f)
     elif combat["fd_by_tick"] and n_players > 0:
         for ft, dets in sorted(combat["fd_by_tick"].items()):
@@ -2234,7 +2302,7 @@ def _extract_voice_intervals(parser: DemoParser, sid_get, n_players: int) -> tup
                 continue
             v_sid = item.get("steamid")
             v_tick = item.get("tick")
-            if _is_na(v_sid) or _is_na(v_tick):
+            if _is_na(v_sid) or not _is_finite_num(v_tick):
                 continue
             p_idx = sid_get(v_sid)
             if p_idx is None:
@@ -2371,7 +2439,7 @@ def _parse_demo_uncached(
             daemon=True,
         ).start()
     else:
-        _write_cache_atomic(out_json, payload, protect=(dem_path,))
+        _write_cache_atomic(out_json, payload, protect=(dem_path,), raise_on_error=True)
     _report_progress(progress_cb, 100, last_pct)
     return payload, out_json
 

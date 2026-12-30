@@ -145,7 +145,10 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
             pass
 
     def _check_loopback_origin(self) -> tuple[int, dict] | None:
-        host = (self.headers.get("Host") or "").strip().lower()
+        host_vals = self.headers.get_all("Host") or []
+        if len(host_vals) != 1:
+            return (403, {"ok": False, "error": "Forbidden host"})
+        host = (host_vals[0] or "").strip().lower()
         if not _is_allowed_loopback_host(host, self.server.server_port):
             return (403, {"ok": False, "error": "Forbidden host"})
         if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
@@ -177,8 +180,11 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
     ) -> tuple[bytes | None, tuple[int, dict] | None]:
         if self.headers.get("Transfer-Encoding") is not None:
             return (None, (411, {"ok": False, "error": "Transfer-Encoding is not supported; provide Content-Length"}))
+        cl_vals = self.headers.get_all("Content-Length") or []
+        if len(cl_vals) > 1:
+            return (None, (400, {"ok": False, "error": "Duplicate Content-Length header"}))
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            length = int(cl_vals[0]) if cl_vals else 0
         except ValueError:
             return (None, (400, {"ok": False, "error": "Invalid Content-Length"}))
         if length < 0:
@@ -192,9 +198,12 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
             if ctype != "application/json":
                 return (None, (415, {"ok": False, "error": "Content-Type must be application/json"}))
         try:
-            return (self.rfile.read(length), None)
+            data = self.rfile.read(length)
         except OSError:
             return (None, None)
+        if len(data) < length:
+            return (None, (400, {"ok": False, "error": "Incomplete request body"}))
+        return (data, None)
 
     def _handle_api(self, method: str):
         if self.api_handler is None:
@@ -208,7 +217,7 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
         if parsed is None:
             self._send_json(400, {"ok": False, "error": "Malformed request URI"})
             return
-        query = {k: v[-1] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}
         payload: dict = {}
         if method in ("POST", "PATCH", "PUT"):
             raw_body, body_err = self._read_bounded_body(
@@ -471,8 +480,11 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "Malformed request URI"})
             return
         parsed_path = parsed.path
-        if parsed_path != "/" and self.api_handler is not None:
-            self._handle_api("POST")
+        if parsed_path != "/":
+            if self.api_handler is not None:
+                self._handle_api("POST")
+            else:
+                self._send_json(404, {"ok": False, "error": "API not enabled"})
             return
         origin_err = self._check_loopback_origin()
         if origin_err is not None:
@@ -533,9 +545,19 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
                 self._ingest_player(str(sid), player, prev_poses, pose_map, observer_slots, p_names)
 
             if observer_slots:
-                self.sync_state.gsi_observer_slots = observer_slots
+                if allp:
+                    self.sync_state.gsi_observer_slots = observer_slots
+                else:
+                    merged_slots = dict(self.sync_state.gsi_observer_slots)
+                    merged_slots.update(observer_slots)
+                    self.sync_state.gsi_observer_slots = merged_slots
             if p_names:
-                self.sync_state.gsi_player_names = p_names
+                if allp:
+                    self.sync_state.gsi_player_names = p_names
+                else:
+                    merged_names = dict(self.sync_state.gsi_player_names)
+                    merged_names.update(p_names)
+                    self.sync_state.gsi_player_names = merged_names
 
             if pose_map and pose_map != prev_poses:
                 self.sync_state.gsi_live_poses = pose_map
@@ -597,13 +619,14 @@ def start_local_http_server(
         def process_request(self, request, client_address):
             if not self._conn_sem.acquire(blocking=False):
                 try:
+                    busy_body = b'{"ok": false, "error": "Busy"}'
                     request.settimeout(0.2)
                     request.sendall(
                         b"HTTP/1.1 503 Service Unavailable\r\n"
                         b"Content-Type: application/json; charset=utf-8\r\n"
-                        b"Content-Length: 35\r\n"
-                        b"Connection: close\r\n\r\n"
-                        b'{"ok": false, "error": "Busy"}'
+                        + f"Content-Length: {len(busy_body)}\r\n".encode("ascii")
+                        + b"Connection: close\r\n\r\n"
+                        + busy_body
                     )
                 except OSError:
                     pass

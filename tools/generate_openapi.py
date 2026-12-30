@@ -94,7 +94,7 @@ _SCALAR_HTML = """<!doctype html>
       data-url="./openapi.yaml"
       data-configuration='{"theme":"kepler","darkMode":true}'
     ></script>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1"></script>
   </body>
 </html>
 """
@@ -481,9 +481,11 @@ def _build_api_paths(
                         "description": "SSE event stream",
                         "content": {"text/event-stream": {"schema": {"type": "string"}}},
                     },
+                    "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
                     "404": err_responses["404"],
+                    "503": err_responses["503"],
                 },
             }
         },
@@ -524,8 +526,13 @@ def _build_api_paths(
                             }
                         },
                     },
+                    "400": err_responses["400"],
                     "401": err_responses["401"],
                     "403": err_responses["403"],
+                    "411": err_responses["411"],
+                    "413": err_responses["413"],
+                    "415": err_responses["415"],
+                    "500": err_responses["500"],
                     "503": err_responses["503"],
                     "504": err_responses["504"],
                 },
@@ -697,6 +704,10 @@ def _build_api_paths(
                     "401": err_responses["401"],
                     "403": err_responses["403"],
                     "404": err_responses["404"],
+                    "411": err_responses["411"],
+                    "413": err_responses["413"],
+                    "415": err_responses["415"],
+                    "500": err_responses["500"],
                     "503": err_responses["503"],
                     "504": err_responses["504"],
                 },

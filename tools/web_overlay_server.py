@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import math
+import re
 import socket
 import struct
 import sys
@@ -191,7 +192,8 @@ html, body {
       try { ws.close(); } catch (_) {}
       ws = null;
     }
-    const sock = new WebSocket("ws://" + location.host + "/ws" + location.search);
+    const wsProto = location.protocol === "https:" ? "wss://" : "ws://";
+    const sock = new WebSocket(wsProto + location.host + "/ws" + location.search);
     sock.binaryType = "arraybuffer";
     ws = sock;
 
@@ -201,7 +203,7 @@ html, body {
 
     sock.onclose = () => {
       if (ws === sock) ws = null;
-      decoder.clear();
+      decoder.reset();
       scheduleReconnect();
     };
 
@@ -625,7 +627,8 @@ __LANG_OPTIONS__
     decoder.reset();
     emptyHint.classList.remove("hidden");
     setStatus(I18N.connecting, false);
-    const sock = new WebSocket("ws://" + location.host + "/ws" + activeQuery);
+    const wsProto = location.protocol === "https:" ? "wss://" : "ws://";
+    const sock = new WebSocket(wsProto + location.host + "/ws" + activeQuery);
     sock.binaryType = "arraybuffer";
     ws = sock;
 
@@ -736,8 +739,8 @@ __LANG_OPTIONS__
         "__JS_LIVE_RES__": _js("web_setup.live_res"),
         "__LAYER_DEFS__": layer_defs_js,
     }
-    for token, val in replacements.items():
-        page = page.replace(token, val)
+    token_pat = re.compile("|".join(re.escape(k) for k in replacements))
+    page = token_pat.sub(lambda m: replacements[m.group(0)], page)
     return page.encode("utf-8")
 
 
@@ -844,8 +847,15 @@ class _WsClient:
 class WebOverlayServer:
     def __init__(self, port: int = WEB_OVERLAY_PORT):
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.bind(("127.0.0.1", port))
-        self._sock.listen(16)
+        try:
+            self._sock.bind(("127.0.0.1", port))
+            self._sock.listen(16)
+        except OSError:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            raise
         self.port = int(self._sock.getsockname()[1])
 
         self._cond = threading.Condition()
@@ -885,7 +895,7 @@ class WebOverlayServer:
             return
         cw = max(1, min(65535, int(canvas_w)))
         ch = max(1, min(65535, int(canvas_h)))
-        vmask = int(visible_mask) & 0x7F
+        vmask = int(visible_mask) & _ALL_LAYERS_MASK
         with self._cond:
             if self._stopped:
                 return
@@ -1151,16 +1161,15 @@ class WebOverlayServer:
                 allowed_mask = parse_layers_mask(query_str)
                 client = _WsClient(conn, allowed_mask=allowed_mask)
                 keep_open = True
-                with self._cond:
-                    if self._stopped or len(self._clients) >= _MAX_WS_CLIENTS:
-                        client.close()
-                        return
-                    self._clients.add(client)
-
-                threading.Thread(target=self._ws_reader_loop, args=(client,), daemon=True).start()
-
-                last_send_ts = time.monotonic()
                 try:
+                    with self._cond:
+                        if self._stopped or len(self._clients) >= _MAX_WS_CLIENTS:
+                            return
+                        self._clients.add(client)
+
+                    threading.Thread(target=self._ws_reader_loop, args=(client,), daemon=True).start()
+
+                    last_send_ts = time.monotonic()
                     while True:
                         payload: bytes | None = None
                         need_ping = False

@@ -510,23 +510,23 @@ def _sanitize_map_name(map_name: object) -> str:
 def _resolve_safe_map_asset(rel_path: object, fallback_name: str) -> Path:
     maps_root = MAPS_DIR.resolve()
     if isinstance(rel_path, str) and rel_path.strip():
-        cand = (BASE_DIR / rel_path).resolve()
         try:
+            cand = (BASE_DIR / rel_path).resolve()
             cand.relative_to(maps_root)
             if cand.is_file():
                 return cand
-        except ValueError:
+        except (OSError, ValueError):
             pass
-    fb_cand = (MAPS_DIR / str(fallback_name)).resolve()
     try:
+        fb_cand = (MAPS_DIR / str(fallback_name)).resolve()
         fb_cand.relative_to(maps_root)
         return fb_cand
-    except ValueError:
+    except (OSError, ValueError):
         return MAPS_DIR / Path(str(fallback_name)).name
 
 
 def _steamid64_to_accountid(sid: str) -> int | None:
-    if not isinstance(sid, str) or not sid or not sid.isascii() or not sid.isdigit():
+    if not isinstance(sid, str) or not sid or len(sid) > 20 or not sid.isascii() or not sid.isdigit():
         return None
     accid = int(sid) - STEAMID64_BASE
     return accid if 0 < accid <= 0xFFFFFFFF else None
@@ -681,7 +681,7 @@ def load_overlay_cfg_file(config_path: Path | None = None) -> dict[str, object]:
     migrated_disk = False
     if target.exists():
         try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8-sig"))
         except Exception:
             raw = None
     if isinstance(raw, dict):
@@ -709,7 +709,10 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
                     raise
                 time.sleep(0.015 * (2**attempt))
     except Exception:
-        tmp_path.unlink(missing_ok=True)
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
 
 

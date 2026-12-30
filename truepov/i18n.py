@@ -117,9 +117,15 @@ def normalize_language(code: object) -> str:
     low = raw.lower()
     if low in _LANGUAGE_ALIASES:
         return _LANGUAGE_ALIASES[low]
-    base = low.replace("_", "-").split("-", 1)[0]
-    if base in _LANGUAGE_ALIASES:
-        return _LANGUAGE_ALIASES[base]
+    parts = [p for p in low.replace("_", "-").split("-") if p]
+    if len(parts) >= 2:
+        two = f"{parts[0]}-{parts[1]}"
+        if two in _LANGUAGE_ALIASES:
+            return _LANGUAGE_ALIASES[two]
+        if parts[0] == "zh" and ("hant" in parts[1:] or any(r in parts[1:] for r in ("tw", "hk", "mo"))):
+            return "zh-TW"
+    if parts and parts[0] in _LANGUAGE_ALIASES:
+        return _LANGUAGE_ALIASES[parts[0]]
     return DEFAULT_LANGUAGE
 
 
@@ -148,20 +154,19 @@ def load_catalog(lang: str) -> Mapping[str, str]:
         path = base / f"{code}.json"
         if path.is_file():
             try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(raw, dict):
-                    frozen = MappingProxyType({str(k): str(v) for k, v in raw.items()})
+                    frozen = MappingProxyType(
+                        {str(k): v for k, v in raw.items() if isinstance(v, str) and v.strip()}
+                    )
                     with _lang_lock:
                         _catalog_cache[code] = frozen
                     return frozen
             except (OSError, ValueError):
                 pass
-    return _EMPTY_CATALOG
-
-
-def clear_catalog_cache() -> None:
     with _lang_lock:
-        _catalog_cache.clear()
+        _catalog_cache[code] = _EMPTY_CATALOG
+    return _EMPTY_CATALOG
 
 
 def get_language() -> str:
@@ -179,8 +184,8 @@ def set_language(code: str) -> str:
     for cb in cbs:
         try:
             cb(norm)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[i18n] Language listener failed: {e}", file=sys.stderr)
     return norm
 
 
@@ -200,16 +205,15 @@ def unregister_language_listener(callback: Callable[[str], None]) -> None:
 
 def read_saved_language(app_dir: Path | None = None) -> str:
     if app_dir is None:
-        if getattr(sys, "frozen", False):
-            root = Path(sys.executable).resolve().parent
-        else:
-            root = Path(__file__).resolve().parent.parent
+        from truepov.config import get_app_dir
+
+        root = get_app_dir()
     else:
         root = app_dir
     cfg_path = root / "launcher_config.json"
     if cfg_path.is_file():
         try:
-            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict) and "language" in raw:
                 return normalize_language(raw.get("language"))
         except (OSError, ValueError):
@@ -221,14 +225,16 @@ def t(key: str, /, lang: str | None = None, **kwargs: object) -> str:
     code = normalize_language(lang) if lang is not None else get_language()
     catalog = load_catalog(code)
     text = catalog.get(key)
-    if text is None and code != DEFAULT_LANGUAGE:
+    if (text is None or not text.strip()) and code != DEFAULT_LANGUAGE:
         text = load_catalog(DEFAULT_LANGUAGE).get(key)
-    if text is None:
+    if text is None or not text.strip():
         text = key
     if kwargs:
         try:
             return text.format(**kwargs)
         except (KeyError, ValueError, IndexError, AttributeError, TypeError):
+            if code == DEFAULT_LANGUAGE:
+                return text
             fallback = load_catalog(DEFAULT_LANGUAGE).get(key, key)
             try:
                 return fallback.format(**kwargs)

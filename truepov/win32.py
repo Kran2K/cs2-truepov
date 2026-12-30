@@ -45,9 +45,6 @@ class _MONITORINFOEXW(ctypes.Structure):
     ]
 
 
-_MONITORINFO = _MONITORINFOEXW
-
-
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongW.restype = wintypes.LONG
 user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
@@ -105,7 +102,7 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _crash_log_file = None
 _runtime_stability_configured = False
 _cached_cs2_hwnd: int | None = None
-_last_hwnd_enum_ts: float = 0.0
+_last_hwnd_enum_ts: float = -1e9
 _MIN_CS2_CLIENT_W = 320
 _MIN_CS2_CLIENT_H = 240
 
@@ -197,6 +194,22 @@ def configure_runtime_stability():
             orig_excepthook(exc_type, exc_value, exc_tb)
 
         sys.excepthook = _logging_excepthook
+
+        orig_thread_excepthook = threading.excepthook
+
+        def _logging_thread_excepthook(args):
+            try:
+                if _crash_log_file is not None and not _crash_log_file.closed:
+                    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    tname = args.thread.name if args.thread is not None else "unknown"
+                    _crash_log_file.write(f"\n[{ts}] Unhandled thread exception ({tname}):\n")
+                    traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback, file=_crash_log_file)
+                    _crash_log_file.flush()
+            except Exception:
+                pass
+            orig_thread_excepthook(args)
+
+        threading.excepthook = _logging_thread_excepthook
     except Exception:
         pass
 
@@ -444,7 +457,7 @@ def _is_cs2_running() -> bool:
 
 _cs2_running_cache_lock = threading.Lock()
 _cs2_running_cache_val = False
-_cs2_running_cache_ts = 0.0
+_cs2_running_cache_ts = -1e9
 
 
 def _is_cs2_running_cached(ttl: float = 1.0) -> bool:

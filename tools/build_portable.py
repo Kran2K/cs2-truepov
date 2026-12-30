@@ -17,7 +17,6 @@ ICON_PNG = ROOT / "icon.png"
 
 EXCLUDES = [
     "PIL",
-    "Pillow",
     "imageio_ffmpeg",
     "imageio",
     "tqdm",
@@ -38,7 +37,6 @@ EXCLUDES = [
     "pandas",
     "numpy",
     "dateutil",
-    "python-dateutil",
     "tzdata",
     "PySide6.QtQml",
     "PySide6.QtQuick",
@@ -215,19 +213,26 @@ def ensure_and_copy_c4_extractor():
         exe_mtime = exe_src.stat().st_mtime
         needs_build = csproj.stat().st_mtime > exe_mtime or prog.stat().st_mtime > exe_mtime
 
-    if needs_build and csproj.exists() and shutil.which("dotnet"):
+    if needs_build and csproj.exists():
+        if not shutil.which("dotnet"):
+            raise RuntimeError(
+                f"C4 extractor binary is missing or older than {prog.name}; install dotnet SDK to rebuild."
+            )
         pub_dir = ROOT / "tools" / "_c4_pub"
         if pub_dir.exists():
             shutil.rmtree(pub_dir, ignore_errors=True)
-        subprocess.run(
-            ["dotnet", "publish", str(csproj), "-c", "Release", "-o", str(pub_dir)],
-            cwd=str(ROOT),
-            check=True,
-        )
-        built_exe = pub_dir / "c4_extractor.exe"
-        if built_exe.exists():
-            shutil.move(str(built_exe), str(exe_src))
-        shutil.rmtree(pub_dir, ignore_errors=True)
+        try:
+            subprocess.run(
+                ["dotnet", "publish", str(csproj), "-c", "Release", "-o", str(pub_dir)],
+                cwd=str(ROOT),
+                check=True,
+            )
+            built_exe = pub_dir / "c4_extractor.exe"
+            if not built_exe.is_file():
+                raise RuntimeError(f"dotnet publish completed without producing {built_exe}")
+            shutil.copy2(built_exe, exe_src)
+        finally:
+            shutil.rmtree(pub_dir, ignore_errors=True)
 
     if not exe_src.is_file():
         raise RuntimeError(f"Required C4 extractor binary is missing: {exe_src}")

@@ -79,11 +79,13 @@ class NetconWorker(threading.Thread):
             return self._sock is not None
 
     def ensure_connected(self, timeout: float = 0.8) -> bool:
+        if self.stop_flag:
+            return False
         if self.is_connected():
             return True
         self._wake_event.set()
         self._connected_event.wait(timeout)
-        return self.is_connected()
+        return (not self.stop_flag) and self.is_connected()
 
     def _invalidate_socket(self, sock: socket.socket | None = None) -> None:
         to_close: socket.socket | None = None
@@ -92,12 +94,15 @@ class NetconWorker(threading.Thread):
             target = self._sock if sock is None else sock
             if target is not None and self._sock is target:
                 self._sock = None
+                self._radar_hidden = False
+                self._voice_modified = False
                 self._connected_event.clear()
                 cleared = True
             to_close = target
         if cleared:
             with self.sync_state.lock:
-                self.sync_state.netcon_connected = False
+                if not self.is_connected():
+                    self.sync_state.netcon_connected = False
         if to_close is not None:
             try:
                 to_close.shutdown(socket.SHUT_RDWR)
@@ -190,10 +195,10 @@ class NetconWorker(threading.Thread):
         return False
 
     def stop_and_restore(self):
-        restored_r = self.restore_radar()
-        restored_v = self.restore_voice()
         self.stop_flag = True
         self._wake_event.set()
+        restored_r = self.restore_radar()
+        restored_v = self.restore_voice()
         if restored_r or restored_v:
             time.sleep(0.05)
         self._invalidate_socket()
@@ -212,16 +217,16 @@ class NetconWorker(threading.Thread):
                         break
                     self._sock = sock
                     self._connected_event.set()
-                with self.sync_state.lock:
-                    self.sync_state.netcon_connected = True
-                    in_menu = self.sync_state.activity == "menu"
+                    with self.sync_state.lock:
+                        self.sync_state.netcon_connected = True
+                        in_menu = self.sync_state.activity == "menu"
 
-                if self.auto_cvars:
+                if self.auto_cvars and not self.stop_flag:
                     with self._send_lock:
                         hide_r = self.auto_hide_radar
                     if hide_r and not in_menu:
                         init_cmd = "cl_drawhud_force_radar -1; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
-                        if self.send_cmd(init_cmd):
+                        if not self.stop_flag and self.send_cmd(init_cmd):
                             self.mark_radar_hidden()
                     elif not hide_r:
                         self.send_cmd("cl_drawhud_force_radar 0; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0")

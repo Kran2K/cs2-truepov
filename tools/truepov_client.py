@@ -49,12 +49,13 @@ def _discover_api_info(app_dir: Path) -> tuple[str | None, Path | None]:
             api_url = raw_url if (raw_url and _is_loopback_http_url(raw_url)) else None
             tok_path: Path | None = None
             if info.get("token_path"):
-                app_root = app_dir.resolve()
-                cand = Path(str(info["token_path"])).resolve()
                 try:
+                    app_root = app_dir.resolve()
+                    raw_tok = Path(str(info["token_path"]))
+                    cand = (raw_tok if raw_tok.is_absolute() else (app_root / raw_tok)).resolve()
                     cand.relative_to(app_root)
                     tok_path = cand
-                except ValueError:
+                except (OSError, ValueError):
                     tok_path = None
             return (api_url, tok_path)
     except (OSError, ValueError):
@@ -73,7 +74,7 @@ def _raise_http_error(e: urllib.error.HTTPError) -> None:
         e.close()
     errs: list[str] | None = None
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, parse_constant=_reject_json_constant)
         if isinstance(body, dict):
             msg = str(body.get("error") or f"HTTP {e.code}")
             if isinstance(body.get("errors"), list):
@@ -160,8 +161,18 @@ class TruePOVClient:
         )
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                return json.loads(raw, parse_constant=_reject_json_constant) if raw else {}
+                raw_bytes = resp.read(16 * 1024 * 1024 + 1)
+                if len(raw_bytes) > 16 * 1024 * 1024:
+                    raise TruePOVError(502, "Response body too large")
+                if not raw_bytes:
+                    return {}
+                try:
+                    parsed = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_json_constant)
+                except (UnicodeDecodeError, ValueError) as exc:
+                    raise TruePOVError(502, f"Invalid JSON response: {exc}") from None
+                if not isinstance(parsed, dict):
+                    raise TruePOVError(502, "Expected JSON object response")
+                return parsed
         except urllib.error.HTTPError as e:
             _raise_http_error(e)
 
@@ -437,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
             extra = json.loads(args.params, parse_constant=_reject_json_constant)
             if not isinstance(extra, dict):
                 raise ValueError("--params must be a JSON object")
+            if "action" in extra:
+                raise ValueError("--params must not override 'action'")
             _print_json(client.control(args.action, **extra))
         elif args.cmd == "events":
             filters = [s.strip() for s in args.filter.split(",") if s.strip()] if args.filter else None
