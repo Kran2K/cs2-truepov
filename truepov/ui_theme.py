@@ -243,6 +243,24 @@ def build_settings_base_qss() -> str:
         QPushButton[class="primary"]:hover {{ background: {ACCENT_HOVER}; }}
         QPushButton[class="primary"]:pressed {{ background: {ACCENT_PRESSED}; }}
         QPushButton[class="primary"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="confirmAction"] {{
+            background: {BG_INPUT}; border: 1px solid #2e343f; color: {TEXT_SECONDARY}; font-weight: 500; padding: 5px 10px;
+        }}
+        QPushButton[class="confirmAction"]:hover {{ background: #232830; border-color: {BORDER_HOVER}; color: #f0f4f8; }}
+        QPushButton[class="confirmAction"]:pressed {{ background: #121519; }}
+        QPushButton[class="confirmAction"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[class="confirmDanger"] {{
+            background: {BG_ELEVATED}; border: 1px solid {BORDER_CONTROL}; color: {TEXT_PRIMARY}; font-weight: 500; padding: 5px 10px;
+        }}
+        QPushButton[class="confirmDanger"]:hover {{ background: #3a2326; border-color: #64383d; color: #f4d8da; }}
+        QPushButton[class="confirmDanger"]:pressed {{ background: #2c1a1c; }}
+        QPushButton[class="confirmDanger"]:focus {{ border-color: {BORDER_FOCUS}; }}
+        QPushButton[armed="true"] {{
+            background: #4a2226; border: 1px solid #8a3a42; color: #ffd6da; font-weight: 600; padding: 5px 10px;
+        }}
+        QPushButton[armed="true"]:hover {{ background: #5c292e; border-color: #a6464f; color: #ffffff; }}
+        QPushButton[armed="true"]:pressed {{ background: #3d1c1f; }}
+        QPushButton[armed="true"]:focus {{ border-color: {BORDER_FOCUS}; }}
         QPushButton[class="tabBtn"] {{
             background: transparent; border: none; border-radius: 4px;
             padding: 4px 8px; font-size: 11.5px; font-weight: 600; color: {TEXT_MUTED};
@@ -503,17 +521,26 @@ class ConfirmActionButton(QPushButton):
         on_confirm: Callable[[], None],
         *,
         timeout_ms: int = 3000,
+        done_text: str | None = None,
+        done_ms: int = 1500,
         parent: QWidget | None = None,
     ):
         super().__init__(idle_text, parent)
         self._idle_text = idle_text
         self._armed_text = armed_text
+        self._done_text = done_text
         self._on_confirm = on_confirm
         self._armed = False
+        self._done_showing = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(timeout_ms)
         self._timer.timeout.connect(self.disarm)
+        self._done_timer = QTimer(self)
+        self._done_timer.setSingleShot(True)
+        self._done_timer.setInterval(done_ms)
+        self._done_timer.timeout.connect(self._clear_done)
+        self.setProperty("armed", "false")
         self.clicked.connect(self._handle_click)
         _sync_interactive_cursor(self)
 
@@ -521,13 +548,29 @@ class ConfirmActionButton(QPushButton):
     def armed(self) -> bool:
         return self._armed
 
-    def set_labels(self, idle_text: str, armed_text: str) -> None:
+    def _clear_done(self) -> None:
+        self._done_timer.stop()
+        if self._done_showing:
+            self._done_showing = False
+            if not self._armed:
+                self.setText(self._idle_text)
+
+    def set_labels(self, idle_text: str, armed_text: str, done_text: str | None = None) -> None:
         self._idle_text = idle_text
         self._armed_text = armed_text
-        self.setText(self._armed_text if self._armed else self._idle_text)
+        if done_text is not None:
+            self._done_text = done_text
+        if self._armed:
+            self.setText(self._armed_text)
+        elif self._done_showing and self._done_text:
+            self.setText(self._done_text)
+        else:
+            self.setText(self._idle_text)
 
     def disarm(self) -> None:
         self._timer.stop()
+        self._done_timer.stop()
+        self._done_showing = False
         if self._armed:
             self._armed = False
             set_dynamic_prop(self, "armed", "false")
@@ -535,6 +578,8 @@ class ConfirmActionButton(QPushButton):
 
     def _handle_click(self) -> None:
         if not self._armed:
+            self._done_timer.stop()
+            self._done_showing = False
             self._armed = True
             set_dynamic_prop(self, "armed", "true")
             self.setText(self._armed_text)
@@ -542,6 +587,10 @@ class ConfirmActionButton(QPushButton):
             return
         self.disarm()
         self._on_confirm()
+        if self._done_text:
+            self._done_showing = True
+            self.setText(self._done_text)
+            self._done_timer.start()
 
 
 class _IgnoreUnfocusedWheelFilter(QObject):

@@ -16,7 +16,6 @@ from PySide6.QtWidgets import QApplication
 import truepov_launcher as tl
 from truepov import win32 as tp_win32
 from truepov.config import (
-    DEFAULT_OVERLAY_CFG,
     KEY_A,
     KEY_D,
     KEY_LMB,

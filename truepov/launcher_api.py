@@ -29,6 +29,7 @@ from truepov.launcher_core import (
     save_presets_file,
     validate_settings_payload,
 )
+from truepov.ui_theme import block_signals
 from truepov.win32 import _is_cs2_running_cached, find_cs2_client_rect
 
 PRESETS_PATH = get_app_dir() / "presets.json"
@@ -227,15 +228,13 @@ class LauncherApiMixin:
 
         if "insecure" in clean_launcher:
             val_b = bool(clean_launcher["insecure"])
-            self.chk_insecure.blockSignals(True)
-            self.chk_insecure.setChecked(val_b)
-            self.chk_insecure.blockSignals(False)
+            with block_signals(self.chk_insecure):
+                self.chk_insecure.setChecked(val_b)
             self._save_launcher_cfg("insecure", val_b)
         if "extra_args" in clean_launcher:
             val_s = str(clean_launcher["extra_args"])
-            self.args_edit.blockSignals(True)
-            self.args_edit.setText(val_s)
-            self.args_edit.blockSignals(False)
+            with block_signals(self.args_edit):
+                self.args_edit.setText(val_s)
             self._save_launcher_cfg("extra_args", val_s)
         if "language" in clean_launcher:
             self._set_language(str(clean_launcher["language"]), emit_event=False)
@@ -528,14 +527,12 @@ class LauncherApiMixin:
             save_overlay_cfg_file(defaults)
             self.netcon.set_auto_hide_radar(bool(DEFAULT_OVERLAY_CFG["radar_enabled"]))
         if include_launcher:
-            self.chk_insecure.blockSignals(True)
-            self.chk_insecure.setChecked(True)
-            self.chk_insecure.blockSignals(False)
+            with block_signals(self.chk_insecure):
+                self.chk_insecure.setChecked(True)
             self._save_launcher_cfg("insecure", True)
             if self._allow_extra_args:
-                self.args_edit.blockSignals(True)
-                self.args_edit.setText("")
-                self.args_edit.blockSignals(False)
+                with block_signals(self.args_edit):
+                    self.args_edit.setText("")
                 self._save_launcher_cfg("extra_args", "")
         self._emit_settings_changed()
 
@@ -767,7 +764,6 @@ class LauncherApiMixin:
 
         handlers = {
             "load": self._ctl_load,
-            "watch": self._ctl_watch,
             "lock_player": self._ctl_lock_player,
             "spec_player": self._ctl_spec_player,
             "jump_round": self._ctl_jump_round,
@@ -853,25 +849,6 @@ class LauncherApiMixin:
         elif not watch and focus:
             self._bring_to_front()
         return (200, {"ok": True, "action": "load", "demo": str(p), "queued_watch": watch})
-
-    def _ctl_watch(self, action: str, payload: dict) -> tuple[int, dict]:
-        prep = self._prepare_api_watch(payload)
-        if isinstance(prep, tuple):
-            return prep
-        ok, detail = self._execute_watch_stage(
-            prep["raw_dem"],
-            prep["cs2_dir"],
-            prep["radar_on"],
-            prep["insecure"],
-            prep["extra_args"],
-            expected_gen=prep["gen"],
-        )
-        applied = self._on_watch_finished(prep["gen"], ok, detail)
-        if applied is False:
-            return _api_error(409, "Watch cancelled")
-        if not ok:
-            return _api_error(409, detail)
-        return (200, {"ok": True, "action": "watch", "mode": detail})
 
     def _ctl_lock_player(self, action: str, payload: dict) -> tuple[int, dict]:
         ok, err = self._apply_remote_lock(payload)

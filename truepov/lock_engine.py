@@ -428,7 +428,7 @@ class PlayerLockMixin:
             self._lock_target_name = ""
             self._lock_target_accid = None
             return
-        pl = next((p for p in self.players if p["idx"] == self._lock_target_idx), None)
+        pl = self._player_by_idx(self._lock_target_idx)
         self._lock_target_name = str(pl.get("name", "")) if pl else ""
         self._lock_target_accid = _steamid64_to_accountid(self._lock_target_sid)
 
@@ -850,9 +850,7 @@ class PlayerLockMixin:
             self._lock_last_enforce_ts = 0.0
             self._lock_last_mode_ts = 0.0
             if self._lock_enabled and self._lock_target_idx is not None:
-                if self.pov_idx != self._lock_target_idx:
-                    self.pov_idx = self._lock_target_idx
-                    self._reset_trueview_live_state(clear_detected=False)
+                self._set_pov_idx(self._lock_target_idx, sync_voice=False)
                 self._last_frame_floor = -1
                 if self.frames:
                     cur_floor = max(0, min(len(self.frames) - 1, int(self.exact_frame)))

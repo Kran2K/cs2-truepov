@@ -324,11 +324,7 @@ class _DraggableHudOverlay(QWidget):
         if hud_title:
             t_rect = QRectF(title_rect) if title_rect is not None else QRectF(0.0, 2.0, float(w), 12.0)
             if title_pill:
-                tf = QFont()
-                tf.setFamilies(hud_font_families())
-                tf.setWeight(QFont.DemiBold)
-                tf.setPixelSize(max(6, int(round(9.0 * s))))
-                tw = QFontMetricsF(tf).horizontalAdvance(hud_title) / max(0.01, s)
+                tw = measure_hud_text(hud_title, 9.0, QFont.DemiBold, s)
                 need_w = min(max(t_rect.width(), tw + 10.0), max(24.0, w - 8.0))
                 if t_rect.x() > w * 0.5:
                     right_edge = min(w - 4.0, t_rect.right())

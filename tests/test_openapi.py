@@ -91,6 +91,28 @@ class OpenApiTests(unittest.TestCase):
         on_disk = (ROOT / "openapi.yaml").read_text(encoding="utf-8").replace("\r\n", "\n")
         self.assertEqual(on_disk, generated)
 
+    def test_control_actions_stay_in_sync_with_dispatcher(self):
+        import ast
+        from truepov.launcher_core import CONTROL_ACTIONS
+
+        src = (ROOT / "truepov" / "launcher_api.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        dispatched: set[str] = {"watch"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "_handle_control_action":
+                for stmt in node.body:
+                    if (
+                        isinstance(stmt, ast.Assign)
+                        and len(stmt.targets) == 1
+                        and isinstance(stmt.targets[0], ast.Name)
+                        and stmt.targets[0].id == "handlers"
+                        and isinstance(stmt.value, ast.Dict)
+                    ):
+                        for k in stmt.value.keys:
+                            if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                                dispatched.add(k.value)
+        self.assertEqual(set(CONTROL_ACTIONS), dispatched)
+
 
 if __name__ == "__main__":
     unittest.main()

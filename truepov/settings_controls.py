@@ -14,7 +14,7 @@ from truepov.config import (
     MOD_ALT,
     MOD_CONTROL,
     MOD_SHIFT,
-    UTILITY_CHAT_STYLE_SPECS,
+    UTILITY_CHAT_RGB,
     VOICE_PLAYER_RGB,
     _is_safe_global_hotkey,
     format_hotkey,
@@ -29,9 +29,7 @@ if TYPE_CHECKING:
 
 CS_COLORS: dict[str, QColor] = {k: QColor(*rgb) for k, rgb in CS_COLOR_RGB.items()}
 VOICE_PLAYER_COLORS: dict[str, QColor] = {k: QColor(*rgb) for k, rgb in VOICE_PLAYER_RGB.items()}
-UTILITY_CHAT_STYLES: dict[str, tuple[str, QColor]] = {
-    k: (label, QColor(*rgb)) for k, (label, rgb) in UTILITY_CHAT_STYLE_SPECS.items()
-}
+UTILITY_CHAT_COLORS: dict[str, QColor] = {k: QColor(*rgb) for k, rgb in UTILITY_CHAT_RGB.items()}
 HUD_COLOR_PRESETS: list[tuple[int, str, QColor | None]] = [
     (cid, label, QColor(*rgb) if rgb is not None else None) for cid, label, rgb in HUD_COLOR_PRESET_SPECS
 ]

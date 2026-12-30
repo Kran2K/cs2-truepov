@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict, assert_never
+from typing import Literal, assert_never
 import urllib.parse
 
 
@@ -77,17 +77,15 @@ POV_CONE_FOV_DEG = 103.0
 ELEV_ARROW_THRESHOLD = 180.0
 RADAR_FLOOR_FADE_SEC = 0.5
 STEAMID64_BASE = 76561197960265728
-HUD_FONT_FAMILIES = ["Bahnschrift", "Arial", "Segoe UI"]
 VOICE_MODES = ("off", "team", "all")
-KEYSTROKE_STYLES: tuple[tuple[str, str], ...] = (
-    ("classic", "Classic"),
-    ("mouse", "Classic + Mouse"),
-    ("wide", "Wide Bar"),
-    ("compact", "Compact Grid"),
-    ("stacked", "Stacked (WASD + Mouse)"),
-    ("minimal", "Minimal (WASD Only)"),
+KEYSTROKE_STYLE_KEYS: tuple[str, ...] = (
+    "classic",
+    "mouse",
+    "wide",
+    "compact",
+    "stacked",
+    "minimal",
 )
-KEYSTROKE_STYLE_KEYS: tuple[str, ...] = tuple(k for k, _ in KEYSTROKE_STYLES)
 KEYSTROKE_STYLE_DEFAULT = "classic"
 STRAFE_STYLES = ("gauge", "graph")
 STRAFE_WIDTH_MIN = 200
@@ -131,15 +129,15 @@ UTILITY_CHAT_FADE_IN_SEC = 0.5
 UTILITY_CHAT_HOLD_SEC = 14.0
 UTILITY_CHAT_FADE_OUT_END_SEC = 15.0
 UTILITY_CHAT_MAX_ROWS = 8
-UTILITY_CHAT_STYLE_SPECS: dict[str, tuple[str, tuple[int, int, int]]] = {
-    "he": ("HE Grenade!", (235, 78, 78)),
-    "flash": ("Flashbang!", (118, 168, 232)),
-    "smoke": ("Smoke!", (206, 224, 198)),
-    "inc": ("Incendiary!", (228, 168, 72)),
-    "molly": ("Molotov!", (228, 168, 72)),
-    "decoy": ("Decoy!", (218, 222, 228)),
-    "plant": ("PLANTING!", (232, 174, 68)),
-    "defuse": ("DEFUSING!", (232, 174, 68)),
+UTILITY_CHAT_RGB: dict[str, tuple[int, int, int]] = {
+    "he": (235, 78, 78),
+    "flash": (118, 168, 232),
+    "smoke": (206, 224, 198),
+    "inc": (228, 168, 72),
+    "molly": (228, 168, 72),
+    "decoy": (218, 222, 228),
+    "plant": (232, 174, 68),
+    "defuse": (232, 174, 68),
 }
 CS_COLOR_RGB: dict[str, tuple[int, int, int]] = {
     "green": (14, 158, 118),
@@ -319,74 +317,6 @@ class SettingSpec:
     is_layout: bool = False
 
 
-class LauncherSettingsDict(TypedDict):
-    insecure: bool
-    extra_args: str
-    last_demo_dir: str
-    language: str
-
-
-class OverlaySettingsDict(TypedDict):
-    rel_x: float
-    rel_y: float
-    rel_size: float
-    keys_rel_x: float
-    keys_rel_y: float
-    keys_scale: float
-    strafe_rel_x: float
-    strafe_rel_y: float
-    strafe_scale: float
-    strafe_width: int
-    utility_hit_rel_x: float
-    utility_hit_rel_y: float
-    utility_hit_scale: float
-    skip_banner_rel_x: float
-    skip_banner_rel_y: float
-    skip_banner_scale: float
-    utility_chat_rel_x: float
-    utility_chat_rel_y: float
-    utility_chat_scale: float
-    voice_rel_x: float
-    voice_rel_y: float
-    voice_scale: float
-    radar_scale: float
-    icon_scale: float
-    radar_enabled: bool
-    rotate: bool
-    always_centered: bool
-    square: bool
-    stretch_43: bool
-    bg_alpha: float
-    sync_offset_ticks: int
-    trueview_sync: bool
-    web_overlay_port: int
-    key_enemies: str
-    key_settings: str
-    keys_enabled: bool
-    keys_style: str
-    strafe_enabled: bool
-    strafe_style: str
-    hud_alpha: float
-    strafe_window_sec: float
-    radar_utility: bool
-    radar_elev_arrows: bool
-    utility_hit_enabled: bool
-    skip_banner_enabled: bool
-    utility_chat_enabled: bool
-    voice_mode: str
-    voice_hud_enabled: bool
-    voice_enemy_reaction: bool
-    voice_enemy_reaction_sec: int
-    hud_color: int
-    player_lock_delay: int
-    player_lock_round_lead: str | int
-    player_lock_kill_lead: int
-    player_lock_death_lead: int
-    player_lock_save_skip: bool
-    player_lock_enemy_save_skip: bool
-    halftime_skip: bool
-
-
 OVERLAY_SETTING_SPECS: tuple[SettingSpec, ...] = (
     SettingSpec("rel_x", "float", 0.022, "Radar X position as fraction of CS2 client width.", -0.5, 1.5, None, is_layout=True),
     SettingSpec("rel_y", "float", 0.030, "Radar Y position as fraction of CS2 client height.", -0.5, 1.5, None, is_layout=True),
@@ -452,21 +382,6 @@ DEFAULT_HUD_LAYOUT_CFG: dict[str, float | int] = {
     s.key: s.default for s in OVERLAY_SETTING_SPECS if s.is_layout  # type: ignore[misc]
 }
 DEFAULT_OVERLAY_CFG: dict[str, object] = {s.key: s.default for s in OVERLAY_SETTING_SPECS}
-_OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
-    s.key: (float(s.min_val), float(s.max_val), s.decimals)  # type: ignore[arg-type]
-    for s in OVERLAY_SETTING_SPECS
-    if s.kind == "float"
-}
-_OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    s.key: (int(s.min_val), int(s.max_val))  # type: ignore[arg-type]
-    for s in OVERLAY_SETTING_SPECS
-    if s.kind == "int"
-}
-_OVERLAY_BOOL_KEYS: tuple[str, ...] = tuple(s.key for s in OVERLAY_SETTING_SPECS if s.kind == "bool")
-_OVERLAY_STR_ENUMS: dict[str, tuple[str, ...]] = {
-    s.key: s.enum_values or () for s in OVERLAY_SETTING_SPECS if s.kind == "enum"
-}
-_OVERLAY_HOTKEY_KEYS: tuple[str, ...] = tuple(s.key for s in OVERLAY_SETTING_SPECS if s.kind == "hotkey")
 
 _OVERLAY_KEY_MIGRATIONS: dict[str, str] = {
     "flash_enabled": "utility_hit_enabled",

@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -25,9 +24,10 @@ from truepov.i18n import t, ui_font_families
 from truepov.settings_controls import HUD_TEAM_COLORS, VOICE_PLAYER_COLORS
 from truepov.ui_theme import (
     DarkCheckBox as _DarkCheckBox,
-    configure_slider_page_step as _configure_slider_page_step,
+    block_signals,
     install_unfocused_wheel_guard as _install_unfocused_wheel_guard,
     make_settings_card as _make_settings_card,
+    set_dynamic_prop,
 )
 from truepov.win32 import _sync_interactive_cursor
 
@@ -379,36 +379,32 @@ class VoicePanel(QWidget):
         self._last_voice_ui_sig = sig
 
         for m_key, btn in self._voice_mode_btns.items():
-            btn.setProperty("active", "true" if (m_key == vmode and not (solo and m_key != "off")) else "false")
-            if m_key == vmode and (solo and m_key != "off"):
+            is_solo_override = m_key == vmode and bool(solo) and m_key != "off"
+            set_dynamic_prop(btn, "active", "true" if (m_key == vmode and not is_solo_override) else "false")
+            if is_solo_override:
                 btn.setStyleSheet(
                     "QPushButton { background: #223244; border: 1px solid #35506d; border-radius: 4px; color: #b8c8da; font-weight: 600; padding: 3px 8px; font-size: 11px; }"
                     "QPushButton:hover { background: #2a3e54; }"
                 )
-            else:
+            elif btn.styleSheet():
                 btn.setStyleSheet("")
-                btn.style().unpolish(btn)
-                btn.style().polish(btn)
 
         voice_on = vmode != "off"
-        self.chk_voice_hud.blockSignals(True)
-        self.chk_voice_hud.setChecked(hud_on)
-        self.chk_voice_hud.blockSignals(False)
+        with block_signals(self.chk_voice_hud):
+            self.chk_voice_hud.setChecked(hud_on)
         self.chk_voice_hud.setEnabled(voice_on)
         self.chk_voice_hud.setToolTip(
             t("voice.hud_tooltip") if voice_on else t("voice.hud_disabled_tooltip")
         )
 
         reaction_avail = (vmode == "team") and (not solo)
-        self.chk_voice_reaction.blockSignals(True)
-        self.chk_voice_reaction.setChecked(reaction_on)
-        self.chk_voice_reaction.blockSignals(False)
+        with block_signals(self.chk_voice_reaction):
+            self.chk_voice_reaction.setChecked(reaction_on)
         self.chk_voice_reaction.setEnabled(reaction_avail)
 
         if self.spn_voice_reaction_sec.value() != reaction_sec:
-            self.spn_voice_reaction_sec.blockSignals(True)
-            self.spn_voice_reaction_sec.setValue(reaction_sec)
-            self.spn_voice_reaction_sec.blockSignals(False)
+            with block_signals(self.spn_voice_reaction_sec):
+                self.spn_voice_reaction_sec.setValue(reaction_sec)
         stepper_on = reaction_avail and reaction_on
         self.spn_voice_reaction_sec.setEnabled(stepper_on)
         self.btn_reaction_minus.setEnabled(stepper_on and reaction_sec > VOICE_REACTION_SEC_MIN)

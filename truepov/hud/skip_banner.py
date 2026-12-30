@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, assert_never
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 
-from truepov.config import MA_NOACTIVATE, VK_TAB, WM_MOUSEACTIVATE
+from truepov.config import MA_NOACTIVATE, WM_MOUSEACTIVATE
 from truepov.hud.base import _DraggableHudOverlay
 from truepov.i18n import t
 from truepov.models import DeathSkip, FinalRoundPause, HalftimeSkip, SaveSkip, SkipBanner
@@ -13,7 +13,6 @@ from truepov.win32 import (
     _apply_win32_overlay_styles,
     _extract_win32_msg,
     find_cs2_client_rect,
-    user32,
 )
 
 if TYPE_CHECKING:
@@ -92,8 +91,7 @@ class SkipBannerOverlay(_DraggableHudOverlay):
         return super().nativeEvent(eventType, message)
 
     def paintEvent(self, event):
-        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.edit_mode:
+        if self._is_tab_hidden():
             return
 
         info = self.active_skip

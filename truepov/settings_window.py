@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
 from truepov.config import (
     KEYSTROKE_STYLE_DEFAULT,
     KEYSTROKE_STYLE_KEYS,
-    KEYSTROKE_STYLES,
     STRAFE_STYLES,
     STRAFE_TIME_DEFAULT,
     STRAFE_TIME_MAX,
@@ -45,11 +44,9 @@ from truepov.i18n import (
     get_language,
     t,
     ui_font_css,
-    ui_font_families,
 )
-from truepov.settings_controls import HUD_COLOR_PRESETS
 from truepov.settings_tabs import SettingsTabsMixin
-from truepov.ui_theme import build_settings_base_qss, set_dynamic_prop
+from truepov.ui_theme import ConfirmActionButton, block_signals, build_settings_base_qss, set_dynamic_prop
 from truepov.voice_panel import VoicePanel
 from truepov.win32 import (
     _primary_screen_geom,
@@ -163,23 +160,20 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         self._copy_url_timer.setInterval(1500)
         self._copy_url_timer.timeout.connect(lambda: self.btn_copy_web_overlay_url.setText(t("settings.web.copy_url")))
 
-        self._quit_armed: bool = False
-        self._quit_arm_timer = QTimer(self)
-        self._quit_arm_timer.setSingleShot(True)
-        self._quit_arm_timer.timeout.connect(self._disarm_quit_btn)
-
         footer_bar = QFrame()
         self._footer_bar = footer_bar
         footer_bar.setObjectName("footerBar")
         footer_l = QHBoxLayout(footer_bar)
         footer_l.setContentsMargins(12, 8, 12, 8)
         footer_l.setSpacing(8)
-        self.quit_btn = QPushButton(t("settings.quit_overlay"))
+        self.quit_btn = ConfirmActionButton(
+            t("settings.quit_overlay"),
+            t("settings.quit_overlay_confirm"),
+            self.overlay.quit_overlay,
+        )
+        self.quit_btn.setProperty("class", "confirmDanger")
         self.quit_btn.setMinimumWidth(96)
-        self.quit_btn.setCursor(Qt.PointingHandCursor)
         self.quit_btn.setToolTip(t("settings.quit_overlay_tooltip"))
-        self._disarm_quit_btn()
-        self.quit_btn.clicked.connect(self._on_quit_clicked)
         footer_l.addWidget(self.quit_btn)
 
         footer_l.addStretch(1)
@@ -200,13 +194,11 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
 
     def _set_left_tab(self, idx: int):
         idx = max(0, min(len(self._left_tab_btns) - 1, idx))
-        if idx != 2 and getattr(self, "_reset_armed", False):
-            self._disarm_reset_layout()
+        if idx != 2 and hasattr(self, "btn_reset_layout"):
+            self.btn_reset_layout.disarm()
         self.left_stack.setCurrentIndex(idx)
         for i, btn in enumerate(self._left_tab_btns):
-            btn.setProperty("active", "true" if i == idx else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            set_dynamic_prop(btn, "active", "true" if i == idx else "false")
 
     def _toggle_mode(self):
         self.overlay.pov_mode = not self.overlay.pov_mode
@@ -270,12 +262,11 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         hud_color_tip = t("settings.radar.hud_color_tooltip")
         self.lbl_hud_color.setToolTip(hud_color_tip)
         self.cmb_hud_color.setToolTip(hud_color_tip)
-        self.cmb_hud_color.blockSignals(True)
-        for i in range(self.cmb_hud_color.count()):
-            cid = self.cmb_hud_color.itemData(i)
-            if cid is not None:
-                self.cmb_hud_color.setItemText(i, t(f"settings.hud_color.{int(cid)}"))
-        self.cmb_hud_color.blockSignals(False)
+        with block_signals(self.cmb_hud_color):
+            for i in range(self.cmb_hud_color.count()):
+                cid = self.cmb_hud_color.itemData(i)
+                if cid is not None:
+                    self.cmb_hud_color.setItemText(i, t(f"settings.hud_color.{int(cid)}"))
 
         self.lbl_sync_name.setText(t("settings.radar.tick_sync"))
         sync_tip = t("settings.radar.tick_sync_tooltip")
@@ -309,12 +300,11 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         self.lbl_hud_alpha_name.setText(t("settings.hud.opacity"))
         self.chk_keys.setText(t("settings.hud.keystrokes"))
         self.lbl_keys_style_name.setText(t("settings.hud.layout"))
-        self.cmb_keys_style.blockSignals(True)
-        for i in range(self.cmb_keys_style.count()):
-            ks_key = self.cmb_keys_style.itemData(i)
-            if ks_key:
-                self.cmb_keys_style.setItemText(i, t(f"settings.keystrokes.{ks_key}"))
-        self.cmb_keys_style.blockSignals(False)
+        with block_signals(self.cmb_keys_style):
+            for i in range(self.cmb_keys_style.count()):
+                ks_key = self.cmb_keys_style.itemData(i)
+                if ks_key:
+                    self.cmb_keys_style.setItemText(i, t(f"settings.keystrokes.{ks_key}"))
         self.lbl_keys_scale_name.setText(t("settings.hud.scale"))
 
         self.chk_strafe.setText(t("settings.hud.strafe"))
@@ -334,9 +324,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
 
         lang_idx = self.cmb_language.findData(get_language())
         if lang_idx >= 0 and self.cmb_language.currentIndex() != lang_idx:
-            self.cmb_language.blockSignals(True)
-            self.cmb_language.setCurrentIndex(lang_idx)
-            self.cmb_language.blockSignals(False)
+            with block_signals(self.cmb_language):
+                self.cmb_language.setCurrentIndex(lang_idx)
 
         for lbl, key in self._hk_title_lbls:
             lbl.setText(t(key))
@@ -364,18 +353,17 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
 
         self.btn_reset_layout.setToolTip(t("settings.layout.reset_tooltip"))
         self.lay_hint.setText(t("settings.layout.reset_hint"))
-        if self._reset_armed:
-            self.btn_reset_layout.setText(t("settings.layout.reset_confirm"))
-        elif self._reset_arm_timer.isActive():
-            self.btn_reset_layout.setText(t("settings.layout.reset_done"))
-        else:
-            self.btn_reset_layout.setText(t("settings.layout.reset_btn"))
+        self.btn_reset_layout.set_labels(
+            t("settings.layout.reset_btn"),
+            t("settings.layout.reset_confirm"),
+            t("settings.layout.reset_done"),
+        )
 
         self.quit_btn.setToolTip(t("settings.quit_overlay_tooltip"))
-        if not self._quit_armed:
-            self.quit_btn.setText(t("settings.quit_overlay"))
-        else:
-            self.quit_btn.setText(t("settings.quit_overlay_confirm"))
+        self.quit_btn.set_labels(
+            t("settings.quit_overlay"),
+            t("settings.quit_overlay_confirm"),
+        )
 
         self._last_conn_sig = None
         self._last_web_overlay_sig = None
@@ -430,9 +418,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             (self.chk_skip_banner, "skip_banner_enabled"),
             (self.chk_utility_chat, "utility_chat_enabled"),
         ):
-            chk.blockSignals(True)
-            chk.setChecked(bool(self.overlay.cfg.get(key, False)))
-            chk.blockSignals(False)
+            with block_signals(chk):
+                chk.setChecked(bool(self.overlay.cfg.get(key, False)))
 
         radar_on = bool(self.overlay.cfg.get("radar_enabled", True))
         for w in (
@@ -477,9 +464,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         k_style = str(self.overlay.cfg.get("keys_style", KEYSTROKE_STYLE_DEFAULT))
         ks_idx = self.cmb_keys_style.findData(k_style)
         if ks_idx >= 0 and self.cmb_keys_style.currentIndex() != ks_idx:
-            self.cmb_keys_style.blockSignals(True)
-            self.cmb_keys_style.setCurrentIndex(ks_idx)
-            self.cmb_keys_style.blockSignals(False)
+            with block_signals(self.cmb_keys_style):
+                self.cmb_keys_style.setCurrentIndex(ks_idx)
 
         strafe_on = bool(self.overlay.cfg.get("strafe_enabled", True))
         for w in (
@@ -499,85 +485,71 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         active_cid = self.overlay._active_hud_color_id()
         cmb_idx = self.cmb_hud_color.findData(active_cid)
         if cmb_idx >= 0:
-            self.cmb_hud_color.blockSignals(True)
-            self.cmb_hud_color.setCurrentIndex(cmb_idx)
-            self.cmb_hud_color.blockSignals(False)
+            with block_signals(self.cmb_hud_color):
+                self.cmb_hud_color.setCurrentIndex(cmb_idx)
 
         h = self.overlay.radar_size()
-        self.sld_size.blockSignals(True)
-        self.sld_size.setValue(h)
-        self.sld_size.blockSignals(False)
+        with block_signals(self.sld_size):
+            self.sld_size.setValue(h)
         self.lbl_size_val.setText(f"{h}px")
 
         z_val = max(25, min(100, int(round(float(self.overlay.cfg.get("radar_scale", 0.40)) * 100))))
-        self.sld_zoom.blockSignals(True)
-        self.sld_zoom.setValue(z_val)
-        self.sld_zoom.blockSignals(False)
+        with block_signals(self.sld_zoom):
+            self.sld_zoom.setValue(z_val)
         self.lbl_zoom_val.setText(f"{z_val / 100:.2f}")
 
         ic_val = max(40, min(140, int(round(float(self.overlay.cfg.get("icon_scale", 1.00)) * 100))))
-        self.sld_icons.blockSignals(True)
-        self.sld_icons.setValue(ic_val)
-        self.sld_icons.blockSignals(False)
+        with block_signals(self.sld_icons):
+            self.sld_icons.setValue(ic_val)
         self.lbl_icons_val.setText(f"{ic_val / 100:.2f}")
 
         op_val = max(10, min(95, int(round(float(self.overlay.cfg.get("bg_alpha", 0.50)) * 100))))
-        self.sld_opacity.blockSignals(True)
-        self.sld_opacity.setValue(op_val)
-        self.sld_opacity.blockSignals(False)
+        with block_signals(self.sld_opacity):
+            self.sld_opacity.setValue(op_val)
         self.lbl_opacity_val.setText(f"{op_val}%")
 
         ks_pct = max(50, min(180, int(round(float(self.overlay.cfg.get("keys_scale", 1.0)) * 100))))
-        self.sld_keys_scale.blockSignals(True)
-        self.sld_keys_scale.setValue(ks_pct)
-        self.sld_keys_scale.blockSignals(False)
+        with block_signals(self.sld_keys_scale):
+            self.sld_keys_scale.setValue(ks_pct)
         self.lbl_keys_scale_val.setText(f"{ks_pct}%")
 
         ss_pct = max(50, min(180, int(round(float(self.overlay.cfg.get("strafe_scale", 1.0)) * 100))))
-        self.sld_strafe_scale.blockSignals(True)
-        self.sld_strafe_scale.setValue(ss_pct)
-        self.sld_strafe_scale.blockSignals(False)
+        with block_signals(self.sld_strafe_scale):
+            self.sld_strafe_scale.setValue(ss_pct)
         self.lbl_strafe_scale_val.setText(f"{ss_pct}%")
 
         s_style = str(self.overlay.cfg.get("strafe_style", "gauge"))
         for st_key, btn in self._strafe_style_btns.items():
-            btn.setProperty("active", "true" if st_key == s_style else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            set_dynamic_prop(btn, "active", "true" if st_key == s_style else "false")
 
         sw_val = max(
             STRAFE_WIDTH_MIN,
             min(STRAFE_WIDTH_MAX, int(round(float(self.overlay.cfg.get("strafe_width", STRAFE_WIDTH_DEFAULT))))),
         )
-        self.sld_strafe_width.blockSignals(True)
-        self.sld_strafe_width.setValue(sw_val)
-        self.sld_strafe_width.blockSignals(False)
-        self.spn_strafe_width.blockSignals(True)
-        self.spn_strafe_width.setValue(sw_val)
-        self.spn_strafe_width.blockSignals(False)
+        with block_signals(self.sld_strafe_width):
+            self.sld_strafe_width.setValue(sw_val)
+        with block_signals(self.spn_strafe_width):
+            self.spn_strafe_width.setValue(sw_val)
 
         ha_pct = max(15, min(95, int(round(float(self.overlay.cfg.get("hud_alpha", 0.60)) * 100))))
-        self.sld_hud_alpha.blockSignals(True)
-        self.sld_hud_alpha.setValue(ha_pct)
-        self.sld_hud_alpha.blockSignals(False)
+        with block_signals(self.sld_hud_alpha):
+            self.sld_hud_alpha.setValue(ha_pct)
         self.lbl_hud_alpha_val.setText(f"{ha_pct}%")
 
         st_ds = max(
             int(round(STRAFE_TIME_MIN * 10)),
             min(int(round(STRAFE_TIME_MAX * 10)), int(round(float(self.overlay.cfg.get("strafe_window_sec", STRAFE_TIME_DEFAULT)) * 10))),
         )
-        self.sld_strafe_time.blockSignals(True)
-        self.sld_strafe_time.setValue(st_ds)
-        self.sld_strafe_time.blockSignals(False)
+        with block_signals(self.sld_strafe_time):
+            self.sld_strafe_time.setValue(st_ds)
         self.lbl_strafe_time_val.setText(f"{st_ds / 10:.1f}{t('unit.sec_suffix')}")
 
         so_val = max(
             SYNC_OFFSET_TICKS_MIN,
             min(SYNC_OFFSET_TICKS_MAX, int(round(float(self.overlay.cfg.get("sync_offset_ticks", SYNC_OFFSET_TICKS_DEFAULT))))),
         )
-        self.sld_sync.blockSignals(True)
-        self.sld_sync.setValue(so_val)
-        self.sld_sync.blockSignals(False)
+        with block_signals(self.sld_sync):
+            self.sld_sync.setValue(so_val)
         self.lbl_sync_val.setText(self._format_sync_offset(so_val))
         self._refresh_trueview_label()
 
@@ -699,13 +671,11 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         self.overlay.cfg["strafe_width"] = clamped
         self.overlay._save_cfg_debounced()
         if self.sld_strafe_width.value() != clamped:
-            self.sld_strafe_width.blockSignals(True)
-            self.sld_strafe_width.setValue(clamped)
-            self.sld_strafe_width.blockSignals(False)
+            with block_signals(self.sld_strafe_width):
+                self.sld_strafe_width.setValue(clamped)
         if self.spn_strafe_width.value() != clamped:
-            self.spn_strafe_width.blockSignals(True)
-            self.spn_strafe_width.setValue(clamped)
-            self.spn_strafe_width.blockSignals(False)
+            with block_signals(self.spn_strafe_width):
+                self.spn_strafe_width.setValue(clamped)
         self.overlay.strafe_overlay.update_placement()
         self.overlay.strafe_overlay.update()
 
@@ -721,52 +691,6 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         self.overlay._last_frame_floor = -1
         self.overlay._refresh_hud_overlays()
         self.overlay.update()
-
-    def _disarm_reset_layout(self):
-        self._reset_arm_timer.stop()
-        self._reset_armed = False
-        self.btn_reset_layout.setText(t("settings.layout.reset_btn"))
-        self.btn_reset_layout.setStyleSheet(
-            "QPushButton { background: #16191e; border: 1px solid #2e343f; color: #b8c2d0; font-weight: 500; padding: 5px 10px; }"
-            "QPushButton:hover { background: #232830; border-color: #487bb0; color: #f0f4f8; }"
-        )
-
-    def _on_reset_layout(self):
-        if not self._reset_armed:
-            self._reset_armed = True
-            self.btn_reset_layout.setText(t("settings.layout.reset_confirm"))
-            self.btn_reset_layout.setStyleSheet(
-                "QPushButton { background: #4a2226; border: 1px solid #8a3a42; color: #ffd6da; font-weight: 600; padding: 5px 10px; }"
-                "QPushButton:hover { background: #5c292e; border-color: #a6464f; color: #ffffff; }"
-            )
-            self._reset_arm_timer.start(3000)
-            return
-        self._disarm_reset_layout()
-        self.overlay.reset_hud_layout()
-        self.btn_reset_layout.setText(t("settings.layout.reset_done"))
-        self._reset_arm_timer.start(1500)
-
-    def _disarm_quit_btn(self):
-        self._quit_arm_timer.stop()
-        self._quit_armed = False
-        self.quit_btn.setText(t("settings.quit_overlay"))
-        self.quit_btn.setStyleSheet(
-            "QPushButton { background: #1f2329; border: 1px solid #303640; color: #dcdfe4; font-weight: 500; padding: 5px 10px; }"
-            "QPushButton:hover { background: #3a2326; border-color: #64383d; color: #f4d8da; }"
-        )
-
-    def _on_quit_clicked(self):
-        if not self._quit_armed:
-            self._quit_armed = True
-            self.quit_btn.setText(t("settings.quit_overlay_confirm"))
-            self.quit_btn.setStyleSheet(
-                "QPushButton { background: #4a2226; border: 1px solid #8a3a42; color: #ffd6da; font-weight: 600; padding: 5px 10px; }"
-                "QPushButton:hover { background: #5c292e; border-color: #a6464f; color: #ffffff; }"
-            )
-            self._quit_arm_timer.start(3000)
-            return
-        self._disarm_quit_btn()
-        self.overlay.quit_overlay()
 
     def _on_copy_web_overlay_url(self):
         if self.overlay.web_overlay_server is None:
@@ -825,9 +749,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             return
         target_port = parsed
         if self.spn_web_port.value() != target_port:
-            self.spn_web_port.blockSignals(True)
-            self.spn_web_port.setValue(target_port)
-            self.spn_web_port.blockSignals(False)
+            with block_signals(self.spn_web_port):
+                self.spn_web_port.setValue(target_port)
         ok = self.overlay.set_web_overlay_port(target_port)
         if ok:
             self._web_port_dirty = False
@@ -904,9 +827,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             ),
         )
         if not self._web_port_dirty and not self.spn_web_port.hasFocus() and self.spn_web_port.value() != cfg_port:
-            self.spn_web_port.blockSignals(True)
-            self.spn_web_port.setValue(cfg_port)
-            self.spn_web_port.blockSignals(False)
+            with block_signals(self.spn_web_port):
+                self.spn_web_port.setValue(cfg_port)
         self._sync_web_port_button()
         self.btn_copy_web_overlay_url.setEnabled(web_srv is not None)
         self.btn_open_web_setup.setEnabled(web_srv is not None)
@@ -1066,9 +988,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
                 ),
             ),
         )
-        self.spn_web_port.blockSignals(True)
-        self.spn_web_port.setValue(active_port)
-        self.spn_web_port.blockSignals(False)
+        with block_signals(self.spn_web_port):
+            self.spn_web_port.setValue(active_port)
         self._sync_web_port_button()
 
     def closeEvent(self, event):
@@ -1090,10 +1011,10 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             self.btn_key_enemies._end_capture()
         if hasattr(self, "btn_key_settings") and self.btn_key_settings._capturing:
             self.btn_key_settings._end_capture()
-        if getattr(self, "_reset_armed", False) or (hasattr(self, "_reset_arm_timer") and self._reset_arm_timer.isActive()):
-            self._disarm_reset_layout()
-        if getattr(self, "_quit_armed", False) or (hasattr(self, "_quit_arm_timer") and self._quit_arm_timer.isActive()):
-            self._disarm_quit_btn()
+        if hasattr(self, "btn_reset_layout"):
+            self.btn_reset_layout.disarm()
+        if hasattr(self, "quit_btn"):
+            self.quit_btn.disarm()
         if hasattr(self, "_copy_url_timer") and self._copy_url_timer.isActive():
             self._copy_url_timer.stop()
             self.btn_copy_web_overlay_url.setText(t("settings.web.copy_url"))

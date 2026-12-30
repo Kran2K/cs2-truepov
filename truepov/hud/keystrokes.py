@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 
 from truepov.config import (
     KEY_A,
@@ -16,11 +16,9 @@ from truepov.config import (
     KEY_SPACE,
     KEY_W,
     KEYSTROKE_STYLE_DEFAULT,
-    VK_TAB,
 )
-from truepov.hud.base import _DraggableHudOverlay
-from truepov.i18n import hud_font_families, t
-from truepov.win32 import user32
+from truepov.hud.base import _DraggableHudOverlay, measure_hud_text
+from truepov.i18n import t
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -224,8 +222,7 @@ class KeystrokeOverlay(_DraggableHudOverlay):
         )
 
     def paintEvent(self, event):
-        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.edit_mode:
+        if self._is_tab_hidden():
             return
 
         style = self._style()
@@ -268,10 +265,10 @@ class KeystrokeOverlay(_DraggableHudOverlay):
 
         if self.overlay.edit_mode and not self.overlay.has_keystrokes and not self.overlay._is_preview:
             nd_txt = t("hud.keystrokes.no_data")
-            nf = QFont()
-            nf.setFamilies(hud_font_families())
-            nf.setPixelSize(max(6, int(round(7.5 * s))))
-            nd_w = min(max(58.0, QFontMetricsF(nf).horizontalAdvance(nd_txt) / max(0.01, s) + 10.0), max(58.0, w_log - 24.0))
+            nd_w = min(
+                max(58.0, measure_hud_text(nd_txt, 7.5, QFont.Normal, s) + 10.0),
+                max(58.0, w_log - 24.0),
+            )
             pill = QRectF(4.0, self._logical_height() - 14.0, nd_w, 12.0)
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(18, 20, 24, 215))

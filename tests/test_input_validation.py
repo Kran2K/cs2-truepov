@@ -34,11 +34,12 @@ class InputValidationTests(unittest.TestCase):
                     self.assertTrue(errs, f"Non-finite {key}={val!r} should produce validation error")
                     self.assertEqual(clean, {})
                 norm = config.normalize_overlay_cfg({key: val})
-                if key in config._OVERLAY_FLOAT_BOUNDS:
+                spec = config.OVERLAY_SPECS_BY_KEY[key]
+                if spec.kind == "float":
                     self.assertTrue(math.isfinite(float(norm[key])))
                     if isinstance(val, float) and not math.isfinite(val):
                         self.assertEqual(norm[key], config.DEFAULT_OVERLAY_CFG[key])
-                if key in config._OVERLAY_INT_BOUNDS and isinstance(val, float) and not math.isfinite(val):
+                if spec.kind == "int" and isinstance(val, float) and not math.isfinite(val):
                     self.assertEqual(norm[key], config.DEFAULT_OVERLAY_CFG[key])
 
         self.assertEqual(config._normalize_round_lead(float("inf")), config.PLAYER_LOCK_ROUND_LEAD_DEFAULT)

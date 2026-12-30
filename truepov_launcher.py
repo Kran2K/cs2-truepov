@@ -81,6 +81,7 @@ from truepov.ui_theme import (
     STATUS_ERROR,
     STATUS_WARN,
     StyledComboBox,
+    block_signals,
     build_launcher_qss,
 )
 from truepov.watch_controller import WatchControllerMixin
@@ -753,9 +754,8 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css(code)))
         lang_idx = self.lang_combo.findData(code)
         if lang_idx >= 0 and self.lang_combo.currentIndex() != lang_idx:
-            self.lang_combo.blockSignals(True)
-            self.lang_combo.setCurrentIndex(lang_idx)
-            self.lang_combo.blockSignals(False)
+            with block_signals(self.lang_combo):
+                self.lang_combo.setCurrentIndex(lang_idx)
         self.lang_combo.setToolTip(t("launcher.language_tooltip"))
         self.dl_btn.setText(t("launcher.download"))
         self.dl_btn.setToolTip(t("launcher.download_tooltip"))

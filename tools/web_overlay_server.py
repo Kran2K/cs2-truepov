@@ -22,6 +22,15 @@ _MAX_WS_CLIENTS = 32
 _MAX_CONCURRENT_CONNS = _MAX_WS_CLIENTS + 16
 _WS_PING_INTERVAL_SEC = 30.0
 _ALL_LAYERS_MASK = (1 << _MAX_LAYERS) - 1
+WEB_OVERLAY_LAYER_NAMES: dict[int, str] = {
+    0: "POV Radar",
+    1: "Keystrokes",
+    2: "Velocity / Strafe",
+    3: "Utility Hit (Flash / HE / Molotov)",
+    4: "Voice Comms HUD",
+    5: "Skip Banner",
+    6: "Utility Chat",
+}
 _LAYER_ALIASES: dict[str, int] = {
     "0": 0,
     "radar": 0,

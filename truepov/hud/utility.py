@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
-from truepov.config import UTILITY_CHAT_MAX_ROWS, VK_TAB, VOICE_PLAYER_RGB
-from truepov.hud.base import _DraggableHudOverlay, draw_mini_kill_skull
+from truepov.config import UTILITY_CHAT_MAX_ROWS, VOICE_PLAYER_RGB
+from truepov.hud.base import _DraggableHudOverlay, draw_mini_kill_skull, measure_hud_text
 from truepov.i18n import hud_font_families, t
 from truepov.models import UtilityChatMessage, UtilityHitCard
-from truepov.settings_controls import HUD_TEAM_COLORS, UTILITY_CHAT_STYLES, VOICE_PLAYER_COLORS
-from truepov.win32 import user32
+from truepov.settings_controls import UTILITY_CHAT_COLORS
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -131,11 +130,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             title = t("hud.utility_hit.fire")
             val_str = f"-{int(round(primary_val))}"
 
-        tf_u = QFont()
-        tf_u.setFamilies(hud_font_families())
-        tf_u.setWeight(QFont.DemiBold)
-        tf_u.setPixelSize(max(7, int(round(11.0 * s))))
-        raw_title_w = QFontMetricsF(tf_u).horizontalAdvance(title) / max(0.01, s)
+        raw_title_w = measure_hud_text(title, 11.0, QFont.DemiBold, s)
         title_max_w = 72.0 if kills == 0 else 62.0
         title_w = min(raw_title_w, title_max_w)
         self._draw_hud_text(
@@ -165,19 +160,11 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         self._draw_hud_text(painter, QRectF(110.0, cy + 5.5, val_right - 110.0, 18.0), Qt.AlignRight | Qt.AlignVCenter, val_str, 11.0, QFont.DemiBold, QColor(244, 247, 250, fg_a), s)
 
         if kills > 0:
-            vf = QFont()
-            vf.setFamilies(hud_font_families())
-            vf.setWeight(QFont.DemiBold)
-            vf.setPixelSize(max(7, int(round(11.0 * s))))
-            val_w = QFontMetricsF(vf).horizontalAdvance(val_str) / max(0.01, s)
+            val_w = measure_hud_text(val_str, 11.0, QFont.DemiBold, s)
             kill_anchor_x = val_right - val_w - 5.0
             if kills > 1:
-                kf = QFont()
-                kf.setFamilies(hud_font_families())
-                kf.setWeight(QFont.DemiBold)
-                kf.setPixelSize(max(7, int(round(9.5 * s))))
                 k_txt = f"×{kills}"
-                kw = QFontMetricsF(kf).horizontalAdvance(k_txt) / max(0.01, s)
+                kw = measure_hud_text(k_txt, 9.5, QFont.DemiBold, s)
                 self._draw_hud_text(
                     painter,
                     QRectF(kill_anchor_x - kw - 2.0, cy + 6.5, kw + 2.0, 16.0),
@@ -219,8 +206,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
             painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 1.5, 1.5)
 
     def paintEvent(self, event):
-        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.edit_mode:
+        if self._is_tab_hidden():
             return
 
         cards = self.active_hits
@@ -270,8 +256,7 @@ class UtilityChatOverlay(_DraggableHudOverlay):
         super().__init__(overlay)
 
     def paintEvent(self, event):
-        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.edit_mode:
+        if self._is_tab_hidden():
             return
 
         msgs = self.active_messages
@@ -336,8 +321,8 @@ class UtilityChatOverlay(_DraggableHudOverlay):
             sh_col = QColor(0, 0, 0, max(5, int(round(215 * alpha))))
             team_tag = "[CT]" if team_num == 3 else "[T]"
             team_col = QColor(154, 194, 236, a255) if team_num == 3 else QColor(232, 196, 118, a255)
-            _, nade_base = UTILITY_CHAT_STYLES.get(nade_code, ("Grenade!", QColor(220, 224, 230)))
-            nade_txt = t(f"hud.utility_chat.{nade_code}") if nade_code in UTILITY_CHAT_STYLES else t("hud.utility_chat.fallback")
+            nade_base = UTILITY_CHAT_COLORS.get(nade_code, QColor(220, 224, 230))
+            nade_txt = t(f"hud.utility_chat.{nade_code}") if nade_code in UTILITY_CHAT_COLORS else t("hud.utility_chat.fallback")
             nade_col = QColor(nade_base.red(), nade_base.green(), nade_base.blue(), a255)
             place_txt = f" @{place}" if place else ""
             place_col = QColor(118, 224, 104, a255)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -15,9 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from truepov.config import (
-    KEYSTROKE_STYLE_DEFAULT,
-    KEYSTROKE_STYLES,
-    STRAFE_TIME_DEFAULT,
+    KEYSTROKE_STYLE_KEYS,
     STRAFE_TIME_MAX,
     STRAFE_TIME_MIN,
     STRAFE_WIDTH_DEFAULT,
@@ -26,7 +24,6 @@ from truepov.config import (
     SYNC_OFFSET_TICKS_DEFAULT,
     SYNC_OFFSET_TICKS_MAX,
     SYNC_OFFSET_TICKS_MIN,
-    TRUEVIEW_SYNC_DEFAULT,
     WEB_OVERLAY_PORT_DEFAULT,
     WEB_OVERLAY_PORT_MAX,
     WEB_OVERLAY_PORT_MIN,
@@ -38,6 +35,7 @@ from truepov.settings_controls import (
     _make_hud_swatch_icon,
 )
 from truepov.ui_theme import (
+    ConfirmActionButton,
     DarkCheckBox as _DarkCheckBox,
     StyledComboBox as _StyledComboBox,
     ToggleSwitch as _ToggleSwitch,
@@ -251,7 +249,7 @@ class SettingsTabsMixin:
         self.lbl_keys_style_name.setMinimumWidth(80)
         self._slider_labels.append(self.lbl_keys_style_name)
         self.cmb_keys_style = _StyledComboBox()
-        for ks_key, _ks_label in KEYSTROKE_STYLES:
+        for ks_key in KEYSTROKE_STYLE_KEYS:
             self.cmb_keys_style.addItem(t(f"settings.keystrokes.{ks_key}"), ks_key)
         self.cmb_keys_style.currentIndexChanged.connect(self._on_keys_style_changed)
         ks_style_row.addWidget(self.lbl_keys_style_name)
@@ -552,17 +550,15 @@ class SettingsTabsMixin:
         cweb_l.addLayout(web_btn_row)
         pk_l.addWidget(self.card_web_overlay)
 
-        self._reset_armed: bool = False
-        self._reset_arm_timer = QTimer(self)
-        self._reset_arm_timer.setSingleShot(True)
-        self._reset_arm_timer.timeout.connect(self._disarm_reset_layout)
-
         self.card_layout, clay_l = make_card(t("settings.card.layout"))
-        self.btn_reset_layout = QPushButton(t("settings.layout.reset_btn"))
-        self.btn_reset_layout.setCursor(Qt.PointingHandCursor)
+        self.btn_reset_layout = ConfirmActionButton(
+            t("settings.layout.reset_btn"),
+            t("settings.layout.reset_confirm"),
+            self.overlay.reset_hud_layout,
+            done_text=t("settings.layout.reset_done"),
+        )
+        self.btn_reset_layout.setProperty("class", "confirmAction")
         self.btn_reset_layout.setToolTip(t("settings.layout.reset_tooltip"))
-        self._disarm_reset_layout()
-        self.btn_reset_layout.clicked.connect(self._on_reset_layout)
         clay_l.addWidget(self.btn_reset_layout)
         self.lay_hint = QLabel(t("settings.layout.reset_hint"))
         self.lay_hint.setProperty("class", "hint")

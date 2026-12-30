@@ -3,10 +3,9 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -36,16 +35,17 @@ from truepov.config import (
     PLAYER_LOCK_SAVE_SKIP_DEFAULT,
     _normalize_round_lead,
 )
-from truepov.i18n import t, ui_font_css, ui_font_families
+from truepov.i18n import t, ui_font_css
 from truepov.ui_theme import (
     DarkCheckBox as _DarkCheckBox,
     StyledComboBox as _StyledComboBox,
     ToggleSwitch as _ToggleSwitch,
+    block_signals,
     configure_slider_page_step as _configure_slider_page_step,
     install_unfocused_wheel_guard as _install_unfocused_wheel_guard,
     make_settings_card as _make_settings_card,
+    set_dynamic_prop,
 )
-from truepov.win32 import _sync_interactive_cursor
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -381,14 +381,8 @@ class DemoRemotePanel(QWidget):
 
     def _refresh_round_lead_ui(self):
         active_val = "true" if self._round_lead_auto else "false"
-        if self.btn_round_lead_auto.property("active") != active_val:
-            self.btn_round_lead_auto.setProperty("active", active_val)
-            self.btn_round_lead_auto.style().unpolish(self.btn_round_lead_auto)
-            self.btn_round_lead_auto.style().polish(self.btn_round_lead_auto)
-        if self.sld_round_lead.property("muted") != active_val:
-            self.sld_round_lead.setProperty("muted", active_val)
-            self.sld_round_lead.style().unpolish(self.sld_round_lead)
-            self.sld_round_lead.style().polish(self.sld_round_lead)
+        set_dynamic_prop(self.btn_round_lead_auto, "active", active_val)
+        set_dynamic_prop(self.sld_round_lead, "muted", active_val)
 
         if self._round_lead_auto:
             self.btn_round_lead_auto.setText(t("remote.auto"))
@@ -434,9 +428,8 @@ class DemoRemotePanel(QWidget):
     def _toggle_round_lead_auto(self):
         self._round_lead_auto = not self._round_lead_auto
         if not self._round_lead_auto:
-            self.sld_round_lead.blockSignals(True)
-            self.sld_round_lead.setValue(self._last_manual_round_lead)
-            self.sld_round_lead.blockSignals(False)
+            with block_signals(self.sld_round_lead):
+                self.sld_round_lead.setValue(self._last_manual_round_lead)
         self._on_player_lock_changed()
 
     def _on_round_lead_pressed(self):
@@ -451,48 +444,43 @@ class DemoRemotePanel(QWidget):
 
     def populate_players(self, players: list[dict]):
         prev_sid = str(self.cmb_lock_player.currentData() or "")
-        self.cmb_lock_player.blockSignals(True)
-        self.chk_player_lock.blockSignals(True)
-        self.cmb_lock_player.clear()
+        with block_signals(self.cmb_lock_player), block_signals(self.chk_player_lock):
+            self.cmb_lock_player.clear()
 
-        if not players:
-            msg = (
-                t("remote.no_demo_loaded")
-                if getattr(self.overlay, "_is_preview", False)
-                else t("remote.no_players_found")
-            )
-            self.cmb_lock_player.addItem(msg, "")
-            self.cmb_lock_player.setEnabled(False)
-            self.chk_player_lock.setChecked(False)
-            self.chk_player_lock.setEnabled(False)
-        else:
-            ordered = sorted(players, key=lambda p: str(p.get("name", "")).lower())
-            for p in ordered:
-                self.cmb_lock_player.addItem(str(p.get("name", "Player")), str(p.get("steamid", "")))
-            idx = self.cmb_lock_player.findData(prev_sid) if prev_sid else -1
-            if idx >= 0:
-                self.cmb_lock_player.setCurrentIndex(idx)
-            else:
+            if not players:
+                msg = (
+                    t("remote.no_demo_loaded")
+                    if getattr(self.overlay, "_is_preview", False)
+                    else t("remote.no_players_found")
+                )
+                self.cmb_lock_player.addItem(msg, "")
+                self.cmb_lock_player.setEnabled(False)
                 self.chk_player_lock.setChecked(False)
-                pov_pl = next((p for p in ordered if p.get("idx") == self.overlay.pov_idx), None)
-                if pov_pl is not None:
-                    pov_idx = self.cmb_lock_player.findData(str(pov_pl.get("steamid", "")))
-                    if pov_idx >= 0:
-                        self.cmb_lock_player.setCurrentIndex(pov_idx)
-            self.cmb_lock_player.setEnabled(True)
-            self.chk_player_lock.setEnabled(True)
-
-        self.cmb_lock_player.blockSignals(False)
-        self.chk_player_lock.blockSignals(False)
+                self.chk_player_lock.setEnabled(False)
+            else:
+                ordered = sorted(players, key=lambda p: str(p.get("name", "")).lower())
+                for p in ordered:
+                    self.cmb_lock_player.addItem(str(p.get("name", "Player")), str(p.get("steamid", "")))
+                idx = self.cmb_lock_player.findData(prev_sid) if prev_sid else -1
+                if idx >= 0:
+                    self.cmb_lock_player.setCurrentIndex(idx)
+                else:
+                    self.chk_player_lock.setChecked(False)
+                    pov_pl = next((p for p in ordered if p.get("idx") == self.overlay.pov_idx), None)
+                    if pov_pl is not None:
+                        pov_idx = self.cmb_lock_player.findData(str(pov_pl.get("steamid", "")))
+                        if pov_idx >= 0:
+                            self.cmb_lock_player.setCurrentIndex(pov_idx)
+                self.cmb_lock_player.setEnabled(True)
+                self.chk_player_lock.setEnabled(True)
         self._sync_player_lock()
 
     def _sync_player_lock(self):
         enabled = self.chk_player_lock.isChecked()
         sid = str(self.cmb_lock_player.currentData() or "")
         if enabled and not sid:
-            self.chk_player_lock.blockSignals(True)
-            self.chk_player_lock.setChecked(False)
-            self.chk_player_lock.blockSignals(False)
+            with block_signals(self.chk_player_lock):
+                self.chk_player_lock.setChecked(False)
             enabled = False
         delay_sec = int(self.sld_lock_delay.value())
         round_lead = _normalize_round_lead(self._current_round_lead_value())
@@ -695,14 +683,12 @@ class DemoRemotePanel(QWidget):
         if lock_sid:
             p_idx = self.cmb_lock_player.findData(lock_sid)
             if p_idx >= 0 and self.cmb_lock_player.currentIndex() != p_idx:
-                self.cmb_lock_player.blockSignals(True)
-                self.cmb_lock_player.setCurrentIndex(p_idx)
-                self.cmb_lock_player.blockSignals(False)
+                with block_signals(self.cmb_lock_player):
+                    self.cmb_lock_player.setCurrentIndex(p_idx)
         lock_on = bool(getattr(self.overlay, "_lock_enabled", False) and lock_sid)
         if self.chk_player_lock.isChecked() != lock_on:
-            self.chk_player_lock.blockSignals(True)
-            self.chk_player_lock.setChecked(lock_on)
-            self.chk_player_lock.blockSignals(False)
+            with block_signals(self.chk_player_lock):
+                self.chk_player_lock.setChecked(lock_on)
 
         delay_sec = max(
             PLAYER_LOCK_DEATH_DELAY_MIN,
@@ -712,9 +698,8 @@ class DemoRemotePanel(QWidget):
             ),
         )
         if self.sld_lock_delay.value() != delay_sec:
-            self.sld_lock_delay.blockSignals(True)
-            self.sld_lock_delay.setValue(delay_sec)
-            self.sld_lock_delay.blockSignals(False)
+            with block_signals(self.sld_lock_delay):
+                self.sld_lock_delay.setValue(delay_sec)
         self._refresh_death_delay_label()
 
         round_lead = _normalize_round_lead(
@@ -724,9 +709,8 @@ class DemoRemotePanel(QWidget):
         if not self._round_lead_auto:
             self._last_manual_round_lead = int(round_lead)
             if self.sld_round_lead.value() != self._last_manual_round_lead:
-                self.sld_round_lead.blockSignals(True)
-                self.sld_round_lead.setValue(self._last_manual_round_lead)
-                self.sld_round_lead.blockSignals(False)
+                with block_signals(self.sld_round_lead):
+                    self.sld_round_lead.setValue(self._last_manual_round_lead)
         self._refresh_round_lead_ui()
 
         kill_lead = max(
@@ -737,9 +721,8 @@ class DemoRemotePanel(QWidget):
             ),
         )
         if self.sld_kill_lead.value() != kill_lead:
-            self.sld_kill_lead.blockSignals(True)
-            self.sld_kill_lead.setValue(kill_lead)
-            self.sld_kill_lead.blockSignals(False)
+            with block_signals(self.sld_kill_lead):
+                self.sld_kill_lead.setValue(kill_lead)
         death_lead = max(
             PLAYER_LOCK_DEATH_LEAD_MIN,
             min(
@@ -748,28 +731,24 @@ class DemoRemotePanel(QWidget):
             ),
         )
         if self.sld_death_lead.value() != death_lead:
-            self.sld_death_lead.blockSignals(True)
-            self.sld_death_lead.setValue(death_lead)
-            self.sld_death_lead.blockSignals(False)
+            with block_signals(self.sld_death_lead):
+                self.sld_death_lead.setValue(death_lead)
         self._refresh_kill_death_lead_ui()
 
         save_skip = bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT))
         if self.chk_save_skip.isChecked() != save_skip:
-            self.chk_save_skip.blockSignals(True)
-            self.chk_save_skip.setChecked(save_skip)
-            self.chk_save_skip.blockSignals(False)
+            with block_signals(self.chk_save_skip):
+                self.chk_save_skip.setChecked(save_skip)
         enemy_save = bool(
             self.overlay.cfg.get("player_lock_enemy_save_skip", PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT)
         )
         if self.chk_enemy_save_skip.isChecked() != enemy_save:
-            self.chk_enemy_save_skip.blockSignals(True)
-            self.chk_enemy_save_skip.setChecked(enemy_save)
-            self.chk_enemy_save_skip.blockSignals(False)
+            with block_signals(self.chk_enemy_save_skip):
+                self.chk_enemy_save_skip.setChecked(enemy_save)
         halftime_skip = bool(self.overlay.cfg.get("halftime_skip", HALFTIME_SKIP_DEFAULT))
         if self.chk_halftime_skip.isChecked() != halftime_skip:
-            self.chk_halftime_skip.blockSignals(True)
-            self.chk_halftime_skip.setChecked(halftime_skip)
-            self.chk_halftime_skip.blockSignals(False)
+            with block_signals(self.chk_halftime_skip):
+                self.chk_halftime_skip.setChecked(halftime_skip)
 
         self._update_buttons()
         self.refresh_info()

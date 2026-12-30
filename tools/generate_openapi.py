@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import difflib
 import re
 import sys
@@ -15,9 +14,8 @@ if str(ROOT_DIR) not in sys.path:
 from tools import web_overlay_server as _web_overlay
 from truepov import config as _ov_cfg
 from truepov import i18n as _i18n
+from truepov import launcher_core as _launcher_core
 
-LAUNCHER_PATH = ROOT_DIR / "truepov" / "launcher_api.py"
-HTTP_SERVER_PATH = ROOT_DIR / "truepov" / "http_server.py"
 OPENAPI_PATH = ROOT_DIR / "openapi.yaml"
 
 _YAML_RESERVED = {
@@ -98,78 +96,6 @@ _SCALAR_HTML = """<!doctype html>
   </body>
 </html>
 """
-
-
-def _extract_launcher_routes_and_actions(
-    launcher_path: Path, http_server_path: Path | None = None
-) -> tuple[list[str], list[str]]:
-    tree = ast.parse(launcher_path.read_text(encoding="utf-8"), filename=str(launcher_path))
-    routes: list[str] = []
-    actions: list[str] = []
-
-    def _add_route(r: str) -> None:
-        if r not in routes:
-            routes.append(r)
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_api_request":
-            for sub in ast.walk(node):
-                if (
-                    isinstance(sub, ast.Compare)
-                    and isinstance(sub.left, ast.Name)
-                    and sub.left.id == "path"
-                    and len(sub.ops) == 1
-                    and isinstance(sub.ops[0], ast.Eq)
-                    and isinstance(sub.comparators[0], ast.Constant)
-                    and isinstance(sub.comparators[0].value, str)
-                ):
-                    _add_route(sub.comparators[0].value)
-                elif (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and isinstance(sub.func.value, ast.Name)
-                    and sub.func.value.id == "path"
-                    and sub.func.attr == "startswith"
-                    and len(sub.args) == 1
-                    and isinstance(sub.args[0], ast.Constant)
-                    and sub.args[0].value == "/presets/"
-                ):
-                    _add_route("/presets/{name}/apply")
-                    _add_route("/presets/{name}")
-        elif isinstance(node, ast.FunctionDef) and node.name == "_handle_control_action":
-            for stmt in node.body:
-                if (
-                    isinstance(stmt, ast.Assign)
-                    and len(stmt.targets) == 1
-                    and isinstance(stmt.targets[0], ast.Name)
-                    and stmt.targets[0].id == "handlers"
-                    and isinstance(stmt.value, ast.Dict)
-                ):
-                    for k_node in stmt.value.keys:
-                        if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
-                            actions.append(k_node.value)
-
-    if http_server_path is not None and http_server_path.is_file():
-        http_tree = ast.parse(http_server_path.read_text(encoding="utf-8"), filename=str(http_server_path))
-        for node in ast.walk(http_tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "do_GET":
-                for sub in ast.walk(node):
-                    if (
-                        isinstance(sub, ast.Compare)
-                        and isinstance(sub.left, ast.Name)
-                        and sub.left.id == "req_path"
-                        and len(sub.ops) == 1
-                        and isinstance(sub.ops[0], ast.Eq)
-                        and isinstance(sub.comparators[0], ast.Constant)
-                        and isinstance(sub.comparators[0].value, str)
-                    ):
-                        _add_route(sub.comparators[0].value)
-
-    if not routes:
-        raise RuntimeError("Could not extract routes from _dispatch_api_request")
-    if not actions:
-        raise RuntimeError("Could not extract actions from _handle_control_action")
-    return (routes, actions)
 
 
 def _format_num(val: float | int) -> float | int:
@@ -256,15 +182,7 @@ def _build_api_descriptions(
     for alias, lid in layer_aliases.items():
         aliases_by_id.setdefault(lid, []).append(alias)
 
-    layer_names = {
-        0: "POV Radar",
-        1: "Keystrokes",
-        2: "Velocity / Strafe",
-        3: "Utility Hit (Flash / HE / Molotov)",
-        4: "Voice Comms HUD",
-        5: "Skip Banner",
-        6: "Utility Chat",
-    }
+    layer_names = _web_overlay.WEB_OVERLAY_LAYER_NAMES
     layer_table = "\n".join(
         f"| `{lid}` | {layer_names.get(lid, '')} | {', '.join(f'`{a}`' for a in aliases_by_id.get(lid, []))} |"
         for lid in sorted(aliases_by_id)
@@ -833,11 +751,23 @@ def _build_api_paths(
     return paths
 
 
+def _int_bounds_schema(spec_key: str) -> dict[str, object]:
+    spec = _ov_cfg.OVERLAY_SPECS_BY_KEY[spec_key]
+    return {"type": "integer", "minimum": int(spec.min_val), "maximum": int(spec.max_val)}  # type: ignore[arg-type]
+
+
+def _round_lead_schema() -> dict[str, object]:
+    spec = _ov_cfg.OVERLAY_SPECS_BY_KEY["player_lock_round_lead"]
+    return {
+        "oneOf": [
+            {"type": "string", "enum": [_ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO]},
+            {"type": "integer", "minimum": int(spec.min_val), "maximum": int(spec.max_val)},  # type: ignore[arg-type]
+        ]
+    }
+
+
 def _build_api_schemas(actions: list[str]) -> dict[str, object]:
     voice_modes = list(_ov_cfg.VOICE_MODES)
-    lead_auto = _ov_cfg.PLAYER_LOCK_ROUND_LEAD_AUTO
-    lead_min = _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN
-    lead_max = _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX
 
     return {
         "ErrorResponse": {
@@ -975,22 +905,9 @@ def _build_api_schemas(actions: list[str]) -> dict[str, object]:
                         "target_steamid": {"type": "string"},
                         "target_name": {"type": "string"},
                         "death_delay": {"type": "integer"},
-                        "round_lead": {
-                            "oneOf": [
-                                {"type": "string", "enum": [lead_auto]},
-                                {"type": "integer", "minimum": lead_min, "maximum": lead_max},
-                            ]
-                        },
-                        "kill_lead": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
-                        },
-                        "death_lead": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
-                        },
+                        "round_lead": _round_lead_schema(),
+                        "kill_lead": _int_bounds_schema("player_lock_kill_lead"),
+                        "death_lead": _int_bounds_schema("player_lock_death_lead"),
                         "save_skip": {"type": "boolean"},
                         "enemy_save_skip": {"type": "boolean"},
                         "halftime_skip": {"type": "boolean"},
@@ -1189,48 +1106,14 @@ def _build_api_schemas(actions: list[str]) -> dict[str, object]:
                         "enabled": {"type": "boolean"},
                         "player": {"type": "string"},
                         "steamid": {"type": "string"},
-                        "death_delay": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
-                        },
-                        "player_lock_delay": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_DELAY_MAX,
-                        },
-                        "round_lead": {
-                            "oneOf": [
-                                {"type": "string", "enum": [lead_auto]},
-                                {"type": "integer", "minimum": lead_min, "maximum": lead_max},
-                            ]
-                        },
-                        "player_lock_round_lead": {
-                            "oneOf": [
-                                {"type": "string", "enum": [lead_auto]},
-                                {"type": "integer", "minimum": lead_min, "maximum": lead_max},
-                            ]
-                        },
-                        "kill_lead": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
-                        },
-                        "player_lock_kill_lead": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
-                        },
-                        "death_lead": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
-                        },
-                        "player_lock_death_lead": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
-                            "maximum": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
-                        },
+                        "death_delay": _int_bounds_schema("player_lock_delay"),
+                        "player_lock_delay": _int_bounds_schema("player_lock_delay"),
+                        "round_lead": _round_lead_schema(),
+                        "player_lock_round_lead": _round_lead_schema(),
+                        "kill_lead": _int_bounds_schema("player_lock_kill_lead"),
+                        "player_lock_kill_lead": _int_bounds_schema("player_lock_kill_lead"),
+                        "death_lead": _int_bounds_schema("player_lock_death_lead"),
+                        "player_lock_death_lead": _int_bounds_schema("player_lock_death_lead"),
                         "save_skip": {"type": "boolean"},
                         "player_lock_save_skip": {"type": "boolean"},
                         "enemy_save_skip": {"type": "boolean"},
@@ -1246,11 +1129,7 @@ def _build_api_schemas(actions: list[str]) -> dict[str, object]:
                         "mode": {"type": "string", "enum": voice_modes},
                         "hud_enabled": {"type": "boolean"},
                         "enemy_reaction": {"type": "boolean"},
-                        "enemy_reaction_sec": {
-                            "type": "integer",
-                            "minimum": _ov_cfg.VOICE_REACTION_SEC_MIN,
-                            "maximum": _ov_cfg.VOICE_REACTION_SEC_MAX,
-                        },
+                        "enemy_reaction_sec": _int_bounds_schema("voice_enemy_reaction_sec"),
                         "mute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
                         "unmute": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
                         "solo": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
@@ -1266,7 +1145,8 @@ def _build_api_schemas(actions: list[str]) -> dict[str, object]:
 
 
 def build_openapi_spec() -> dict[str, object]:
-    routes, actions = _extract_launcher_routes_and_actions(LAUNCHER_PATH, HTTP_SERVER_PATH)
+    routes = list(_launcher_core.API_ROUTES)
+    actions = list(_launcher_core.CONTROL_ACTIONS)
     local_http_port = int(_ov_cfg.LOCAL_HTTP_PORT)
     web_port = int(_web_overlay.WEB_OVERLAY_PORT)
     layout_keys = list(_ov_cfg.DEFAULT_HUD_LAYOUT_CFG.keys())

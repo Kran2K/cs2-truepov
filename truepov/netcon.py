@@ -155,20 +155,23 @@ class NetconWorker(threading.Thread):
                 self._radar_hidden = False
         return sent
 
-    def restore_radar(self) -> bool:
+    def _restore_flag_cmd(self, flag_attr: str, cmd_bytes: bytes) -> bool:
         failed_sock: socket.socket | None = None
         with self._send_lock:
             sock = self._sock
-            if self._radar_hidden and sock:
+            if getattr(self, flag_attr) and sock:
                 try:
-                    sock.sendall(b"cl_drawhud_force_radar 0\n")
-                    self._radar_hidden = False
+                    sock.sendall(cmd_bytes)
+                    setattr(self, flag_attr, False)
                     return True
                 except OSError:
                     failed_sock = sock
         if failed_sock is not None:
             self._invalidate_socket(failed_sock)
         return False
+
+    def restore_radar(self) -> bool:
+        return self._restore_flag_cmd("_radar_hidden", b"cl_drawhud_force_radar 0\n")
 
     def set_voice_indices(self, lo: int, hi: int) -> bool:
         lo_i = int(lo)
@@ -180,19 +183,7 @@ class NetconWorker(threading.Thread):
         return sent
 
     def restore_voice(self) -> bool:
-        failed_sock: socket.socket | None = None
-        with self._send_lock:
-            sock = self._sock
-            if self._voice_modified and sock:
-                try:
-                    sock.sendall(b"tv_listen_voice_indices 0; tv_listen_voice_indices_h 0\n")
-                    self._voice_modified = False
-                    return True
-                except OSError:
-                    failed_sock = sock
-        if failed_sock is not None:
-            self._invalidate_socket(failed_sock)
-        return False
+        return self._restore_flag_cmd("_voice_modified", b"tv_listen_voice_indices 0; tv_listen_voice_indices_h 0\n")
 
     def stop_and_restore(self):
         self.stop_flag = True

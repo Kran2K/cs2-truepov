@@ -35,6 +35,52 @@ _PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,64}$")
 _DEMO_SUFFIXES = (".dem", ".dem.zst", ".zip")
 _MAX_RELEASE_RESPONSE_BYTES = 256 * 1024
 
+API_ROUTES: tuple[str, ...] = (
+    "/status",
+    "/events",
+    "/settings",
+    "/settings/reset_layout",
+    "/settings/reset",
+    "/demo/rounds",
+    "/demo/kills",
+    "/presets",
+    "/presets/{name}/apply",
+    "/presets/{name}",
+    "/control",
+    "/openapi.yaml",
+)
+
+CONTROL_ACTIONS: tuple[str, ...] = (
+    "load",
+    "watch",
+    "lock_player",
+    "spec_player",
+    "jump_round",
+    "jump_kill",
+    "jump_death",
+    "jump_tick",
+    "pause",
+    "resume",
+    "timescale",
+    "set_enemies",
+    "toggle_enemies",
+    "set_edit_mode",
+    "toggle_edit_mode",
+    "voice",
+    "cancel_skip",
+    "skip_now",
+    "reset_layout",
+    "reset_settings",
+    "apply_preset",
+    "netcon",
+    "disconnect",
+    "quit_cs2",
+    "focus",
+    "restore",
+    "minimize",
+    "quit",
+)
+
 GSI_CFG_CONTENT = f""""CS2 TruePOV Radar Integration"
 {{
     "uri" "http://127.0.0.1:{LOCAL_HTTP_PORT}"

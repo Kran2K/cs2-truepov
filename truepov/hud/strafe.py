@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -15,11 +13,9 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 
-from truepov.config import ACCURATE_SPEED_RATIO, KEY_A, KEY_D, STRAFE_WIDTH_MAX, STRAFE_WIDTH_MIN, VK_TAB
-from truepov.hud.base import _DraggableHudOverlay, draw_mini_kill_skull
-from truepov.i18n import hud_font_families, t
-from truepov.models import lerp
-from truepov.win32 import user32
+from truepov.config import ACCURATE_SPEED_RATIO, KEY_A, KEY_D, STRAFE_WIDTH_MAX, STRAFE_WIDTH_MIN
+from truepov.hud.base import _DraggableHudOverlay, draw_mini_kill_skull, measure_hud_text
+from truepov.i18n import t
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -569,15 +565,10 @@ class StrafeOverlay(_DraggableHudOverlay):
 
         chosen = None
         for items, font_px, icon_gap, item_gap, tier_min_left in tiers:
-            f = QFont()
-            f.setFamilies(hud_font_families())
-            f.setWeight(QFont.Normal)
-            f.setPixelSize(max(7, int(round(font_px * s))))
-            fm = QFontMetricsF(f)
             measured = []
             total_w = 0.0
             for idx, (kind, label, icon_w) in enumerate(items):
-                tw = fm.horizontalAdvance(label) / max(0.01, s)
+                tw = measure_hud_text(label, font_px, QFont.Normal, s)
                 measured.append((kind, label, icon_w, tw))
                 total_w += icon_w + icon_gap + tw
                 if idx + 1 < len(items):
@@ -648,8 +639,7 @@ class StrafeOverlay(_DraggableHudOverlay):
         return left_x
 
     def paintEvent(self, event):
-        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.edit_mode:
+        if self._is_tab_hidden():
             return
 
         painter = QPainter(self)

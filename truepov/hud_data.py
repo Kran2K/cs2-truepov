@@ -877,7 +877,7 @@ class HudDataMixin:
             if p_idx in state_by_idx:
                 p_team, is_alive, p_color = state_by_idx[p_idx]
             else:
-                pl = next((p for p in self.players if int(p.get("idx", -1)) == p_idx), None)
+                pl = self._player_by_idx(p_idx)
                 p_team = int(pl.get("init_team", 0)) if pl else 0
                 is_alive = False
                 p_color = "gray"

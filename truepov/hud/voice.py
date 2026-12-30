@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
-from truepov.config import VK_TAB, VOICE_MAX_ROWS, VOICE_PLAYER_RGB
+from truepov.config import VOICE_MAX_ROWS, VOICE_PLAYER_RGB
 from truepov.hud.base import _DraggableHudOverlay
 from truepov.i18n import hud_font_families, t
 from truepov.models import VoiceSpeaker, lerp
-from truepov.settings_controls import HUD_TEAM_COLORS, VOICE_PLAYER_COLORS
-from truepov.win32 import user32
+from truepov.settings_controls import HUD_TEAM_COLORS
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -180,8 +179,7 @@ class VoiceOverlay(_DraggableHudOverlay):
             painter.drawLine(QPointF(tx, y + size * 0.72), QPointF(tx, y + size * 0.83))
 
     def paintEvent(self, event):
-        tab_held = bool(self.overlay._cs2_foreground and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
-        if tab_held and not self.overlay.edit_mode:
+        if self._is_tab_hidden():
             return
 
         speakers = self.active_speakers
