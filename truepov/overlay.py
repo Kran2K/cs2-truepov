@@ -63,10 +63,7 @@ from truepov.i18n import (
     set_language,
     unregister_language_listener,
 )
-from truepov.hud_widgets import (
-    HUD_COLOR_BY_ID,
-    HUD_PLAYER_COLORS,
-    HUD_TEAM_COLORS,
+from truepov.hud import (
     KeystrokeOverlay,
     SkipBannerOverlay,
     StrafeOverlay,
@@ -74,6 +71,11 @@ from truepov.hud_widgets import (
     UtilityHitOverlay,
     VoiceOverlay,
     _DraggableHudOverlay,
+)
+from truepov.settings_controls import (
+    HUD_COLOR_BY_ID,
+    HUD_PLAYER_COLORS,
+    HUD_TEAM_COLORS,
 )
 from truepov.lock_engine import PlayerLockMixin
 from truepov.models import (

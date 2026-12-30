@@ -10,17 +10,17 @@ from unittest import mock
 from tools.demo_extractor import sanitize_map_name
 from tools.truepov_client import TruePOVClient
 from tools.web_overlay_server import WebOverlayServer
-from truepov_overlay import (
+from truepov.config import (
     DEFAULT_OVERLAY_CFG,
     STEAMID64_BASE,
-    SyncState,
-    TruePovOverlay,
     _sanitize_map_name,
     _steamid64_to_accountid,
     normalize_overlay_cfg,
-    start_local_http_server,
     validate_overlay_cfg_updates,
 )
+from truepov.http_server import start_local_http_server
+from truepov.models import SyncState
+from truepov.overlay import TruePovOverlay
 
 
 class SecurityHardeningTests(unittest.TestCase):
@@ -202,8 +202,8 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertEqual(win.cfg["extra_args"], "")
 
         # Unchanged extra_args in preset applies when allow_extra_args is false
-        with mock.patch("truepov_launcher.load_overlay_cfg_file", return_value=dict(DEFAULT_OVERLAY_CFG)), \
-             mock.patch("truepov_launcher.save_overlay_cfg_file") as save_ov:
+        with mock.patch("truepov.launcher_api.load_overlay_cfg_file", return_value=dict(DEFAULT_OVERLAY_CFG)), \
+             mock.patch("truepov.launcher_api.save_overlay_cfg_file") as save_ov:
             code, body = win._apply_settings_payload(
                 {"launcher": {"insecure": True, "extra_args": ""}, "overlay": {"radar_scale": 0.5}},
                 allow_unchanged_extra_args=True,
@@ -221,8 +221,8 @@ class SecurityHardeningTests(unittest.TestCase):
 
         # When allow_extra_args is enabled manually, extra_args update succeeds
         win._allow_extra_args = True
-        with mock.patch("truepov_launcher.load_overlay_cfg_file", return_value=dict(DEFAULT_OVERLAY_CFG)), \
-             mock.patch("truepov_launcher.save_overlay_cfg_file"):
+        with mock.patch("truepov.launcher_api.load_overlay_cfg_file", return_value=dict(DEFAULT_OVERLAY_CFG)), \
+             mock.patch("truepov.launcher_api.save_overlay_cfg_file"):
             code, body = win._apply_settings_payload({"extra_args": "-novid -w 1920"})
             self.assertEqual(code, 200)
             self.assertEqual(win.cfg["extra_args"], "-novid -w 1920")

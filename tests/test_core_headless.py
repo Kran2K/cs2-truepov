@@ -261,16 +261,10 @@ assert spec["openapi"] == "3.0.3"
         if sys.platform != "win32":
             return
         import truepov_overlay as shim
-        from truepov import overlay, win32
+        from truepov import overlay
 
         self.assertIs(shim.TruePovOverlay, overlay.TruePovOverlay)
-        self.assertIs(shim.SyncState, models.SyncState)
-        self.assertIs(shim.NetconWorker, netcon.NetconWorker)
-        self.assertIs(shim.LocalHttpHandler, http_server.LocalHttpHandler)
-        self.assertIs(shim.EventBroadcaster, http_server.EventBroadcaster)
-        self.assertIs(shim.user32, win32.user32)
-        self.assertIs(shim.lerp, models.lerp)
-        self.assertIs(shim.lerp_angle, models.lerp_angle)
+        self.assertIs(shim.main, overlay.main)
 
     def test_i18n_catalogs_and_localization_helpers(self):
         import string
@@ -296,7 +290,7 @@ assert spec["openapi"] == "3.0.3"
         t_call_re = re.compile(r"""\bt\(\s*["']([a-zA-Z0-9_.]+)["']""")
         py_sources = (
             [ROOT_DIR / "truepov_launcher.py", ROOT_DIR / "truepov_overlay.py"]
-            + sorted((ROOT_DIR / "truepov").glob("*.py"))
+            + sorted((ROOT_DIR / "truepov").rglob("*.py"))
             + sorted((ROOT_DIR / "tools").glob("*.py"))
         )
         for src in py_sources:
@@ -358,7 +352,7 @@ assert spec["openapi"] == "3.0.3"
 
     def test_no_undefined_names_across_repository(self):
         py_files = (
-            sorted((ROOT_DIR / "truepov").glob("*.py"))
+            sorted((ROOT_DIR / "truepov").rglob("*.py"))
             + sorted((ROOT_DIR / "tools").glob("*.py"))
             + [ROOT_DIR / "truepov_overlay.py", ROOT_DIR / "truepov_launcher.py"]
         )

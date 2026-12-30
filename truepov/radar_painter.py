@@ -25,7 +25,7 @@ from truepov.config import (
     POV_CONE_FOV_DEG,
     Q_DECAY_SEC,
 )
-from truepov.hud_widgets import CS_COLORS
+from truepov.settings_controls import CS_COLORS
 from truepov.i18n import hud_font_families, t, ui_font_families
 from truepov.models import P_ALIVE, P_COLOR, P_IDX, P_LIFE_STATE, P_SPOTTED, P_TEAM
 

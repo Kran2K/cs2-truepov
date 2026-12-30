@@ -13,11 +13,11 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 import truepov_launcher as tl
-import truepov_overlay as to
 from tools import web_overlay_server as wos
-from truepov.config import load_overlay_cfg_file
+from truepov.config import DEFAULT_OVERLAY_CFG, load_overlay_cfg_file
 from truepov.i18n import get_language, set_language, t
 from truepov.models import SyncState
+from truepov.overlay import TruePovOverlay, load_preview_overlay_assets
 from truepov.ui_theme import DarkCheckBox
 
 
@@ -94,7 +94,7 @@ class UiBehaviorTests(unittest.TestCase):
                 win.close()
 
     def test_settings_window_interactions_and_states(self):
-        data, pm, lpm = to.load_preview_overlay_assets()
+        data, pm, lpm = load_preview_overlay_assets()
         sync = SyncState()
         netcon = mock.Mock()
         netcon.is_connected.return_value = False
@@ -110,7 +110,7 @@ class UiBehaviorTests(unittest.TestCase):
             mock.patch("truepov.overlay.start_web_overlay_server", return_value=None),
             mock.patch("truepov.overlay.save_overlay_cfg_file"),
         ):
-            ov = to.TruePovOverlay(data, pm, lpm, sync, netcon, web_overlay_server=mock_web)
+            ov = TruePovOverlay(data, pm, lpm, sync, netcon, web_overlay_server=mock_web)
             try:
                 sw = ov.settings_win
                 self.assertEqual(sw._body_wrap.objectName(), "settingsBodyWrap")
@@ -195,7 +195,7 @@ class UiBehaviorTests(unittest.TestCase):
                 mock.patch("truepov.overlay.save_overlay_cfg_file"),
             ):
                 win = tl.LauncherWindow()
-                data, pm, lpm = to.load_preview_overlay_assets()
+                data, pm, lpm = load_preview_overlay_assets()
                 sync = SyncState()
                 netcon = mock.Mock()
                 netcon.is_connected.return_value = False
@@ -206,7 +206,7 @@ class UiBehaviorTests(unittest.TestCase):
                 mock_web.url = "http://127.0.0.1:8767"
                 mock_web.client_count.return_value = 0
                 mock_web.has_clients.return_value = False
-                ov = to.TruePovOverlay(
+                ov = TruePovOverlay(
                     data,
                     pm,
                     lpm,
@@ -338,7 +338,7 @@ class UiBehaviorTests(unittest.TestCase):
                     ov.cfg["hud_alpha"] = 0.25
                     with mock.patch("truepov.overlay.start_web_overlay_server", return_value=None):
                         ov.reset_all_settings()
-                    self.assertAlmostEqual(ov.cfg["hud_alpha"], to.DEFAULT_OVERLAY_CFG["hud_alpha"], places=2)
+                    self.assertAlmostEqual(ov.cfg["hud_alpha"], DEFAULT_OVERLAY_CFG["hud_alpha"], places=2)
                     self.assertEqual(ov.cfg["web_overlay_port"], 8771)
 
                     # VoiceOverlay clamps horizontally and vertically inside cs2_rect

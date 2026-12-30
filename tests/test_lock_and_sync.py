@@ -6,16 +6,10 @@ import unittest
 from collections import deque
 from unittest import mock
 
-from truepov_overlay import (
-    DEFAULT_OVERLAY_CFG,
-    DeathSkip,
-    FinalRoundPause,
-    LocalHttpHandler,
-    LockRoundEntry,
-    STEAMID64_BASE,
-    SyncState,
-    TruePovOverlay,
-)
+from truepov.config import DEFAULT_OVERLAY_CFG, STEAMID64_BASE
+from truepov.http_server import LocalHttpHandler
+from truepov.models import DeathSkip, FinalRoundPause, LockRoundEntry, SyncState
+from truepov.overlay import TruePovOverlay
 
 
 def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:

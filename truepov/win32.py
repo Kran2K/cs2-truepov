@@ -6,6 +6,7 @@ import faulthandler
 import gc
 import os
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -394,3 +395,66 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
 
     _cached_cs2_hwnd = target_hwnd
     return _client_rect_on_screen(target_hwnd)
+
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+kernel32.Process32FirstW.restype = wintypes.BOOL
+kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+kernel32.Process32NextW.restype = wintypes.BOOL
+
+
+def _is_cs2_running() -> bool:
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return False
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return False
+        while True:
+            if entry.szExeFile.lower() == "cs2.exe":
+                return True
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                break
+        return False
+    finally:
+        kernel32.CloseHandle(snap)
+
+
+_cs2_running_cache_lock = threading.Lock()
+_cs2_running_cache_val = False
+_cs2_running_cache_ts = 0.0
+
+
+def _is_cs2_running_cached(ttl: float = 1.0) -> bool:
+    global _cs2_running_cache_val, _cs2_running_cache_ts
+    now = time.monotonic()
+    with _cs2_running_cache_lock:
+        if now - _cs2_running_cache_ts < ttl:
+            return _cs2_running_cache_val
+    running = _is_cs2_running()
+    with _cs2_running_cache_lock:
+        _cs2_running_cache_val = running
+        _cs2_running_cache_ts = now
+    return running

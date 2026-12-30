@@ -3,9 +3,10 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-import truepov_overlay
 from tests.test_lock_and_sync import _make_stub_overlay
 from tools import demo_extractor, web_overlay_server
+from truepov.config import resolve_player_record
+from truepov.models import DeathSkip, FinalRoundPause, HalftimeSkip, SaveSkip
 
 
 class TypedModelsAndExtractionTests(unittest.TestCase):
@@ -13,26 +14,26 @@ class TypedModelsAndExtractionTests(unittest.TestCase):
         ov = _make_stub_overlay(netcon_ok=True)
         self.assertIsNone(ov.cancel_active_skip())
 
-        ov.skip_banner_overlay.active_skip = truepov_overlay.DeathSkip(
+        ov.skip_banner_overlay.active_skip = DeathSkip(
             1, 1200, 0.5, 1.5, 3.0, "Next Round", (0, 500), 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "death_skip")
         self.assertIn((0, 500), ov._lock_cancelled_death_skips)
         self.assertIsNone(ov.skip_banner_overlay.active_skip)
 
-        ov.skip_banner_overlay.active_skip = truepov_overlay.SaveSkip(
+        ov.skip_banner_overlay.active_skip = SaveSkip(
             1, 1200, 0.2, 2.0, 3.0, "enemy_save_skip", "Skip to Next Round", (0, 700), 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "enemy_save_skip")
         self.assertIn((0, 700), ov._lock_cancelled_save_skips)
 
-        ov.skip_banner_overlay.active_skip = truepov_overlay.HalftimeSkip(
+        ov.skip_banner_overlay.active_skip = HalftimeSkip(
             1, 1200, 0.4, 1.2, 3.0, "Skip to Next Round", (0, 1020), 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "halftime_skip")
         self.assertIn(0, ov._cancelled_halftime_skips)
 
-        ov.skip_banner_overlay.active_skip = truepov_overlay.FinalRoundPause(
+        ov.skip_banner_overlay.active_skip = FinalRoundPause(
             1, 1600, 0.5, 1.5, 3.0, "Pausing Demo", 1.0
         )
         self.assertEqual(ov.cancel_active_skip(), "match_end_pause")
@@ -66,11 +67,11 @@ class TypedModelsAndExtractionTests(unittest.TestCase):
             {"idx": 1, "steamid": "76561198000000002", "name": "AlphaTwo"},
             {"idx": 2, "steamid": "76561198000000003", "name": "Bravo"},
         ]
-        self.assertEqual(truepov_overlay.resolve_player_record(players, "76561198000000002")["idx"], 1)
-        self.assertEqual(truepov_overlay.resolve_player_record(players, "alphaone")["idx"], 0)
-        self.assertEqual(truepov_overlay.resolve_player_record(players, "rav")["idx"], 2)
-        self.assertIsNone(truepov_overlay.resolve_player_record(players, "alpha"))
-        self.assertIsNone(truepov_overlay.resolve_player_record(players, "missing"))
+        self.assertEqual(resolve_player_record(players, "76561198000000002")["idx"], 1)
+        self.assertEqual(resolve_player_record(players, "alphaone")["idx"], 0)
+        self.assertEqual(resolve_player_record(players, "rav")["idx"], 2)
+        self.assertIsNone(resolve_player_record(players, "alpha"))
+        self.assertIsNone(resolve_player_record(players, "missing"))
 
     def test_extract_tick_streams_monotonic_equals_non_monotonic(self):
         sid = "76561198000000010"

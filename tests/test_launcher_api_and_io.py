@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 import truepov_launcher
-import truepov_overlay
 from tools import demo_extractor
+from truepov import config as tp_config, http_server as tp_http, launcher_api as tp_api, models as tp_models, win32 as tp_win32
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -71,13 +71,13 @@ class LauncherApiAndIoTests(unittest.TestCase):
     def test_atomic_write_text_replaces_cleanly_and_cleans_tmp_on_error(self):
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / "cfg.json"
-            truepov_overlay.atomic_write_text(target, '{"v": 1}')
+            tp_config.atomic_write_text(target, '{"v": 1}')
             self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 1}')
             self.assertEqual(list(Path(td).glob("*.tmp")), [])
 
             with mock.patch("os.replace", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
-                    truepov_overlay.atomic_write_text(target, '{"v": 2}')
+                    tp_config.atomic_write_text(target, '{"v": 2}')
 
             self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 1}')
             self.assertEqual(list(Path(td).glob("*.tmp")), [])
@@ -228,13 +228,13 @@ class LauncherApiAndIoTests(unittest.TestCase):
                 self.assertTrue(fake_proc.waited)
 
     def test_win32_monitor_ctypes_signatures_declared(self):
-        self.assertIsNotNone(truepov_overlay.user32.MonitorFromWindow.argtypes)
-        self.assertEqual(len(truepov_overlay.user32.MonitorFromWindow.argtypes), 2)
-        self.assertIsNotNone(truepov_overlay.user32.GetMonitorInfoW.argtypes)
-        self.assertEqual(len(truepov_overlay.user32.GetMonitorInfoW.argtypes), 2)
+        self.assertIsNotNone(tp_win32.user32.MonitorFromWindow.argtypes)
+        self.assertEqual(len(tp_win32.user32.MonitorFromWindow.argtypes), 2)
+        self.assertIsNotNone(tp_win32.user32.GetMonitorInfoW.argtypes)
+        self.assertEqual(len(tp_win32.user32.GetMonitorInfoW.argtypes), 2)
 
     def test_event_broadcaster_tracks_ever_subscribed(self):
-        bus = truepov_overlay.EventBroadcaster()
+        bus = tp_http.EventBroadcaster()
         self.assertFalse(bus.has_subscribers())
         self.assertFalse(bus.has_ever_subscribed())
         bus.add_subscriber()
@@ -262,7 +262,7 @@ class LauncherApiAndIoTests(unittest.TestCase):
         ov._last_jump_status = "disconnected"
         code, body = lw._ctl_jump_round(win, "jump_round", {"delta": 1})
         self.assertEqual(code, 409)
-        self.assertEqual(body["error"], truepov_launcher._NETCON_DISCONNECTED_MSG)
+        self.assertEqual(body["error"], tp_api._NETCON_DISCONNECTED_MSG)
 
         ov._last_jump_status = "at_first"
         code, body = lw._ctl_jump_round(win, "jump_round", {"delta": -1})
@@ -277,12 +277,12 @@ class LauncherApiAndIoTests(unittest.TestCase):
         ov._last_jump_status = "disconnected"
         code, body = lw._ctl_jump_kill(win, "jump_kill", {"delta": 1})
         self.assertEqual(code, 409)
-        self.assertEqual(body["error"], truepov_launcher._NETCON_DISCONNECTED_MSG)
+        self.assertEqual(body["error"], tp_api._NETCON_DISCONNECTED_MSG)
 
         ov.jump_locked_to_ok = False
         code, body = lw._ctl_jump_tick(win, "jump_tick", {"tick": 500})
         self.assertEqual(code, 409)
-        self.assertEqual(body["error"], truepov_launcher._NETCON_DISCONNECTED_MSG)
+        self.assertEqual(body["error"], tp_api._NETCON_DISCONNECTED_MSG)
         self.assertEqual(ov.manual_seeks, [])
 
         ov.jump_locked_to_ok = True
@@ -293,13 +293,13 @@ class LauncherApiAndIoTests(unittest.TestCase):
         code, body = lw._ctl_skip_now(win, "skip_now", {})
         self.assertEqual((code, body), (200, {"ok": True, "skipped": False}))
 
-        ov.skip_banner_overlay.active_skip = truepov_overlay.DeathSkip(
+        ov.skip_banner_overlay.active_skip = tp_models.DeathSkip(
             2, 1000, 0.5, 3.0, 5.0, "Next Round", (1, 900), 1.0
         )
         ov.skip_death_wait_ok = False
         code, body = lw._ctl_skip_now(win, "skip_now", {})
         self.assertEqual(code, 409)
-        self.assertEqual(body["error"], truepov_launcher._NETCON_DISCONNECTED_MSG)
+        self.assertEqual(body["error"], tp_api._NETCON_DISCONNECTED_MSG)
 
         ov.skip_death_wait_ok = True
         code, body = lw._ctl_skip_now(win, "skip_now", {})

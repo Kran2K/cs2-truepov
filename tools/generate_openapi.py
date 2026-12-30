@@ -16,7 +16,7 @@ from tools import web_overlay_server as _web_overlay
 from truepov import config as _ov_cfg
 from truepov import i18n as _i18n
 
-LAUNCHER_PATH = ROOT_DIR / "truepov_launcher.py"
+LAUNCHER_PATH = ROOT_DIR / "truepov" / "launcher_api.py"
 HTTP_SERVER_PATH = ROOT_DIR / "truepov" / "http_server.py"
 OPENAPI_PATH = ROOT_DIR / "openapi.yaml"
 

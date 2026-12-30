@@ -11,10 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 import truepov_launcher as tl
-import truepov_overlay as tp
 from tools import demo_extractor as de
 from tools.web_overlay_server import start_web_overlay_server
-from truepov import config, http_server, models
+from truepov import config, http_server, models, overlay as tp_overlay
 
 
 class InputValidationTests(unittest.TestCase):
@@ -92,7 +91,7 @@ class InputValidationTests(unittest.TestCase):
         self.assertEqual(clean_swap["key_enemies"], "F8")
         self.assertEqual(clean_swap["key_settings"], "F7")
 
-        ov = tp.TruePovOverlay.__new__(tp.TruePovOverlay)
+        ov = tp_overlay.TruePovOverlay.__new__(tp_overlay.TruePovOverlay)
         ov.cfg = dict(config.DEFAULT_OVERLAY_CFG)
         _, ov_errs = ov.apply_settings({"key_enemies": "F8"})
         self.assertTrue(ov_errs)
@@ -275,7 +274,7 @@ class InputValidationTests(unittest.TestCase):
 
         # _reset_all_settings(include_launcher=True) must not wipe extra_args when _allow_extra_args=False
         win.overlay = None
-        with mock.patch("truepov_launcher.save_overlay_cfg_file"):
+        with mock.patch("truepov.launcher_api.save_overlay_cfg_file"):
             tl.LauncherWindow._reset_all_settings(win, include_launcher=True)
         self.assertTrue(win.cfg["insecure"])
         self.assertEqual(win.cfg["extra_args"], "-novid")
@@ -358,21 +357,20 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 from pathlib import Path
 import tempfile
-import truepov_overlay as tp
-from truepov import config as _cfg_mod, overlay as _ov_mod
+from truepov import config as _cfg_mod, models as _models_mod, netcon as _netcon_mod, overlay as _ov_mod, win32 as _win32_mod
 
-tp.user32.GetAsyncKeyState = lambda *_: 0
+_win32_mod.user32.GetAsyncKeyState = lambda *_: 0
 _ov_mod.load_overlay_cfg_file = lambda *a, **kw: _cfg_mod.load_overlay_cfg_file(
     Path(tempfile.gettempdir()) / "__truepov_test_nonexistent_overlay_cfg__.json"
 )
 
-class _OffscreenOverlay(tp.TruePovOverlay):
+class _OffscreenOverlay(_ov_mod.TruePovOverlay):
     def _register_hotkeys(self): pass
     def _unregister_hotkeys(self): pass
     def _apply_win32_styles(self, click_through: bool): pass
 
 app = QApplication.instance() or QApplication(sys.argv)
-data, pm, lpm = tp.load_preview_overlay_assets()
+data, pm, lpm = _ov_mod.load_preview_overlay_assets()
 # Populate rich demo fields to exercise all _init_demo_state code paths (bisect, shots, kills, voice, etc.)
 data["players"] = [
     {"idx": 0, "steamid": "76561198000000001", "name": "Alice", "init_team": 3, "voice_slot": 0, "ping": 25},
@@ -386,8 +384,8 @@ data["voice_intervals"] = [[[20, 40]], []]
 data["has_voice"] = True
 data["nade_throws"] = [[24, 0, "flash", 3]]
 
-sync = tp.SyncState()
-netcon = tp.NetconWorker(sync, auto_cvars=False)
+sync = _models_mod.SyncState()
+netcon = _netcon_mod.NetconWorker(sync, auto_cvars=False)
 ov = _OffscreenOverlay(data, pm, lpm, sync, netcon)
 ov.timer.stop()
 ov.resize(400, 440)
