@@ -61,7 +61,8 @@ class SyncEngineMixin:
             c4_round_floors: list[int] = []
             for ri, r in enumerate(self.rounds[:-1]):
                 next_r = self.rounds[ri + 1]
-                next_fe = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
+                raw_nfe = next_r.get("freeze_end_tick")
+                next_fe = int(raw_nfe) if (raw_nfe is not None and not isinstance(raw_nfe, bool)) else (int(next_r["start_tick"]) + 192)
                 raw_end = max(int(r["start_tick"]), int(r["end_tick"]) - 128)
                 hint_nrs = r.get("next_round_start_tick")
                 if hint_nrs is not None and raw_end < int(hint_nrs) < next_fe:
@@ -170,7 +171,9 @@ class SyncEngineMixin:
             fr = self.frames[fi]
             for p in fr[2]:
                 if p[P_IDX] == self.pov_idx and p[P_ALIVE] == 1:
-                    samples.append((float(fr[0]), float(p[P_X]), float(p[P_Y])))
+                    px_f, py_f = float(p[P_X]), float(p[P_Y])
+                    if math.isfinite(px_f) and math.isfinite(py_f):
+                        samples.append((float(fr[0]), px_f, py_f))
                     break
         if len(samples) < 2:
             return
@@ -320,7 +323,8 @@ class SyncEngineMixin:
                 return cand_i, cand_err
             cand_tick = self.frames[cand_i][0]
             for ri, r in enumerate(self.rounds):
-                fe = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
+                raw_fe = r.get("freeze_end_tick")
+                fe = int(raw_fe) if (raw_fe is not None and not isinstance(raw_fe, bool)) else (int(r["start_tick"]) + 192)
                 fs = (
                     int(self._round_next_starts[ri - 1])
                     if (ri > 0 and (ri - 1) < len(self._round_next_starts) and self._round_next_starts[ri - 1] is not None)
@@ -462,6 +466,7 @@ class SyncEngineMixin:
     def _update_last_seen_and_deaths(self, f_idx: int):
         if not self.frames:
             return
+        f_idx = max(0, min(len(self.frames) - 1, int(f_idx)))
         cur_tick = self.frames[f_idx][0]
         round_start_tick = self._current_round_start_tick(cur_tick)
         max_win = int(max(Q_DECAY_SEC, DEATH_X_DECAY_SEC) * self.tickrate)
@@ -527,6 +532,8 @@ class SyncEngineMixin:
                 t_i, _, p_states_i = self.frames[i]
                 if t_i < round_start_tick or cur_tick - t_i > c4_win:
                     break
+                if i >= len(self.c4_per_frame):
+                    continue
                 c4_f = self.c4_per_frame[i]
                 if c4_f is None:
                     break
@@ -577,7 +584,7 @@ class SyncEngineMixin:
         observed_sid: str = "",
     ):
         pos_updated = False
-        if pos_seq != self._last_pos_seq:
+        if gsi_live and pos_seq != self._last_pos_seq:
             self._last_pos_seq = pos_seq
             observed_idx = self.sid_to_idx.get(observed_sid) if observed_sid else self.pov_idx
             matched, match_err, used_others_only = self._match_tick_from_gsi(
@@ -602,7 +609,7 @@ class SyncEngineMixin:
                 is_fast_forward = 0.0 < tick_diff <= 160.0 and 0.0 < implied_rate <= 12.0
                 if 0.0 < tick_diff <= 32.0 or is_fast_forward:
                     self._is_playing = True
-                    if 0.02 <= dt_wall <= 0.5:
+                    if 0.02 <= dt_wall <= 0.5 and self.tickrate > 0.0:
                         est_rate = max(0.15, min(10.0, tick_diff / (self.tickrate * dt_wall)))
                         self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
                 elif tick_diff < -16.0 or tick_diff > 64.0:
@@ -623,7 +630,7 @@ class SyncEngineMixin:
             if 0.03 <= timer_wall_dt <= 1.0 and timer_delta_sec > 0.0:
                 est_rate = max(0.15, min(10.0, timer_delta_sec / timer_wall_dt))
                 self._playback_rate = 0.75 * self._playback_rate + 0.25 * est_rate
-            if not pos_updated and (now - self._pos_match_ts) >= 0.08:
+            if not pos_updated and timer_delta_sec > 0.0 and (now - self._pos_match_ts) >= 0.08:
                 max_tick = float(self._frame_ticks[-1]) if self._frame_ticks else self._anchor_tick
                 self._anchor_tick = min(max_tick, self._anchor_tick + min(32.0, timer_delta_sec * self.tickrate))
                 self._anchor_ts = now

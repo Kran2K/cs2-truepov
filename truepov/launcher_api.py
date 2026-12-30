@@ -6,7 +6,6 @@ import urllib.parse
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
 
 from tools.web_overlay_server import WEB_OVERLAY_PORT
 from truepov.config import (
@@ -83,23 +82,30 @@ class LauncherApiMixin:
         return (True, req["result"], req["error"])
 
     def _prepare_api_watch(self, payload: dict) -> tuple[int, dict] | dict:
-        raw_min = payload.get("minimize", False)
-        if not isinstance(raw_min, bool):
+        if "minimize" in payload and not isinstance(payload.get("minimize"), bool):
             return _api_error(400, "'minimize' must be a boolean")
-        minimize = raw_min
+        has_min = "minimize" in payload
+        minimize = bool(payload.get("minimize", False))
         lock_q = str(payload.get("lock_player") or "").strip() or None
         if self.drop_banner._parsing:
-            self._pending_remote_watch = self._make_pending_watch(lock_q, minimize)
+            prev = self._pending_remote_watch or {}
+            merged_lock = lock_q if lock_q is not None else prev.get("lock_player")
+            merged_min = minimize if has_min else bool(prev.get("minimize", False))
+            self._pending_remote_watch = self._make_pending_watch(merged_lock, merged_min)
             return (200, {"ok": True, "action": "watch", "queued": True})
         if self._ready_assets is None or self._ready_raw_dem is None:
             return _api_error(409, _NO_DEMO_MSG)
-        if lock_q:
-            ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": lock_q})
-            if not ok_lock:
-                return _api_error(404, err_lock)
+        if lock_q and _resolve_demo_player(self._ready_assets[0], lock_q) is None:
+            return _api_error(404, f"Player not found: {lock_q}")
         stage, err = self._prepare_watch_stage()
         if stage is None:
             return _api_error(409, err)
+        if lock_q:
+            ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": lock_q})
+            if not ok_lock:
+                self._watch_in_progress = False
+                self.watch_btn.setEnabled(self._ready_assets is not None)
+                return _api_error(404, err_lock)
         if minimize:
             self.showMinimized()
         return stage
@@ -124,15 +130,21 @@ class LauncherApiMixin:
                 return prep
             stage = prep
             assert isinstance(stage, dict)
-            ok_stage, detail = self._execute_watch_stage(
-                stage["raw_dem"],
-                stage["cs2_dir"],
-                stage["radar_on"],
-                stage["insecure"],
-                stage["extra_args"],
-            )
             gen = stage["gen"]
-            self._call_on_ui(lambda: self._on_watch_finished(gen, ok_stage, detail))
+            try:
+                ok_stage, detail = self._execute_watch_stage(
+                    stage["raw_dem"],
+                    stage["cs2_dir"],
+                    stage["radar_on"],
+                    stage["insecure"],
+                    stage["extra_args"],
+                    expected_gen=gen,
+                )
+            except Exception as e:
+                ok_stage, detail = (False, f"Launch failed: {e}")
+            _, applied, _ = self._call_on_ui(lambda: self._on_watch_finished(gen, ok_stage, detail))
+            if applied is False:
+                return _api_error(409, "Watch cancelled")
             if not ok_stage:
                 return _api_error(409, detail)
             return (200, {"ok": True, "action": "watch", "mode": detail})
@@ -150,6 +162,9 @@ class LauncherApiMixin:
 
     def _on_api_request(self, req: dict):
         try:
+            if self._closing:
+                req["result"] = (503, {"ok": False, "error": "Launcher is closing"})
+                return
             req["result"] = req["fn"]()
         except Exception as e:
             req["error"] = e
@@ -678,6 +693,7 @@ class LauncherApiMixin:
                     cur = self._current_settings_payload()
                     launcher_entry: dict[str, object] = {
                         "insecure": bool(cur["launcher"].get("insecure", True)),
+                        "language": str(cur["launcher"].get("language", "en")),
                     }
                     if self._allow_extra_args:
                         launcher_entry["extra_args"] = str(cur["launcher"].get("extra_args", ""))
@@ -686,7 +702,10 @@ class LauncherApiMixin:
                         "overlay": dict(cur["overlay"]),
                     }
                 else:
-                    clean_launcher, clean_overlay, err = self._validate_settings_payload(raw_settings)
+                    cur_ov_cfg = self.overlay.cfg if self.overlay is not None else load_overlay_cfg_file()
+                    clean_launcher, clean_overlay, err = self._validate_settings_payload(
+                        raw_settings, current_overlay_cfg=cur_ov_cfg
+                    )
                     if err is not None:
                         return err
                     if "extra_args" in clean_launcher and not self._allow_extra_args:
@@ -845,8 +864,11 @@ class LauncherApiMixin:
             prep["radar_on"],
             prep["insecure"],
             prep["extra_args"],
+            expected_gen=prep["gen"],
         )
-        self._on_watch_finished(prep["gen"], ok, detail)
+        applied = self._on_watch_finished(prep["gen"], ok, detail)
+        if applied is False:
+            return _api_error(409, "Watch cancelled")
         if not ok:
             return _api_error(409, detail)
         return (200, {"ok": True, "action": "watch", "mode": detail})
@@ -871,7 +893,7 @@ class LauncherApiMixin:
             return raw
         if isinstance(raw, str):
             s = raw.strip()
-            if s and (s.isascii() and (s.isdigit() or (s[0] in ("+", "-") and s[1:].isdigit()))):
+            if s and len(s) <= 20 and (s.isascii() and (s.isdigit() or (s[0] in ("+", "-") and s[1:].isdigit()))):
                 return int(s)
         return None
 
@@ -988,7 +1010,11 @@ class LauncherApiMixin:
             return _api_error(400, "'tick' must be >= 1")
         if not self.overlay._jump_locked_to(tick):
             return _api_error(409, _NETCON_DISCONNECTED_MSG)
+        self.overlay._lock_last_kill_idx = None
+        self.overlay._lock_last_death_idx = None
         self.overlay._on_manual_seek(tick)
+        if hasattr(self.overlay, "settings_win"):
+            self.overlay.settings_win.refresh_info()
         return (200, {"ok": True, "tick": tick})
 
     def _ctl_pause_resume(self, action: str, payload: dict) -> tuple[int, dict]:
@@ -1020,10 +1046,11 @@ class LauncherApiMixin:
             return _api_error(400, "'value' must be a finite number")
         if not math.isfinite(val):
             return _api_error(400, "'value' must be a finite number")
-        clamped = max(0.1, min(10.0, val))
-        if not self.netcon.send_cmd(f"demo_timescale {clamped:g}"):
+        if val < 0.1 or val > 10.0:
+            return _api_error(400, "'value' must be between 0.1 and 10.0")
+        if not self.netcon.send_cmd(f"demo_timescale {val:g}"):
             return _api_error(409, _NETCON_DISCONNECTED_MSG)
-        return (200, {"ok": True, "value": clamped})
+        return (200, {"ok": True, "value": val})
 
     def _ctl_enemies(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_settings_overlay()

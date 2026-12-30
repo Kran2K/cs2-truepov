@@ -40,6 +40,7 @@ from tools.demo_extractor import cancel_all_c4_extractors, find_cs2_dir
 from tools.web_overlay_server import WEB_OVERLAY_PORT, start_web_overlay_server
 from truepov.config import (
     LOCAL_HTTP_PORT,
+    _coerce_bool,
     atomic_write_text,
     get_app_dir,
     load_overlay_cfg_file,
@@ -410,14 +411,16 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self._allow_extra_args = False
         if LAUNCHER_CFG_PATH.exists():
             try:
-                loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8"))
+                loaded = json.loads(LAUNCHER_CFG_PATH.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
-                    self.cfg["insecure"] = bool(loaded.get("insecure", True))
-                    self.cfg["extra_args"] = str(loaded.get("extra_args", ""))
-                    self.cfg["last_demo_dir"] = str(loaded.get("last_demo_dir", ""))
+                    self.cfg["insecure"] = _coerce_bool(loaded.get("insecure", True), True)
+                    raw_extra = loaded.get("extra_args", "")
+                    self.cfg["extra_args"] = raw_extra if isinstance(raw_extra, str) else ""
+                    raw_dir = loaded.get("last_demo_dir", "")
+                    self.cfg["last_demo_dir"] = raw_dir if isinstance(raw_dir, str) else ""
                     self.cfg["language"] = normalize_language(loaded.get("language", DEFAULT_LANGUAGE))
-                    self._allow_raw_netcon = bool(loaded.get("allow_raw_netcon", False))
-                    self._allow_extra_args = bool(loaded.get("allow_extra_args", False))
+                    self._allow_raw_netcon = loaded.get("allow_raw_netcon") is True
+                    self._allow_extra_args = loaded.get("allow_extra_args") is True
             except (OSError, ValueError):
                 pass
         set_language(str(self.cfg["language"]))
@@ -653,6 +656,8 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         if self.overlay is not None:
             self.overlay.web_overlay_server = new_srv
             self.overlay._web_overlay_last_vmask = 0
+            self.overlay._web_overlay_next_push_ts = 0.0
+            self.overlay._radar_web_captured_rgba = None
             self.overlay._web_overlay_layer_sigs.clear()
         self._write_api_info()
         return True
@@ -820,6 +825,8 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
             for u in event.mimeData().urls():
+                if not u.isLocalFile():
+                    continue
                 p = Path(u.toLocalFile())
                 if p.is_file() and _is_demo_filename(p.name):
                     self.drop_banner.set_drag_active(True)
@@ -832,13 +839,13 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
     def dropEvent(self, event):
         self.drop_banner.set_drag_active(False)
         for u in event.mimeData().urls():
+            if not u.isLocalFile():
+                continue
             p = Path(u.toLocalFile())
             if p.is_file() and _is_demo_filename(p.name):
                 event.acceptProposedAction()
                 self.load_demo(p)
                 return
-        if event.mimeData().hasUrls():
-            self._set_status_key("launcher.status.unsupported_file", _WARN_COLOR)
 
     def _pick_file(self):
         start_dir = str(self.cfg.get("last_demo_dir", "") or "").strip()
@@ -853,8 +860,13 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
             start_dir,
             t("launcher.file_dialog_filter"),
         )
+        if self._closing:
+            return
         if path:
             p = Path(path)
+            if not _is_demo_filename(p.name):
+                self._set_status_key("launcher.status.unsupported_file", _WARN_COLOR)
+                return
             if p.parent.is_dir():
                 self._save_launcher_cfg("last_demo_dir", str(p.parent))
             self.load_demo(p)
@@ -951,14 +963,14 @@ def _forward_to_running_instance(
 
 
 def main():
-    configure_runtime_stability()
     cli = _parse_cli_args(sys.argv[1:])
-    demo_path = Path(cli.demo) if cli.demo else None
-    init_demo = (
-        demo_path
-        if demo_path is not None and demo_path.is_file() and _is_demo_filename(demo_path.name)
-        else None
-    )
+    init_demo: Path | None = None
+    if cli.demo:
+        demo_path = Path(cli.demo)
+        if not demo_path.is_file() or not _is_demo_filename(demo_path.name):
+            print(f"Invalid or missing demo file: {cli.demo}", file=sys.stderr)
+            sys.exit(2)
+        init_demo = demo_path
     if _forward_to_running_instance(
         init_demo,
         auto_watch=bool(cli.watch),
@@ -967,6 +979,7 @@ def main():
         preset=cli.preset,
     ):
         return
+    configure_runtime_stability()
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app_icon = _load_app_icon()
@@ -980,9 +993,7 @@ def main():
         start_minimized=bool(cli.minimize),
         initial_preset=cli.preset,
     )
-    if cli.minimize:
-        win.showMinimized()
-    else:
+    if not cli.minimize:
         win.show()
     sys.exit(app.exec())
 

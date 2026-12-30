@@ -87,7 +87,7 @@ class HudDataMixin:
         return max(16, int(round(sec * self.tickrate)))
 
     def _get_recent_shots(self, p_idx: int, cur_tick: int) -> list[tuple[float, int, int, int, int, int]]:
-        if p_idx < 0 or p_idx >= len(self.shots):
+        if p_idx < 0 or p_idx >= len(self.shots) or p_idx >= len(self._shot_ticks):
             return []
         p_shots = self.shots[p_idx]
         p_ticks = self._shot_ticks[p_idx]
@@ -214,7 +214,7 @@ class HudDataMixin:
     ) -> UtilityHitCard | None:
         tr = max(1.0, self.tickrate)
         events: list[tuple[int, int, float]] = []
-        if 0 <= p_idx < len(self.flash_hits) and self.flash_hits[p_idx]:
+        if 0 <= p_idx < len(self.flash_hits) and p_idx < len(self._flash_hit_ticks) and self.flash_hits[p_idx]:
             p_fh = self.flash_hits[p_idx]
             p_fht = self._flash_hit_ticks[p_idx]
             pos = bisect.bisect_right(p_fht, cur_tick) - 1
@@ -227,7 +227,7 @@ class HudDataMixin:
                 events.append((int(ev[0]), int(ev[1]), float(ev[2])))
                 i -= 1
             events.reverse()
-        elif 0 <= p_idx < len(self.flashes) and self.flashes[p_idx]:
+        elif 0 <= p_idx < len(self.flashes) and p_idx < len(self._flash_ticks) and self.flashes[p_idx]:
             p_fl = self.flashes[p_idx]
             p_ft = self._flash_ticks[p_idx]
             pos = bisect.bisect_right(p_ft, cur_tick) - 1
@@ -310,7 +310,7 @@ class HudDataMixin:
         max_span_sec: float | None = None,
         burning_win_sec: float = 0.0,
     ) -> UtilityHitCard | None:
-        if p_idx < 0 or p_idx >= len(hits_by_player):
+        if p_idx < 0 or p_idx >= len(hits_by_player) or p_idx >= len(ticks_by_player):
             return None
         evs = hits_by_player[p_idx]
         ticks = ticks_by_player[p_idx]
@@ -590,34 +590,38 @@ class HudDataMixin:
         if hasattr(self, "settings_win"):
             self.settings_win.refresh_voice_ui()
 
-    def set_voice_mode(self, mode: str):
+    def set_voice_mode(self, mode: str, *, save: bool = True):
         if mode not in VOICE_MODES:
             return
         self.cfg["voice_mode"] = mode
         if mode in ("team", "all"):
             self._voice_solo.clear()
-        self._save_cfg()
+        if save:
+            self._save_cfg()
         self._apply_voice_change(sync_edit=True)
 
-    def set_voice_hud_enabled(self, enabled: bool):
+    def set_voice_hud_enabled(self, enabled: bool, *, save: bool = True):
         self.cfg["voice_hud_enabled"] = bool(enabled)
-        self._save_cfg()
+        if save:
+            self._save_cfg()
         self.voice_overlay.sync_edit_mode(self.edit_mode)
         self._refresh_hud_overlays()
         if hasattr(self, "settings_win"):
             self.settings_win.refresh_voice_ui()
 
-    def set_voice_enemy_reaction(self, enabled: bool):
+    def set_voice_enemy_reaction(self, enabled: bool, *, save: bool = True):
         self.cfg["voice_enemy_reaction"] = bool(enabled)
-        self._save_cfg()
+        if save:
+            self._save_cfg()
         self._apply_voice_change()
         if self.edit_mode:
             self.voice_overlay.update()
 
-    def set_voice_enemy_reaction_sec(self, sec: int):
+    def set_voice_enemy_reaction_sec(self, sec: int, *, save: bool = True):
         clamped = max(VOICE_REACTION_SEC_MIN, min(VOICE_REACTION_SEC_MAX, int(sec)))
         self.cfg["voice_enemy_reaction_sec"] = clamped
-        self._save_cfg()
+        if save:
+            self._save_cfg()
         self._apply_voice_change()
 
     def toggle_voice_mute(self, p_idx: int):
@@ -655,22 +659,24 @@ class HudDataMixin:
         pl = self.resolve_player(player_query)
         if pl is None:
             return (None, "not_found")
-        if self._lock_enabled:
-            self.set_player_lock(False)
-            if hasattr(self, "settings_win"):
-                self.settings_win.refresh_state()
-        with self.sync_state.lock:
-            observer_slots = dict(self.sync_state.gsi_observer_slots)
-            p_names = dict(self.sync_state.gsi_player_names)
+        snap = self.sync_state.snapshot()
         cmd = self._build_spec_cmd_for(
             str(pl.get("steamid", "")),
             str(pl.get("name", "")),
-            observer_slots,
-            p_names,
+            snap.gsi_observer_slots,
+            snap.gsi_player_names,
             0,
         )
-        if not cmd or not self.netcon.send_cmd(cmd):
+        if not cmd:
             return (None, "disconnected")
+        was_locked = bool(self._lock_enabled)
+        full_cmd = f"spec_lock_to_accountid 0; {cmd}" if was_locked else cmd
+        if not self.netcon.send_cmd(full_cmd):
+            return (None, "disconnected")
+        if was_locked:
+            self.set_player_lock(False)
+            if hasattr(self, "settings_win"):
+                self.settings_win.refresh_state()
         self._set_pov_idx(int(pl["idx"]), sync_voice=True)
         self._refresh_hud_overlays(force=True)
         self.update()

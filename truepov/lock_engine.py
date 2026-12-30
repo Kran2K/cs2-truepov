@@ -59,6 +59,13 @@ from truepov.netcon import (
 )
 
 
+def _round_freeze_end_tick(r: dict) -> int:
+    raw_fe = r.get("freeze_end_tick")
+    if raw_fe is not None and not isinstance(raw_fe, bool):
+        return int(raw_fe)
+    return int(r.get("start_tick") or 0) + 192
+
+
 class PlayerLockMixin:
     @staticmethod
     def _sanitize_spec_name(name: str) -> str:
@@ -66,7 +73,14 @@ class PlayerLockMixin:
 
     @property
     def _lock_death_delay(self) -> float:
-        return float(self.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
+        try:
+            f = float(self.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT))
+            if not math.isfinite(f):
+                raise ValueError("non-finite")
+            raw = int(round(f))
+        except (TypeError, ValueError, OverflowError):
+            raw = PLAYER_LOCK_DEATH_DELAY_DEFAULT
+        return float(max(PLAYER_LOCK_DEATH_DELAY_MIN, min(PLAYER_LOCK_DEATH_DELAY_MAX, raw)))
 
     @_lock_death_delay.setter
     def _lock_death_delay(self, value: float) -> None:
@@ -74,7 +88,7 @@ class PlayerLockMixin:
             f = float(value)
             if not math.isfinite(f):
                 return
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         clamped = max(
             PLAYER_LOCK_DEATH_DELAY_MIN,
@@ -85,8 +99,11 @@ class PlayerLockMixin:
     @property
     def _lock_kill_lead(self) -> float:
         try:
-            raw = int(round(float(self.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT))))
-        except (TypeError, ValueError):
+            f = float(self.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT))
+            if not math.isfinite(f):
+                raise ValueError("non-finite")
+            raw = int(round(f))
+        except (TypeError, ValueError, OverflowError):
             raw = PLAYER_LOCK_KILL_LEAD_DEFAULT
         return float(max(PLAYER_LOCK_KILL_LEAD_MIN, min(PLAYER_LOCK_KILL_LEAD_MAX, raw)))
 
@@ -96,7 +113,7 @@ class PlayerLockMixin:
             f = float(value)
             if not math.isfinite(f):
                 return
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         self.cfg["player_lock_kill_lead"] = max(
             PLAYER_LOCK_KILL_LEAD_MIN,
@@ -106,8 +123,11 @@ class PlayerLockMixin:
     @property
     def _lock_death_lead(self) -> float:
         try:
-            raw = int(round(float(self.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT))))
-        except (TypeError, ValueError):
+            f = float(self.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT))
+            if not math.isfinite(f):
+                raise ValueError("non-finite")
+            raw = int(round(f))
+        except (TypeError, ValueError, OverflowError):
             raw = PLAYER_LOCK_DEATH_LEAD_DEFAULT
         return float(max(PLAYER_LOCK_DEATH_LEAD_MIN, min(PLAYER_LOCK_DEATH_LEAD_MAX, raw)))
 
@@ -117,7 +137,7 @@ class PlayerLockMixin:
             f = float(value)
             if not math.isfinite(f):
                 return
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         self.cfg["player_lock_death_lead"] = max(
             PLAYER_LOCK_DEATH_LEAD_MIN,
@@ -175,7 +195,7 @@ class PlayerLockMixin:
         r = self.rounds[ri]
         rf = self._round_facts[ri]
         tr = max(1.0, self.tickrate)
-        fe = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
+        fe = _round_freeze_end_tick(r)
         re_act = int(r["end_tick"]) - 128
         if re_act <= fe + int(20.0 * tr):
             return []
@@ -400,6 +420,7 @@ class PlayerLockMixin:
         self._lock_final_spec_attempt = 0
         self._lock_final_pause_cancelled = False
         self._lock_final_paused = False
+        self._lock_final_paused_ts = 0.0
         self._final_pause_shown_key = None
         self._final_pause_shown_ts = 0.0
         self._lock_target_idx = self.sid_to_idx.get(self._lock_target_sid) if self._lock_target_sid else None
@@ -533,7 +554,7 @@ class PlayerLockMixin:
             return self._lock_round_lead
         if ri < 0 or ri >= len(self.rounds):
             return float(PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC)
-        freeze_end = int(self.rounds[ri].get("freeze_end_tick", int(self.rounds[ri]["start_tick"]) + 192))
+        freeze_end = _round_freeze_end_tick(self.rounds[ri])
         return max(0.0, (freeze_end - self._round_entry_tick(ri)) / max(1.0, self.tickrate))
 
     def _jump_locked_to(
@@ -569,7 +590,7 @@ class PlayerLockMixin:
             self._last_jump_status = "disconnected"
             return False
         self._last_jump_status = "ok"
-        self._lock_pending_target_tick = target_tick
+        self._lock_pending_target_tick = tick_i
         self._lock_jump_sent_ts = now
         self._lock_jump_cooldown_until = now + 3.0
         self._lock_last_enforce_ts = 0.0
@@ -577,6 +598,7 @@ class PlayerLockMixin:
         self._lock_final_spec_attempt = 0
         self._lock_final_pause_cancelled = False
         self._lock_final_paused = False
+        self._lock_final_paused_ts = 0.0
         self._final_pause_shown_key = None
         return True
 
@@ -801,7 +823,7 @@ class PlayerLockMixin:
         want_enabled = bool(enabled)
         self._lock_target_sid = str(target_sid or "") if want_enabled else ""
         if death_delay_sec is not None:
-            self._lock_death_delay = float(death_delay_sec)
+            self._lock_death_delay = death_delay_sec
         if save_skip is not None:
             self._lock_save_skip = bool(save_skip)
         if enemy_save_skip is not None:
@@ -850,6 +872,12 @@ class PlayerLockMixin:
                 self.netcon.send_cmd("; ".join(cmds))
             elif prev_enabled:
                 self.netcon.send_cmd("spec_lock_to_accountid 0")
+                self._clear_skip_banner()
+                self._sync_voice_cvars(in_menu=self._last_voice_in_menu)
+                if hasattr(self, "keystroke_overlay"):
+                    self._refresh_hud_overlays(force=True)
+                if hasattr(self, "update"):
+                    self.update()
         elif self._lock_enabled and self._lock_target_idx is not None:
             self._refresh_hud_overlays(force=True)
             self.update()
@@ -989,7 +1017,8 @@ class PlayerLockMixin:
             self.skip_banner_overlay.active_skip = None
             if not self.edit_mode and self.skip_banner_overlay.isVisible():
                 self.skip_banner_overlay.hide()
-        self._hud_paint_sigs.pop("skip_banner_enabled", None)
+        if hasattr(self, "_hud_paint_sigs"):
+            self._hud_paint_sigs.pop("skip_banner_enabled", None)
 
     def _on_manual_seek(self, new_tick: int, *, clear_pending: bool = False):
         if clear_pending:
@@ -1002,16 +1031,13 @@ class PlayerLockMixin:
         self._final_pause_shown_key = None
         self._skip_cancel_active_id = None
         self._skip_cancel_prev_down.clear()
+        self._clear_skip_banner()
 
         cur_ri = self._find_lock_round_index(new_tick) if self._lock_rounds else -1
         delay_ticks = int(round(self._lock_death_delay * self.tickrate))
 
         # Reconcile death skip cancellations; guard against silent skip past deadline.
-        new_cancelled_death: set[tuple[int, int]] = {
-            (ri, dt)
-            for ri, dt in self._lock_cancelled_death_skips
-            if ri == cur_ri and new_tick >= dt + delay_ticks
-        }
+        new_cancelled_death: set[tuple[int, int]] = set()
         if 0 <= cur_ri < len(self._lock_rounds):
             lr = self._lock_rounds[cur_ri]
             if lr.ever_alive and lr.death_tick is not None and new_tick >= int(lr.death_tick) + delay_ticks:
@@ -1019,31 +1045,18 @@ class PlayerLockMixin:
         self._lock_cancelled_death_skips = new_cancelled_death
 
         # Reconcile save/enemy save skip cancellations; guard against silent skip past exec_t.
-        save_exec_by_key: dict[tuple[int, int], int] = {
-            (cur_ri, seg.trigger_tick): seg.execute_tick
+        self._lock_cancelled_save_skips = {
+            (cur_ri, seg.trigger_tick)
             for seg in self._lock_save_segments.get(cur_ri, ())
+            if new_tick >= seg.execute_tick
         }
-        new_cancelled_save: set[tuple[int, int]] = {
-            key
-            for key in self._lock_cancelled_save_skips
-            if key in save_exec_by_key and new_tick >= save_exec_by_key[key]
-        }
-        for key, exec_t in save_exec_by_key.items():
-            if new_tick >= exec_t:
-                new_cancelled_save.add(key)
-        self._lock_cancelled_save_skips = new_cancelled_save
 
         # Reconcile halftime skip cancellations; guard against silent skip past exec_t.
-        new_cancelled_ht: set[int] = {
+        self._cancelled_halftime_skips = {
             ri
-            for ri in self._cancelled_halftime_skips
-            if ri in self._halftime_segments
-            and self._halftime_segments[ri][1] <= new_tick < self._halftime_segments[ri][2]
+            for ri, (_, exec_t, next_rs) in self._halftime_segments.items()
+            if exec_t <= new_tick < next_rs
         }
-        for ri, (_, exec_t, next_rs) in self._halftime_segments.items():
-            if exec_t <= new_tick < next_rs:
-                new_cancelled_ht.add(ri)
-        self._cancelled_halftime_skips = new_cancelled_ht
 
         # Reconcile final match-end pause state.
         fin = self._lock_final_round_info
@@ -1052,6 +1065,7 @@ class PlayerLockMixin:
             if cur_ri != fin["ri"] or new_tick < fin_dt + delay_ticks:
                 self._lock_final_pause_cancelled = False
                 self._lock_final_paused = False
+                self._lock_final_paused_ts = 0.0
             elif new_tick >= fin_dt + delay_ticks:
                 self._lock_final_pause_cancelled = True
 
@@ -1286,16 +1300,20 @@ class PlayerLockMixin:
                     if fin["won"]:
                         _enforce_final(only_if_enemy=(elapsed_sec < 2.5))
                     elif self._lock_final_paused:
-                        # Demo resumed playing after automatic match-end pause
-                        self._lock_final_paused = False
-                        self._lock_final_pause_cancelled = True
-                        _enforce_final(only_if_enemy=False)
+                        # Only treat playback as user resume after post-pause GSI grace period.
+                        paused_ts = float(getattr(self, "_lock_final_paused_ts", 0.0))
+                        if paused_ts <= 0.0 or (now - paused_ts) >= 0.6:
+                            self._lock_final_paused = False
+                            self._lock_final_pause_cancelled = True
+                            _enforce_final(only_if_enemy=False)
                     elif not self._lock_final_pause_cancelled:
                         delay_ticks = int(round(self._lock_death_delay * self.tickrate))
                         _enforce_final(only_if_enemy=True)
                         if cur_tick >= fin["death_tick"] + delay_ticks:
                             if self.netcon.send_cmd("demo_pause"):
                                 self._lock_final_paused = True
+                                self._lock_final_paused_ts = now
+                                self._is_playing = False
                                 self._clear_skip_banner()
                     else:
                         _enforce_final(only_if_enemy=False)
@@ -1483,8 +1501,8 @@ class PlayerLockMixin:
             next_rs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
             if next_rs is None or (int(next_rs) - raw_end) < min_gap:
                 continue
-            fe1 = int(r.get("freeze_end_tick", int(r["start_tick"]) + 192))
-            fe2 = int(next_r.get("freeze_end_tick", int(next_r["start_tick"]) + 192))
+            fe1 = _round_freeze_end_tick(r)
+            fe2 = _round_freeze_end_tick(next_r)
             fi1 = min(bisect.bisect_left(self._frame_ticks, fe1), len(self.frames) - 1)
             fi2 = min(bisect.bisect_left(self._frame_ticks, fe2), len(self.frames) - 1)
             t1 = {int(p[P_IDX]): int(p[P_TEAM]) for p in self.frames[fi1][2] if int(p[P_TEAM]) in (2, 3)}
@@ -1648,6 +1666,8 @@ class PlayerLockMixin:
                 if not self.netcon.send_cmd("demo_pause"):
                     return False
                 self._lock_final_paused = True
+                self._lock_final_paused_ts = time.monotonic()
+                self._is_playing = False
                 self._clear_skip_banner()
                 return True
             case DeathSkip() | SaveSkip() | HalftimeSkip():

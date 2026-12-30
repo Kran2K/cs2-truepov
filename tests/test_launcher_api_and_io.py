@@ -344,10 +344,15 @@ class LauncherApiAndIoTests(unittest.TestCase):
             ui_calls.append("ui")
             return (True, fn(), None)
 
-        def fake_exec(raw_dem, cs2_dir, radar_on, insecure, extra_args):
+        def fake_exec(raw_dem, cs2_dir, radar_on, insecure, extra_args, *, expected_gen=None):
             stage_threads.append(threading.get_ident())
             self.assertEqual(len(ui_calls), 1)
+            self.assertEqual(expected_gen, 7)
             return (True, "launching")
+
+        def fake_finished(gen, ok, detail):
+            finished_args.append((gen, ok, detail))
+            return True
 
         win = types.SimpleNamespace(
             _closing=False,
@@ -361,7 +366,7 @@ class LauncherApiAndIoTests(unittest.TestCase):
                 "extra_args": "",
             },
             _execute_watch_stage=fake_exec,
-            _on_watch_finished=lambda gen, ok, detail: finished_args.append((gen, ok, detail)),
+            _on_watch_finished=fake_finished,
         )
 
         code, body = truepov_launcher.LauncherWindow._handle_http_api(

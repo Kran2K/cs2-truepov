@@ -10,18 +10,16 @@ from PySide6.QtGui import QPixmap
 
 from tools.demo_extractor import (
     ParseCancelled,
-    cancel_all_c4_extractors,
     find_cs2_dir,
     find_steam_exe,
     parse_demo,
     resolve_demo_file,
 )
 from truepov.config import MAPS_DIR, NETCON_PORT, _sanitize_map_name
-from truepov.i18n import t
 from truepov.launcher_core import _split_launch_args, install_gsi_cfg, stage_demo_for_cs2
 from truepov.overlay import TruePovOverlay, load_overlay_assets, load_preview_overlay_assets
 from truepov.ui_theme import STATUS_ERROR, STATUS_WARN, set_dynamic_prop
-from truepov.win32 import _is_cs2_running
+from truepov.win32 import _is_cs2_running, _is_cs2_running_cached
 
 _resolve_lock = threading.Lock()
 _stage_lock = threading.Lock()
@@ -211,8 +209,10 @@ class WatchControllerMixin:
         radar_on: bool,
         insecure: bool,
         extra_args: str,
+        *,
+        expected_gen: int | None = None,
     ) -> tuple[bool, str]:
-        start_gen = getattr(self, "_watch_gen", None)
+        start_gen = getattr(self, "_watch_gen", None) if expected_gen is None else expected_gen
         try:
             cs2_running = _is_cs2_running()
             netcon_ready = self.netcon.is_connected() or (cs2_running and self.netcon.ensure_connected(timeout=0.8))
@@ -256,7 +256,7 @@ class WatchControllerMixin:
                     return (False, f"Launch failed: cs2.exe not found at {cs2_exe}")
                 subprocess.Popen([str(cs2_exe), "-steam", *args[2:]], close_fds=True)
             return (True, "launching")
-        except OSError as e:
+        except Exception as e:
             return (False, f"Launch failed: {e}")
 
     def _apply_watch_outcome(self, ok: bool, detail: str):
@@ -276,10 +276,11 @@ class WatchControllerMixin:
         self._launch_started_ts = time.monotonic()
         self._set_status_key("launcher.status.switching_demo" if detail == "switching" else "launcher.status.launching_cs2")
 
-    def _on_watch_finished(self, gen: int, ok: bool, detail: str):
+    def _on_watch_finished(self, gen: int, ok: bool, detail: str) -> bool:
         if self._closing or gen != self._watch_gen:
-            return
+            return False
         self._apply_watch_outcome(ok, detail)
+        return True
 
     def _prepare_watch_stage(self) -> tuple[dict | None, str]:
         if self._ready_assets is None or self._ready_raw_dem is None:
@@ -338,12 +339,19 @@ class WatchControllerMixin:
         extra_args = stage["extra_args"]
 
         if not async_launch:
-            ok, detail = self._execute_watch_stage(raw_dem, cs2_dir, radar_on, insecure, extra_args)
+            ok, detail = self._execute_watch_stage(
+                raw_dem, cs2_dir, radar_on, insecure, extra_args, expected_gen=gen
+            )
             self._on_watch_finished(gen, ok, detail)
             return (ok, detail)
 
         def worker():
-            ok, detail = self._execute_watch_stage(raw_dem, cs2_dir, radar_on, insecure, extra_args)
+            try:
+                ok, detail = self._execute_watch_stage(
+                    raw_dem, cs2_dir, radar_on, insecure, extra_args, expected_gen=gen
+                )
+            except Exception as e:
+                ok, detail = (False, f"Launch failed: {e}")
             self._safe_emit(self.watch_finished, gen, ok, detail)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -360,7 +368,7 @@ class WatchControllerMixin:
 
     def _poll_cs2_status(self):
         self._sync_settings_btn_state()
-        if self._watch_state in ("connected", "watching") and not _is_cs2_running():
+        if self._watch_state in ("connected", "watching") and not _is_cs2_running_cached():
             self._watch_state = "idle"
             if not self.drop_banner._parsing and not self._watch_in_progress and self._last_parse_error is None and not self._demo_not_yet_watched:
                 self._set_status_key("launcher.status.cs2_closed")
@@ -399,13 +407,10 @@ class WatchControllerMixin:
                 self._watch_state = "idle"
                 self.watch_btn.setEnabled(self._ready_assets is not None)
                 self._set_status_key("launcher.status.cs2_launch_timeout", _WARN_COLOR)
-            elif elapsed > 10.0 and not _is_cs2_running():
+            elif elapsed > 10.0 and not _is_cs2_running_cached():
                 self._watch_state = "idle"
                 self.watch_btn.setEnabled(self._ready_assets is not None)
                 self._set_status_key("launcher.status.cs2_closed")
-        elif self._watch_state in ("connected", "watching") and not _is_cs2_running():
-            self._watch_state = "idle"
-            self._set_status_key("launcher.status.cs2_closed")
 
     def _toggle_overlay_settings(self):
         if not self._ensure_overlay_for_settings():

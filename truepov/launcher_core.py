@@ -134,8 +134,8 @@ def _resolve_demo_player(data: dict, query: str) -> dict | None:
 
 def _tick_to_round_num(rounds: list[dict], tick: int) -> int | None:
     for ri, r in enumerate(rounds):
-        start_t = int(r.get("start_tick", 0)) - 320
-        end_t = int(r.get("end_tick", 0)) + 192
+        start_t = int(r.get("start_tick") or 0) - 320
+        end_t = int(r.get("end_tick") or 0) + 192
         nrs = r.get("next_round_start_tick")
         upper = max(end_t, int(nrs) - 1) if nrs is not None else end_t
         if start_t <= tick <= upper:
@@ -380,7 +380,7 @@ def _is_pid_alive(pid: int) -> bool:
         return False
     if sys.platform == "win32":
         try:
-            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
             kernel32.OpenProcess.restype = ctypes.c_void_p
             kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
@@ -389,7 +389,7 @@ def _is_pid_alive(pid: int) -> bool:
             kernel32.CloseHandle.restype = ctypes.c_int
             h = kernel32.OpenProcess(0x1000, 0, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
             if not h:
-                return False
+                return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED -> elevated live process
             try:
                 code = ctypes.c_uint32(0)
                 if not kernel32.GetExitCodeProcess(h, ctypes.byref(code)):

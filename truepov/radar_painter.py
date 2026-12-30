@@ -154,6 +154,8 @@ def draw_c4_pack(
         fill = QColor(232, 52, 42)
         detail = QColor(78, 16, 14)
 
+    if not math.isfinite(size) or size <= 0.0:
+        return
     w, h = size * 1.68, size * 1.12
     painter.setBrush(fill)
     painter.setPen(QPen(QColor(18, 20, 22, 210), size * 0.10))
@@ -326,6 +328,8 @@ def _paint_map_layers(
     rot_deg: float,
     sx: float,
 ) -> None:
+    if overlay.radar_pixmap is None or overlay.radar_pixmap.isNull():
+        return
     raw_lmz = overlay.overview.get("lower_max_z")
     has_lower = overlay.lower_pixmap is not None and raw_lmz is not None and raw_lmz != ""
     b = max(0.0, min(1.0, float(overlay._lower_floor_blend))) if has_lower else 0.0
@@ -632,7 +636,7 @@ def _resolve_c4_visibility(
         and overlay.last_seen_c4["tick"] >= fade_round_start
         and overlay.last_seen_c4["tick"] <= tick + 4.0
     ):
-        age_c4 = max(0.0, (tick - overlay.last_seen_c4["tick"]) / overlay.tickrate)
+        age_c4 = max(0.0, (tick - overlay.last_seen_c4["tick"]) / max(1.0, float(overlay.tickrate)))
         if age_c4 < C4_DECAY_SEC:
             c4_alpha = max(0.0, 1.0 - age_c4 / C4_DECAY_SEC)
             if c4_alpha > 0.01:
@@ -647,6 +651,8 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
 
     sx = overlay._x_stretch()
     h = float(overlay.radar_size())
+    if not math.isfinite(h) or h <= 0.0:
+        return
     w = h
     radius = h * 0.44
 
@@ -700,7 +706,8 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
         sy_c = dx_m * sin_r + dy_m * cos_r
         return math.hypot(sx_c, sy_c) > radius, sx_c, sy_c
 
-    fade_tick = tick
+    fade_tick = float(tick) if math.isfinite(float(tick)) else 0.0
+    tickrate_safe = max(1.0, float(overlay.tickrate))
     fade_round_start = overlay._current_round_start_tick(int(fade_tick))
     c4_info, c4_state, c4_carrier_id, c4_spot_idxs, ground_c4_visible_now, fading_c4 = _resolve_c4_visibility(
         overlay, p_states, teammates, pov_team, fade_tick, fade_round_start
@@ -732,7 +739,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
                 continue
             if not is_teammate and overlay.pov_mode and p_id not in overlay.was_spotted_before_death:
                 continue
-            age_s = max(0.0, (fade_tick - dtick) / overlay.tickrate)
+            age_s = max(0.0, (fade_tick - dtick) / tickrate_safe)
             if life_state is not None:
                 if age_s > max(Q_DECAY_SEC, DEATH_X_DECAY_SEC):
                     continue
@@ -759,7 +766,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
                     and abs(fading_c4[0]["tick"] - info["tick"]) <= 4.0
                 ):
                     continue
-                age = max(0.0, (fade_tick - info["tick"]) / overlay.tickrate)
+                age = max(0.0, (fade_tick - info["tick"]) / tickrate_safe)
                 if age < Q_DECAY_SEC:
                     alpha = int(255 * max(0.0, 1.0 - age / Q_DECAY_SEC))
                     if alpha > 0:
