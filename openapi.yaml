@@ -551,16 +551,17 @@ paths:
         Execute a launcher, demo playback, player-lock, voice, or CS2 action.
 
         Player queries (`lock_player`, `spec_player`, `voice`) resolve in order: exact SteamID64, exact case-insensitive name, or unique case-insensitive substring (`404` if unmatched or ambiguous).
-        Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
+        Actions `spec_player`, `jump_round`, `jump_kill`, `jump_death`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
 
         | Action | Parameters | Response (`200 OK`) |
         | --- | --- | --- |
         | `load` | `demo` (required), `watch`, `lock_player`, `minimize`, `focus` | `{ok, action, demo, queued_watch}` |
         | `watch` | `lock_player`, `minimize` | `{ok, action, queued}` or `{ok, action, mode}` |
-        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
+        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `kill_lead`, `death_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
         | `spec_player` | `player`/`steamid` (disables Player Lock if active) | `{ok, action, player}` |
         | `jump_round` | `round` (1-based, clamped) or `delta` | `{ok, round, total_rounds}` |
         | `jump_kill` | `kill` (1-based, clamped) or `delta` | `{ok, kill, total_kills}` |
+        | `jump_death` | `death` (1-based, clamped) or `delta` | `{ok, death, total_deaths}` |
         | `jump_tick` | `tick` (`>= 1`) | `{ok, tick}` |
         | `pause` / `resume` | — | `{ok, action, tick, round}` |
         | `timescale` | `value` (`0.1`–`10.0`, clamped) | `{ok, value}` |
@@ -916,6 +917,14 @@ components:
             - type: integer
               minimum: 0
               maximum: 20
+        kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
         save_skip:
           type: boolean
         enemy_save_skip:
@@ -926,6 +935,11 @@ components:
           type: integer
           nullable: true
         kill_total:
+          type: integer
+        death_current:
+          type: integer
+          nullable: true
+        death_total:
           type: integer
     ActiveSpeaker:
       type: object
@@ -1198,7 +1212,13 @@ components:
         trueview_sync:
           type: boolean
           default: true
-          description: "Sync radar with CS2 TrueView lead compensation."
+          description: "Sync overlay POV data with CS2 TrueView lead compensation."
+        web_overlay_port:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+          default: 8767
+          description: "Local TCP port for the browser-source web overlay server."
         key_enemies:
           type: string
           default: F7
@@ -1321,6 +1341,18 @@ components:
               maximum: 20
           default: auto
           description: "Seconds before round start to jump to ('auto' jumps 1s before first voice comm, else 3s)."
+        player_lock_kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: "Seconds before kill to jump to when using Prev/Next Kill."
+        player_lock_death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: "Seconds before death to jump to when using Prev/Next Death."
         player_lock_save_skip:
           type: boolean
           default: true
@@ -1556,6 +1588,7 @@ components:
             - spec_player
             - jump_round
             - jump_kill
+            - jump_death
             - jump_tick
             - pause
             - resume
@@ -1605,6 +1638,14 @@ components:
             - type: integer
               minimum: 0
               maximum: 20
+        kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
         save_skip:
           type: boolean
         enemy_save_skip:
@@ -1614,6 +1655,8 @@ components:
         round:
           type: integer
         kill:
+          type: integer
+        death:
           type: integer
         delta:
           type: integer

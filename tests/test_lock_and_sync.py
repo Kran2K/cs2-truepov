@@ -93,12 +93,14 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
                 LockRoundEntry(1100, 2000, 1600, True, None),
             ],
             [400, 700, 1500],
+            [500, 1600],
             {},
             {"ri": 1, "death_tick": 1600, "r_end": 2000, "pov_team": 3, "won": False, "priority_sids": []},
         )
     }
     ov._lock_rounds = []
     ov._lock_kills = []
+    ov._lock_deaths = []
     ov._lock_save_segments = {}
     ov._lock_cancelled_save_skips = set()
     ov._lock_cancelled_death_skips = set()
@@ -114,6 +116,7 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     ov._lock_final_pause_cancelled = False
     ov._lock_final_paused = False
     ov._lock_last_kill_idx = None
+    ov._lock_last_death_idx = None
     ov._lock_jump_cooldown_until = 0.0
     ov._lock_pending_target_tick = None
     ov._lock_jump_sent_ts = 0.0
@@ -209,7 +212,50 @@ class LockAndSyncTests(unittest.TestCase):
         ov.netcon.send_cmd.reset_mock()
         self.assertIsNone(ov.jump_locked_round(0))
         self.assertIsNone(ov.jump_locked_kill(0))
+        self.assertIsNone(ov.jump_locked_death(0))
         ov.netcon.send_cmd.assert_not_called()
+
+    def test_jump_locked_death_and_configurable_kill_death_lead(self):
+        ov = _make_stub_overlay(netcon_ok=True)
+        ov.set_player_lock(
+            True,
+            ov.players[0]["steamid"],
+            death_delay_sec=3.0,
+            round_lead=3,
+            kill_lead=2,
+            death_lead=4,
+        )
+        self.assertEqual(ov.locked_death_count(), 2)
+        self.assertEqual(ov._lock_kill_lead, 2.0)
+        self.assertEqual(ov._lock_death_lead, 4.0)
+
+        ov.netcon.send_cmd.reset_mock()
+        ov._exact_tick = 100.0
+        res_k = ov.jump_locked_kill(1)
+        self.assertEqual(res_k, (1, 3))
+        # Kill at tick 400 - 2s * 64 = 272
+        self.assertIn("demo_gototick 272", ov.netcon.send_cmd.call_args[0][0])
+
+        ov.netcon.send_cmd.reset_mock()
+        res_d1 = ov.jump_locked_death(1)
+        self.assertEqual(res_d1, (1, 2))
+        # Death 1 at tick 500 - 4s * 64 = 244
+        self.assertIn("demo_gototick 244", ov.netcon.send_cmd.call_args[0][0])
+        self.assertEqual(ov.current_locked_death_info(), (1, 2))
+
+        ov.netcon.send_cmd.reset_mock()
+        res_d2 = ov.jump_locked_death(1)
+        self.assertEqual(res_d2, (2, 2))
+        # Death 2 at tick 1600 - 4s * 64 = 1344
+        self.assertIn("demo_gototick 1344", ov.netcon.send_cmd.call_args[0][0])
+        self.assertEqual(ov.current_locked_death_info(), (2, 2))
+
+        # No next death beyond last
+        self.assertIsNone(ov.jump_locked_death(1))
+        self.assertEqual(ov._last_jump_status, "no_death")
+
+        # Direct jump back to death 1
+        self.assertEqual(ov.jump_to_locked_death(1), (1, 2))
 
     def test_parse_vec3_and_trueview_live_lead_reject_nan(self):
         self.assertIsNone(LocalHttpHandler._parse_vec3("nan, 10.0, 0.0"))

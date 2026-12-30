@@ -51,7 +51,13 @@ PLAYER_LOCK_ROUND_LEAD_DEFAULT = PLAYER_LOCK_ROUND_LEAD_AUTO
 PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP = (
     "Jumps to 1s before the first freezetime voice comm, or 3s before round start if no one speaks"
 )
-PLAYER_LOCK_KILL_LEAD_SEC = 3.0
+PLAYER_LOCK_KILL_LEAD_MIN = 0
+PLAYER_LOCK_KILL_LEAD_MAX = 10
+PLAYER_LOCK_KILL_LEAD_DEFAULT = 3
+PLAYER_LOCK_KILL_LEAD_SEC = float(PLAYER_LOCK_KILL_LEAD_DEFAULT)
+PLAYER_LOCK_DEATH_LEAD_MIN = 0
+PLAYER_LOCK_DEATH_LEAD_MAX = 10
+PLAYER_LOCK_DEATH_LEAD_DEFAULT = 3
 PLAYER_LOCK_SAVE_SKIP_DEFAULT = True
 PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT = True
 SAVE_SKIP_GRACE_SEC = 4.0
@@ -97,6 +103,9 @@ STRAFE_TIME_DEFAULT = 2.0
 SYNC_OFFSET_TICKS_MIN = -8
 SYNC_OFFSET_TICKS_MAX = 8
 SYNC_OFFSET_TICKS_DEFAULT = 0
+WEB_OVERLAY_PORT_MIN = 1024
+WEB_OVERLAY_PORT_MAX = 65535
+WEB_OVERLAY_PORT_DEFAULT = 8767
 TRUEVIEW_SYNC_DEFAULT = True
 TRUEVIEW_FALLBACK_PING_MS = 30.0
 TRUEVIEW_MAX_LEAD_TICKS = 16.0
@@ -334,6 +343,7 @@ DEFAULT_OVERLAY_CFG: dict[str, object] = {
     "bg_alpha": 0.50,
     "sync_offset_ticks": SYNC_OFFSET_TICKS_DEFAULT,
     "trueview_sync": TRUEVIEW_SYNC_DEFAULT,
+    "web_overlay_port": WEB_OVERLAY_PORT_DEFAULT,
     "key_enemies": "F7",
     "key_settings": "F8",
     "keys_enabled": True,
@@ -354,6 +364,8 @@ DEFAULT_OVERLAY_CFG: dict[str, object] = {
     "hud_color": 1,
     "player_lock_delay": PLAYER_LOCK_DEATH_DELAY_DEFAULT,
     "player_lock_round_lead": PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+    "player_lock_kill_lead": PLAYER_LOCK_KILL_LEAD_DEFAULT,
+    "player_lock_death_lead": PLAYER_LOCK_DEATH_LEAD_DEFAULT,
     "player_lock_save_skip": PLAYER_LOCK_SAVE_SKIP_DEFAULT,
     "player_lock_enemy_save_skip": PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
     "halftime_skip": HALFTIME_SKIP_DEFAULT,
@@ -390,9 +402,12 @@ _OVERLAY_FLOAT_BOUNDS: dict[str, tuple[float, float, int | None]] = {
 
 _OVERLAY_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "sync_offset_ticks": (SYNC_OFFSET_TICKS_MIN, SYNC_OFFSET_TICKS_MAX),
+    "web_overlay_port": (WEB_OVERLAY_PORT_MIN, WEB_OVERLAY_PORT_MAX),
     "strafe_width": (STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX),
     "voice_enemy_reaction_sec": (VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX),
     "player_lock_delay": (PLAYER_LOCK_DEATH_DELAY_MIN, PLAYER_LOCK_DEATH_DELAY_MAX),
+    "player_lock_kill_lead": (PLAYER_LOCK_KILL_LEAD_MIN, PLAYER_LOCK_KILL_LEAD_MAX),
+    "player_lock_death_lead": (PLAYER_LOCK_DEATH_LEAD_MIN, PLAYER_LOCK_DEATH_LEAD_MAX),
 }
 
 _OVERLAY_BOOL_KEYS: tuple[str, ...] = (

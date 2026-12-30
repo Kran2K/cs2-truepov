@@ -39,6 +39,9 @@ from truepov.config import (
     VK_F8,
     VK_TAB,
     WEB_OVERLAY_FPS,
+    WEB_OVERLAY_PORT_DEFAULT,
+    WEB_OVERLAY_PORT_MAX,
+    WEB_OVERLAY_PORT_MIN,
     WM_HOTKEY,
     _SKIP_CANCEL_BASE_VKS,
     _hotkeys_equal,
@@ -120,24 +123,26 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         web_overlay_server: WebOverlayServer | None = None,
         on_quit_callback=None,
         on_language_changed=None,
+        on_web_overlay_port_changed=None,
     ):
         super().__init__()
         self.sync_state = sync_state
         self.netcon = netcon
         self._on_quit_callback = on_quit_callback
         self._on_language_changed_cb = on_language_changed
+        self._on_web_overlay_port_changed_cb = on_web_overlay_port_changed
         self._quitting = False
         self._cfg_dirty = False
         self._last_jump_status = ""
-        if web_overlay_server is None:
+        self.cfg = load_overlay_cfg_file()
+        self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
+        if web_overlay_server is None and on_web_overlay_port_changed is None:
             self._owns_web_overlay_server = True
-            self.web_overlay_server: WebOverlayServer | None = start_web_overlay_server()
+            cfg_web_port = int(self.cfg.get("web_overlay_port", WEB_OVERLAY_PORT_DEFAULT))
+            self.web_overlay_server: WebOverlayServer | None = start_web_overlay_server(port=cfg_web_port)
         else:
             self._owns_web_overlay_server = False
             self.web_overlay_server = web_overlay_server
-
-        self.cfg = load_overlay_cfg_file()
-        self.netcon.set_auto_hide_radar(bool(self.cfg.get("radar_enabled", True)))
 
         self.pov_mode = True
         self.edit_mode = False
@@ -204,12 +209,14 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._round_entry_cache_key: tuple | None = None
         self._round_entry_cache: list[int] = []
         self._round_facts: list[dict] = []
-        self._lock_schedules: dict[int, tuple[list[LockRoundEntry], list[int], dict[int, list[SaveSegment]], dict | None]] = {}
+        self._lock_schedules: dict[int, tuple[list[LockRoundEntry], list[int], list[int], dict[int, list[SaveSegment]], dict | None]] = {}
         self._round_next_starts: list[int | None] = []
         self._round_start_ticks: list[int] = []
         self._lock_rounds: list[LockRoundEntry] = []
         self._lock_kills: list[int] = []
+        self._lock_deaths: list[int] = []
         self._lock_last_kill_idx: int | None = None
+        self._lock_last_death_idx: int | None = None
         self._lock_jump_cooldown_until: float = 0.0
         self._lock_pending_target_tick: int | None = None
         self._lock_jump_sent_ts: float = 0.0
@@ -272,6 +279,33 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._on_language_changed_cb(lang)
         else:
             set_language(lang)
+
+    def set_web_overlay_port(self, port: int) -> bool:
+        clamped = max(WEB_OVERLAY_PORT_MIN, min(WEB_OVERLAY_PORT_MAX, int(port)))
+        if self._on_web_overlay_port_changed_cb is not None:
+            ok = bool(self._on_web_overlay_port_changed_cb(clamped))
+        else:
+            if self.web_overlay_server is not None and int(self.web_overlay_server.port) == clamped:
+                ok = True
+            else:
+                new_srv = start_web_overlay_server(port=clamped)
+                if new_srv is None:
+                    ok = False
+                else:
+                    old_srv = self.web_overlay_server
+                    self.web_overlay_server = new_srv
+                    if old_srv is not None and self._owns_web_overlay_server:
+                        old_srv.stop()
+                    self._owns_web_overlay_server = True
+                    ok = True
+        if ok:
+            self.cfg["web_overlay_port"] = clamped
+            self._save_cfg_debounced()
+            self._web_overlay_last_vmask = 0
+            self._web_overlay_layer_sigs.clear()
+            if hasattr(self, "settings_win"):
+                self.settings_win.refresh_connection_status()
+        return ok
 
     def _handle_language_changed(self, _lang: str) -> None:
         if self._quitting:
@@ -1008,8 +1042,15 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if not clean:
             return ({}, [])
 
+        if "web_overlay_port" in clean:
+            target_port = int(clean["web_overlay_port"])
+            if not self.set_web_overlay_port(target_port):
+                return ({}, [f"Web overlay port {target_port} is unavailable."])
+
         for k, val in clean.items():
-            if k == "radar_enabled":
+            if k == "web_overlay_port":
+                continue
+            elif k == "radar_enabled":
                 self.set_radar_enabled(bool(val))
             elif k == "voice_mode":
                 self.set_voice_mode(str(val))

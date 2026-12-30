@@ -20,7 +20,7 @@ OPENAPI_PATH = ROOT_DIR / "openapi.yaml"
 
 _OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
     "radar_enabled": "Enable POV radar overlay.",
-    "trueview_sync": "Sync radar with CS2 TrueView lead compensation.",
+    "trueview_sync": "Sync overlay POV data with CS2 TrueView lead compensation.",
     "rotate": "Rotate radar with player view angle.",
     "always_centered": "Keep active POV player centered on the radar.",
     "square": "Use square radar background shape.",
@@ -31,6 +31,7 @@ _OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
     "icon_scale": "Radar player and utility icon scale.",
     "bg_alpha": "Radar background opacity.",
     "sync_offset_ticks": "Manual tick sync offset.",
+    "web_overlay_port": "Local TCP port for the browser-source web overlay server.",
     "hud_color": "HUD color preset ID.",
     "hud_alpha": "Shared HUD widget background opacity.",
     "key_enemies": "Hotkey to toggle enemy visibility on radar.",
@@ -49,6 +50,8 @@ _OVERLAY_KEY_DESCRIPTIONS: dict[str, str] = {
     "voice_enemy_reaction_sec": "Enemy reaction unmute duration in seconds.",
     "player_lock_delay": "Seconds to wait after the locked player dies before skipping.",
     "player_lock_round_lead": "Seconds before round start to jump to ('auto' jumps 1s before first voice comm, else 3s).",
+    "player_lock_kill_lead": "Seconds before kill to jump to when using Prev/Next Kill.",
+    "player_lock_death_lead": "Seconds before death to jump to when using Prev/Next Death.",
     "player_lock_save_skip": "Auto-skip save rounds for the locked player's team.",
     "player_lock_enemy_save_skip": "Auto-skip enemy save rounds.",
     "halftime_skip": "Auto-skip halftime intermission.",
@@ -337,16 +340,17 @@ Binary frames (little-endian): 6-byte header `<HHBB` (`canvas_w`, `canvas_h`, `v
     control_description = """Execute a launcher, demo playback, player-lock, voice, or CS2 action.
 
 Player queries (`lock_player`, `spec_player`, `voice`) resolve in order: exact SteamID64, exact case-insensitive name, or unique case-insensitive substring (`404` if unmatched or ambiguous).
-Actions `spec_player`, `jump_round`, `jump_kill`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
+Actions `spec_player`, `jump_round`, `jump_kill`, `jump_death`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
 
 | Action | Parameters | Response (`200 OK`) |
 | --- | --- | --- |
 | `load` | `demo` (required), `watch`, `lock_player`, `minimize`, `focus` | `{ok, action, demo, queued_watch}` |
 | `watch` | `lock_player`, `minimize` | `{ok, action, queued}` or `{ok, action, mode}` |
-| `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
+| `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `kill_lead`, `death_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
 | `spec_player` | `player`/`steamid` (disables Player Lock if active) | `{ok, action, player}` |
 | `jump_round` | `round` (1-based, clamped) or `delta` | `{ok, round, total_rounds}` |
 | `jump_kill` | `kill` (1-based, clamped) or `delta` | `{ok, kill, total_kills}` |
+| `jump_death` | `death` (1-based, clamped) or `delta` | `{ok, death, total_deaths}` |
 | `jump_tick` | `tick` (`>= 1`) | `{ok, tick}` |
 | `pause` / `resume` | — | `{ok, action, tick, round}` |
 | `timescale` | `value` (`0.1`–`10.0`, clamped) | `{ok, value}` |
@@ -981,11 +985,23 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                                 {"type": "integer", "minimum": lead_min, "maximum": lead_max},
                             ]
                         },
+                        "kill_lead": {
+                            "type": "integer",
+                            "minimum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MAX"]),  # type: ignore[arg-type]
+                        },
+                        "death_lead": {
+                            "type": "integer",
+                            "minimum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MAX"]),  # type: ignore[arg-type]
+                        },
                         "save_skip": {"type": "boolean"},
                         "enemy_save_skip": {"type": "boolean"},
                         "halftime_skip": {"type": "boolean"},
                         "kill_current": {"type": "integer", "nullable": True},
                         "kill_total": {"type": "integer"},
+                        "death_current": {"type": "integer", "nullable": True},
+                        "death_total": {"type": "integer"},
                     },
                 },
                 "ActiveSpeaker": {
@@ -1188,11 +1204,22 @@ def _build_api_schemas(overlay_consts: dict[str, object], actions: list[str]) ->
                                 {"type": "integer", "minimum": lead_min, "maximum": lead_max},
                             ]
                         },
+                        "kill_lead": {
+                            "type": "integer",
+                            "minimum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(overlay_consts["PLAYER_LOCK_KILL_LEAD_MAX"]),  # type: ignore[arg-type]
+                        },
+                        "death_lead": {
+                            "type": "integer",
+                            "minimum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MIN"]),  # type: ignore[arg-type]
+                            "maximum": int(overlay_consts["PLAYER_LOCK_DEATH_LEAD_MAX"]),  # type: ignore[arg-type]
+                        },
                         "save_skip": {"type": "boolean"},
                         "enemy_save_skip": {"type": "boolean"},
                         "halftime_skip": {"type": "boolean"},
                         "round": {"type": "integer"},
                         "kill": {"type": "integer"},
+                        "death": {"type": "integer"},
                         "delta": {"type": "integer"},
                         "tick": {"type": "integer", "minimum": 1},
                         "value": {"type": "number", "minimum": 0.1, "maximum": 10.0},
@@ -1229,6 +1256,12 @@ def build_openapi_spec() -> dict[str, object]:
         "PLAYER_LOCK_ROUND_LEAD_MIN": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MIN,
         "PLAYER_LOCK_ROUND_LEAD_MAX": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_MAX,
         "PLAYER_LOCK_ROUND_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_ROUND_LEAD_DEFAULT,
+        "PLAYER_LOCK_KILL_LEAD_MIN": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MIN,
+        "PLAYER_LOCK_KILL_LEAD_MAX": _ov_cfg.PLAYER_LOCK_KILL_LEAD_MAX,
+        "PLAYER_LOCK_KILL_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_KILL_LEAD_DEFAULT,
+        "PLAYER_LOCK_DEATH_LEAD_MIN": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MIN,
+        "PLAYER_LOCK_DEATH_LEAD_MAX": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_MAX,
+        "PLAYER_LOCK_DEATH_LEAD_DEFAULT": _ov_cfg.PLAYER_LOCK_DEATH_LEAD_DEFAULT,
         "PLAYER_LOCK_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_SAVE_SKIP_DEFAULT,
         "PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT": _ov_cfg.PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
         "HALFTIME_SKIP_DEFAULT": _ov_cfg.HALFTIME_SKIP_DEFAULT,

@@ -8,6 +8,8 @@ from truepov.config import (
     KEY_A,
     KEY_D,
     PLAYER_LOCK_DEATH_DELAY_DEFAULT,
+    PLAYER_LOCK_DEATH_LEAD_DEFAULT,
+    PLAYER_LOCK_KILL_LEAD_DEFAULT,
     PLAYER_LOCK_ROUND_LEAD_DEFAULT,
     STRAFE_TIME_DEFAULT,
     STRAFE_TIME_MAX,
@@ -693,6 +695,7 @@ class HudDataMixin:
     def get_status_snapshot(self) -> dict:
         round_info = self.current_round_info()
         kill_info = self.current_locked_kill_info()
+        death_info = self.current_locked_death_info()
         pov_pl = next((p for p in self.players if int(p.get("idx", -1)) == self.pov_idx), None)
         cur_tick = int(round(self._exact_tick))
         start_tick = int(self._frame_ticks[0]) if self._frame_ticks else 0
@@ -798,11 +801,15 @@ class HudDataMixin:
                 "target_name": self._lock_target_name,
                 "death_delay": int(self.cfg.get("player_lock_delay", PLAYER_LOCK_DEATH_DELAY_DEFAULT)),
                 "round_lead": self.cfg.get("player_lock_round_lead", PLAYER_LOCK_ROUND_LEAD_DEFAULT),
+                "kill_lead": int(self.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT)),
+                "death_lead": int(self.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT)),
                 "save_skip": bool(self._lock_save_skip),
                 "enemy_save_skip": bool(self._lock_enemy_save_skip),
                 "halftime_skip": bool(self._halftime_skip),
                 "kill_current": kill_info[0] if kill_info else None,
                 "kill_total": kill_info[1] if kill_info else 0,
+                "death_current": death_info[0] if death_info else None,
+                "death_total": death_info[1] if death_info else 0,
             },
             "voice": {
                 "mode": str(self.cfg.get("voice_mode", "team")),

@@ -18,8 +18,13 @@ from truepov.config import (
     PLAYER_LOCK_DEATH_DELAY_DEFAULT,
     PLAYER_LOCK_DEATH_DELAY_MAX,
     PLAYER_LOCK_DEATH_DELAY_MIN,
+    PLAYER_LOCK_DEATH_LEAD_DEFAULT,
+    PLAYER_LOCK_DEATH_LEAD_MAX,
+    PLAYER_LOCK_DEATH_LEAD_MIN,
     PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
-    PLAYER_LOCK_KILL_LEAD_SEC,
+    PLAYER_LOCK_KILL_LEAD_DEFAULT,
+    PLAYER_LOCK_KILL_LEAD_MAX,
+    PLAYER_LOCK_KILL_LEAD_MIN,
     PLAYER_LOCK_ROUND_LEAD_AUTO,
     PLAYER_LOCK_ROUND_LEAD_DEFAULT,
     PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC,
@@ -74,6 +79,48 @@ class PlayerLockMixin:
             min(PLAYER_LOCK_DEATH_DELAY_MAX, int(round(f))),
         )
         self.cfg["player_lock_delay"] = clamped
+
+    @property
+    def _lock_kill_lead(self) -> float:
+        try:
+            raw = int(round(float(self.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT))))
+        except (TypeError, ValueError):
+            raw = PLAYER_LOCK_KILL_LEAD_DEFAULT
+        return float(max(PLAYER_LOCK_KILL_LEAD_MIN, min(PLAYER_LOCK_KILL_LEAD_MAX, raw)))
+
+    @_lock_kill_lead.setter
+    def _lock_kill_lead(self, value: int | float) -> None:
+        try:
+            f = float(value)
+            if not math.isfinite(f):
+                return
+        except (TypeError, ValueError):
+            return
+        self.cfg["player_lock_kill_lead"] = max(
+            PLAYER_LOCK_KILL_LEAD_MIN,
+            min(PLAYER_LOCK_KILL_LEAD_MAX, int(round(f))),
+        )
+
+    @property
+    def _lock_death_lead(self) -> float:
+        try:
+            raw = int(round(float(self.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT))))
+        except (TypeError, ValueError):
+            raw = PLAYER_LOCK_DEATH_LEAD_DEFAULT
+        return float(max(PLAYER_LOCK_DEATH_LEAD_MIN, min(PLAYER_LOCK_DEATH_LEAD_MAX, raw)))
+
+    @_lock_death_lead.setter
+    def _lock_death_lead(self, value: int | float) -> None:
+        try:
+            f = float(value)
+            if not math.isfinite(f):
+                return
+        except (TypeError, ValueError):
+            return
+        self.cfg["player_lock_death_lead"] = max(
+            PLAYER_LOCK_DEATH_LEAD_MIN,
+            min(PLAYER_LOCK_DEATH_LEAD_MAX, int(round(f))),
+        )
 
     @property
     def _lock_save_skip(self) -> bool:
@@ -242,6 +289,7 @@ class PlayerLockMixin:
     ) -> tuple[
         list[LockRoundEntry],
         list[int],
+        list[int],
         dict[int, list[SaveSegment]],
         dict | None,
     ]:
@@ -309,7 +357,17 @@ class PlayerLockMixin:
                     "priority_sids": [sid for _, sid in scored_tm],
                 }
 
-        return (lock_rounds, lock_kills, lock_save_segments, final_info)
+        raw_deaths = getattr(self, "_player_death_ticks", ())
+        if 0 <= t_idx < len(raw_deaths) and raw_deaths[t_idx]:
+            if self.rounds:
+                min_t = int(self.rounds[0]["start_tick"]) - 320
+                lock_deaths = [int(tk) for tk in raw_deaths[t_idx] if int(tk) >= min_t]
+            else:
+                lock_deaths = [int(tk) for tk in raw_deaths[t_idx]]
+        else:
+            lock_deaths = [int(lr.death_tick) for lr in lock_rounds if lr.death_tick is not None]
+
+        return (lock_rounds, lock_kills, lock_deaths, lock_save_segments, final_info)
 
     def _build_all_lock_schedules(self):
         self._lock_schedules = {}
@@ -320,12 +378,14 @@ class PlayerLockMixin:
     def _rebuild_lock_schedule(self):
         self._lock_rounds = []
         self._lock_kills = []
+        self._lock_deaths = []
         self._lock_save_segments = {}
         self._lock_cancelled_save_skips = set()
         self._lock_cancelled_death_skips = set()
         self._skip_cancel_active_id = None
         self._skip_cancel_prev_down.clear()
         self._lock_last_kill_idx = None
+        self._lock_last_death_idx = None
         self._lock_jump_cooldown_until = 0.0
         self._lock_pending_target_tick = None
         self._lock_jump_sent_ts = 0.0
@@ -354,9 +414,10 @@ class PlayerLockMixin:
         if sched is None:
             sched = self._build_player_lock_schedule(t_idx)
             self._lock_schedules[t_idx] = sched
-        rounds, kills, save_segs, final_info = sched
+        rounds, kills, deaths, save_segs, final_info = sched
         self._lock_rounds = list(rounds)
         self._lock_kills = list(kills)
+        self._lock_deaths = list(deaths)
         self._lock_save_segments = {k: list(v) for k, v in save_segs.items()}
         if final_info is not None:
             fi_copy = dict(final_info)
@@ -520,6 +581,9 @@ class PlayerLockMixin:
     def locked_kill_count(self) -> int:
         return len(self._lock_kills) if (self._lock_enabled and self._lock_target_idx is not None) else 0
 
+    def locked_death_count(self) -> int:
+        return len(self._lock_deaths) if (self._lock_enabled and self._lock_target_idx is not None) else 0
+
     def _effective_display_tick(self, now: float | None = None) -> int:
         if now is None:
             now = time.monotonic()
@@ -561,7 +625,7 @@ class PlayerLockMixin:
             return (0, 0)
         now = time.monotonic()
         base_tick = self._effective_display_tick(now)
-        lead_ticks = int(round(PLAYER_LOCK_KILL_LEAD_SEC * self.tickrate))
+        lead_ticks = int(round(self._lock_kill_lead * self.tickrate))
         ki = self._lock_last_kill_idx
         ki_in_lead = (
             ki is not None
@@ -575,6 +639,30 @@ class PlayerLockMixin:
         if ki_in_lead:
             return (ki + 1, total)
         return (bisect.bisect_right(kills, base_tick), total)
+
+    def current_locked_death_info(self) -> tuple[int, int] | None:
+        if not self._lock_enabled or self._lock_target_idx is None:
+            return None
+        deaths = self._lock_deaths
+        total = len(deaths)
+        if total == 0:
+            return (0, 0)
+        now = time.monotonic()
+        base_tick = self._effective_display_tick(now)
+        lead_ticks = int(round(self._lock_death_lead * self.tickrate))
+        di = self._lock_last_death_idx
+        di_in_lead = (
+            di is not None
+            and 0 <= di < total
+            and base_tick < deaths[di]
+            and (
+                (self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until)
+                or (deaths[di] - lead_ticks - 96 <= base_tick)
+            )
+        )
+        if di_in_lead:
+            return (di + 1, total)
+        return (bisect.bisect_right(deaths, base_tick), total)
 
     def jump_locked_round(self, delta: int) -> tuple[int, int] | None:
         if not self.rounds:
@@ -609,12 +697,13 @@ class PlayerLockMixin:
         if not self._jump_locked_to(target_tick, now):
             return None
         self._lock_last_kill_idx = None
+        self._lock_last_death_idx = None
         self._on_manual_seek(target_tick)
         return (target_ri + 1, n_rounds)
 
     def _jump_to_locked_kill_index(self, target_ki: int, now: float) -> tuple[int, int] | None:
         kills = self._lock_kills
-        lead_ticks = int(round(PLAYER_LOCK_KILL_LEAD_SEC * self.tickrate))
+        lead_ticks = int(round(self._lock_kill_lead * self.tickrate))
         k_tick = kills[target_ki]
         target_tick = max(1, k_tick - lead_ticks)
         for ri, r in enumerate(self.rounds):
@@ -627,6 +716,7 @@ class PlayerLockMixin:
         if not self._jump_locked_to(target_tick, now):
             return None
         self._lock_last_kill_idx = target_ki
+        self._lock_last_death_idx = None
         self._on_manual_seek(target_tick)
         return (target_ki + 1, len(kills))
 
@@ -646,7 +736,7 @@ class PlayerLockMixin:
             return None
         now = time.monotonic()
         kills = self._lock_kills
-        lead_ticks = int(round(PLAYER_LOCK_KILL_LEAD_SEC * self.tickrate))
+        lead_ticks = int(round(self._lock_kill_lead * self.tickrate))
         cur_tick = int(round(self._exact_tick))
         ki = self._lock_last_kill_idx
         ki_active = (
@@ -677,6 +767,72 @@ class PlayerLockMixin:
 
         return self._jump_to_locked_kill_index(target_ki, now)
 
+    def _jump_to_locked_death_index(self, target_di: int, now: float) -> tuple[int, int] | None:
+        deaths = self._lock_deaths
+        lead_ticks = int(round(self._lock_death_lead * self.tickrate))
+        d_tick = deaths[target_di]
+        target_tick = max(1, d_tick - lead_ticks)
+        for ri, r in enumerate(self.rounds):
+            nrs = self._round_next_starts[ri] if ri < len(self._round_next_starts) else None
+            upper = max(int(r["end_tick"]) + 192, nrs - 1) if nrs is not None else int(r["end_tick"]) + 192
+            if int(r["start_tick"]) - 320 <= d_tick <= upper:
+                if ri > 0:
+                    target_tick = max(target_tick, int(self.rounds[ri - 1]["end_tick"]) + 32)
+                break
+        if not self._jump_locked_to(target_tick, now):
+            return None
+        self._lock_last_death_idx = target_di
+        self._lock_last_kill_idx = None
+        self._on_manual_seek(target_tick)
+        return (target_di + 1, len(deaths))
+
+    def jump_to_locked_death(self, death_num_1based: int) -> tuple[int, int] | None:
+        if not self._lock_enabled or self._lock_target_idx is None or not self._lock_deaths:
+            self._last_jump_status = "no_death"
+            return None
+        target_di = max(0, min(len(self._lock_deaths) - 1, int(death_num_1based) - 1))
+        return self._jump_to_locked_death_index(target_di, time.monotonic())
+
+    def jump_locked_death(self, delta: int) -> tuple[int, int] | None:
+        if not self._lock_enabled or self._lock_target_idx is None or not self._lock_deaths:
+            self._last_jump_status = "no_death"
+            return None
+        if delta == 0:
+            self._last_jump_status = "ok"
+            return None
+        now = time.monotonic()
+        deaths = self._lock_deaths
+        lead_ticks = int(round(self._lock_death_lead * self.tickrate))
+        cur_tick = int(round(self._exact_tick))
+        di = self._lock_last_death_idx
+        di_active = (
+            di is not None
+            and 0 <= di < len(deaths)
+            and (
+                (self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until)
+                or (deaths[di] - lead_ticks - 96 <= cur_tick <= deaths[di] + 64)
+            )
+        )
+        if di_active:
+            target_di = di + delta
+            if target_di < 0 or target_di >= len(deaths):
+                self._last_jump_status = "no_death"
+                return None
+        elif delta > 0:
+            pos = bisect.bisect_right(deaths, cur_tick + 32) + (delta - 1)
+            if pos >= len(deaths):
+                self._last_jump_status = "no_death"
+                return None
+            target_di = pos
+        else:
+            pos = bisect.bisect_left(deaths, cur_tick - 32) + delta
+            if pos < 0:
+                self._last_jump_status = "no_death"
+                return None
+            target_di = pos
+
+        return self._jump_to_locked_death_index(target_di, now)
+
     def set_player_lock(
         self,
         enabled: bool,
@@ -686,6 +842,8 @@ class PlayerLockMixin:
         save_skip: bool | None = None,
         enemy_save_skip: bool | None = None,
         halftime_skip: bool | None = None,
+        kill_lead: int | float | None = None,
+        death_lead: int | float | None = None,
     ):
         prev_enabled = self._lock_enabled
         prev_sid = self._lock_target_sid
@@ -703,6 +861,10 @@ class PlayerLockMixin:
             self._halftime_skip = bool(halftime_skip)
         if round_lead is not None:
             self.cfg["player_lock_round_lead"] = _normalize_round_lead(round_lead)
+        if kill_lead is not None:
+            self._lock_kill_lead = kill_lead
+        if death_lead is not None:
+            self._lock_death_lead = death_lead
         if (self._lock_round_lead_auto, self._lock_round_lead) != prev_lead_pair:
             self._round_entry_cache_key = None
 

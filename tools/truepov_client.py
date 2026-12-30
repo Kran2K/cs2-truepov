@@ -219,6 +219,11 @@ class TruePOVClient:
             return self.control("jump_kill", kill=int(kill_num))
         return self.control("jump_kill", delta=int(delta))
 
+    def jump_death(self, death_num: int | None = None, *, delta: int = 1) -> dict:
+        if death_num is not None:
+            return self.control("jump_death", death=int(death_num))
+        return self.control("jump_death", delta=int(delta))
+
     def jump_tick(self, tick: int) -> dict:
         return self.control("jump_tick", tick=int(tick))
 

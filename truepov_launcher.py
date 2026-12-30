@@ -48,7 +48,7 @@ from tools.demo_extractor import (
     parse_demo,
     resolve_demo_file,
 )
-from tools.web_overlay_server import WEB_OVERLAY_URL, start_web_overlay_server
+from tools.web_overlay_server import WEB_OVERLAY_PORT, WEB_OVERLAY_URL, start_web_overlay_server
 from truepov.i18n import (
     DEFAULT_LANGUAGE,
     SUPPORTED_LANGUAGES,
@@ -137,6 +137,8 @@ _NO_OVERLAY_MSG = "Overlay not initialized"
 _REMOTE_LOCK_SETTING_KEYS = (
     "player_lock_delay",
     "player_lock_round_lead",
+    "player_lock_kill_lead",
+    "player_lock_death_lead",
     "player_lock_save_skip",
     "player_lock_enemy_save_skip",
     "halftime_skip",
@@ -144,6 +146,8 @@ _REMOTE_LOCK_SETTING_KEYS = (
 _REMOTE_LOCK_SETTING_ALIASES = (
     ("death_delay", "player_lock_delay"),
     ("round_lead", "player_lock_round_lead"),
+    ("kill_lead", "player_lock_kill_lead"),
+    ("death_lead", "player_lock_death_lead"),
     ("save_skip", "player_lock_save_skip"),
     ("enemy_save_skip", "player_lock_enemy_save_skip"),
 )
@@ -631,7 +635,11 @@ class LauncherWindow(QWidget):
         except OSError:
             self.http_server = None
             startup_warning_key = ("launcher.status.port_in_use", {"port": LOCAL_HTTP_PORT})
-        self.web_overlay_server = start_web_overlay_server()
+        try:
+            self._web_overlay_port = int(load_overlay_cfg_file().get("web_overlay_port", WEB_OVERLAY_PORT))
+        except (TypeError, ValueError):
+            self._web_overlay_port = WEB_OVERLAY_PORT
+        self.web_overlay_server = start_web_overlay_server(port=self._web_overlay_port)
         self._write_api_info()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
@@ -808,9 +816,35 @@ class LauncherWindow(QWidget):
         if start_minimized:
             self.showMinimized()
 
+    def _configured_web_overlay_url(self) -> str:
+        if self.web_overlay_server is not None:
+            return self.web_overlay_server.url
+        port = int(getattr(self, "_web_overlay_port", WEB_OVERLAY_PORT))
+        return f"http://127.0.0.1:{port}"
+
+    def _set_web_overlay_port(self, port: int) -> bool:
+        target = int(port)
+        if self.web_overlay_server is not None and int(self.web_overlay_server.port) == target:
+            self._web_overlay_port = target
+            return True
+        new_srv = start_web_overlay_server(port=target)
+        if new_srv is None:
+            return False
+        old_srv = self.web_overlay_server
+        self.web_overlay_server = new_srv
+        self._web_overlay_port = int(new_srv.port)
+        if old_srv is not None:
+            old_srv.stop()
+        if self.overlay is not None:
+            self.overlay.web_overlay_server = new_srv
+            self.overlay._web_overlay_last_vmask = 0
+            self.overlay._web_overlay_layer_sigs.clear()
+        self._write_api_info()
+        return True
+
     def _write_api_info(self):
         api_port = int(self.http_server.server_port) if self.http_server is not None else None
-        web_url = self.web_overlay_server.url if self.web_overlay_server is not None else WEB_OVERLAY_URL
+        web_url = self._configured_web_overlay_url()
         info = {
             "pid": os.getpid(),
             "version": self._app_version or "dev",
@@ -1133,6 +1167,7 @@ class LauncherWindow(QWidget):
             web_overlay_server=self.web_overlay_server,
             on_quit_callback=self._cleanup_resources,
             on_language_changed=self._set_language,
+            on_web_overlay_port_changed=self._set_web_overlay_port,
         )
 
     def _ensure_overlay_for_ready_demo(self, force_reload: bool = False) -> bool:
@@ -1520,6 +1555,10 @@ class LauncherWindow(QWidget):
                 if apply_errs:
                     return _api_validation_error(apply_errs)
             else:
+                if "web_overlay_port" in clean_overlay:
+                    target_port = int(clean_overlay["web_overlay_port"])
+                    if not self._set_web_overlay_port(target_port):
+                        return _api_validation_error([f"Web overlay port {target_port} is unavailable."])
                 ov_cfg = load_overlay_cfg_file()
                 ov_cfg.update(clean_overlay)
                 ov_cfg = normalize_overlay_cfg(ov_cfg)
@@ -1567,6 +1606,8 @@ class LauncherWindow(QWidget):
             save_skip=bool(self.overlay.cfg["player_lock_save_skip"]),
             enemy_save_skip=bool(self.overlay.cfg["player_lock_enemy_save_skip"]),
             halftime_skip=bool(self.overlay.cfg["halftime_skip"]),
+            kill_lead=int(self.overlay.cfg["player_lock_kill_lead"]),
+            death_lead=int(self.overlay.cfg["player_lock_death_lead"]),
         )
         self.overlay.settings_win.refresh_state()
         return (True, "")
@@ -1663,7 +1704,7 @@ class LauncherWindow(QWidget):
         web_srv = self.web_overlay_server
         status["web_overlay"] = {
             "running": web_srv is not None,
-            "url": web_srv.url if web_srv is not None else WEB_OVERLAY_URL,
+            "url": self._configured_web_overlay_url(),
             "clients": web_srv.client_count() if web_srv is not None else 0,
         }
         return status
@@ -2036,6 +2077,7 @@ class LauncherWindow(QWidget):
             "spec_player": self._ctl_spec_player,
             "jump_round": self._ctl_jump_round,
             "jump_kill": self._ctl_jump_kill,
+            "jump_death": self._ctl_jump_death,
             "jump_tick": self._ctl_jump_tick,
             "pause": self._ctl_pause_resume,
             "resume": self._ctl_pause_resume,
@@ -2234,6 +2276,38 @@ class LauncherWindow(QWidget):
             return _api_error(409, "No matching kill available (check player lock)")
         self.overlay.settings_win.refresh_info()
         return (200, {"ok": True, "kill": res[0], "total_kills": res[1]})
+
+    def _ctl_jump_death(self, action: str, payload: dict) -> tuple[int, dict]:
+        err = self._require_demo_overlay()
+        if err is not None:
+            return err
+        if "death" in payload:
+            raw_d = payload["death"]
+            if isinstance(raw_d, bool):
+                return _api_error(400, "'death' must be an integer")
+            try:
+                d_num = int(raw_d)
+            except (TypeError, ValueError, OverflowError):
+                return _api_error(400, "'death' must be an integer")
+            res = self.overlay.jump_to_locked_death(d_num)
+        else:
+            raw_delta = payload.get("delta", 1)
+            if isinstance(raw_delta, bool):
+                return _api_error(400, "'delta' must be an integer")
+            try:
+                delta = int(raw_delta)
+            except (TypeError, ValueError, OverflowError):
+                return _api_error(400, "'delta' must be an integer")
+            if delta == 0:
+                return _api_error(400, "'delta' must be non-zero")
+            res = self.overlay.jump_locked_death(delta)
+        if res is None:
+            st = getattr(self.overlay, "_last_jump_status", "")
+            if st == "disconnected":
+                return _api_error(409, _NETCON_DISCONNECTED_MSG)
+            return _api_error(409, "No matching death available (check player lock)")
+        self.overlay.settings_win.refresh_info()
+        return (200, {"ok": True, "death": res[0], "total_deaths": res[1]})
 
     def _ctl_jump_tick(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_demo_overlay()
