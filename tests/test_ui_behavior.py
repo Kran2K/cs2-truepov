@@ -316,6 +316,64 @@ class UiBehaviorTests(unittest.TestCase):
                     win.drop_banner.set_state("Custom parse error", "", None, is_error=True)
                     win._set_language("ja")
                     self.assertEqual(win.drop_banner._title, "Custom parse error")
+
+                    # Web port UI: revert clears dirty, Enter on invalid port is ignored, hideEvent resets
+                    sw.show()
+                    sw.spn_web_port.lineEdit().setText("8800")
+                    self.assertTrue(sw._web_port_dirty)
+                    self.assertTrue(sw.btn_apply_web_port.isEnabled())
+                    sw.spn_web_port.lineEdit().setText("8771")
+                    self.assertFalse(sw._web_port_dirty)
+                    self.assertFalse(sw.btn_apply_web_port.isEnabled())
+                    sw.spn_web_port.lineEdit().setText("80")
+                    self.assertFalse(sw.btn_apply_web_port.isEnabled())
+                    with mock.patch.object(ov, "set_web_overlay_port") as mock_set_port:
+                        sw._on_apply_web_port()
+                        mock_set_port.assert_not_called()
+                    sw.hide()
+                    self.assertFalse(sw._web_port_dirty)
+                    self.assertEqual(sw.spn_web_port.lineEdit().text(), "8771")
+
+                    # reset_all_settings still resets other fields even if port 8767 is busy
+                    ov.cfg["hud_alpha"] = 0.25
+                    with mock.patch("truepov.overlay.start_web_overlay_server", return_value=None):
+                        ov.reset_all_settings()
+                    self.assertAlmostEqual(ov.cfg["hud_alpha"], to.DEFAULT_OVERLAY_CFG["hud_alpha"], places=2)
+                    self.assertEqual(ov.cfg["web_overlay_port"], 8771)
+
+                    # VoiceOverlay clamps horizontally and vertically inside cs2_rect
+                    vo = ov.voice_overlay
+                    ov.cfg["voice_x"] = 0.99
+                    ov.cfg["voice_y"] = 0.99
+                    vo.update_placement((100, 100, 800, 600, True))
+                    self.assertLessEqual(vo.x() + vo.width(), 900)
+                    self.assertLessEqual(vo.y() + vo.height(), 700)
+                    self.assertGreaterEqual(vo.x(), 100)
+                    self.assertGreaterEqual(vo.y(), 100)
+
+                    # StrafeOverlay left-edge drag clamps width without sliding the right edge
+                    so = ov.strafe_overlay
+                    ov.cfg["strafe_scale"] = 1.0
+                    ov.cfg["strafe_width"] = 300
+                    ov.cfg["strafe_x"] = 0.5
+                    ov.cfg["strafe_y"] = 0.5
+                    so.update_placement((0, 0, 1920, 1080, True))
+                    orig_right = so.x() + so.width()
+                    so._resizing_edge = "left"
+                    so._resize_start_gx = so.x()
+                    so._resize_start_width = so.width()
+                    so._resize_start_x = so.x()
+                    so._resize_start_right = orig_right
+                    move_ev = QMouseEvent(
+                        QEvent.MouseMove,
+                        QPointF(0.0, 10.0),
+                        QPointF(float(so.x() - 2000), 10.0),
+                        Qt.NoButton,
+                        Qt.LeftButton,
+                        Qt.NoModifier,
+                    )
+                    so.mouseMoveEvent(move_ev)
+                    self.assertEqual(so.x() + so.width(), orig_right)
                 finally:
                     ov.quit_overlay()
                     win._cleanup_resources()

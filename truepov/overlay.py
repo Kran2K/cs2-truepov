@@ -169,7 +169,10 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._cs2_foreground: bool = False
         self._web_overlay_next_push_ts: float = 0.0
         self._radar_web_capture_pending: bool = False
-        self._radar_web_captured_rgba: tuple[int, int, bytes] | None = None
+        self._radar_web_captured_rgba: tuple[int, int, object, bytes] | None = None
+        self._last_painted_radar_sig: object = None
+        self._active_skip = None
+        self._last_full_scan_ts: float = 0.0
         self._web_overlay_img_bufs: dict[int, QImage] = {}
         self._web_overlay_layer_sigs: dict[int, object] = {}
         self._web_overlay_last_canvas: tuple[int, int] = (0, 0)
@@ -417,10 +420,14 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self.update()
 
     def reset_all_settings(self):
-        self.apply_settings(dict(DEFAULT_OVERLAY_CFG))
+        defaults = dict(DEFAULT_OVERLAY_CFG)
+        target_port = int(defaults.pop("web_overlay_port", WEB_OVERLAY_PORT_DEFAULT))
+        self.apply_settings(defaults)
+        if self.set_web_overlay_port(target_port):
+            self._save_cfg()
 
     def _poll_skip_cancel_key(self, cs_rect):
-        info = self.skip_banner_overlay.active_skip
+        info = self._get_active_skip_state()
         if self.edit_mode or info is None:
             self._skip_cancel_active_id = None
             self._skip_cancel_prev_down.clear()
@@ -614,6 +621,11 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._hud_paint_sigs.clear()
         self._web_overlay_layer_sigs.clear()
         self._desktop_radar_sig = None
+        self._radar_web_capture_pending = False
+        self._radar_web_captured_rgba = None
+        self._last_painted_radar_sig = None
+        self._active_skip = None
+        self._last_full_scan_ts = 0.0
         self._lower_floor_blend = 0.0
         self._lower_floor_initialized = False
         self._lower_floor_last_ts = 0.0
@@ -821,7 +833,31 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._save_cfg()
 
     def reload_demo(self, data: dict, radar_pixmap: QPixmap, lower_pixmap: QPixmap | None):
+        prev_lock_enabled = self._lock_enabled
+        prev_lock_sid = self._lock_target_sid
         self._init_demo_state(data, radar_pixmap, lower_pixmap)
+        if hasattr(self, "settings_win"):
+            self.settings_win.remote_panel.clear_feedback()
+        if prev_lock_enabled and prev_lock_sid:
+            if prev_lock_sid in self.sid_to_idx:
+                self._set_pov_idx(self.sid_to_idx[prev_lock_sid])
+                with self.sync_state.lock:
+                    observer_slots = dict(self.sync_state.gsi_observer_slots)
+                    p_names = dict(self.sync_state.gsi_player_names)
+                cmds = self._build_spec_commands(
+                    self._lock_target_sid,
+                    self._lock_target_name,
+                    observer_slots,
+                    p_names,
+                    attempt=0,
+                    lock_accid=self._lock_target_accid,
+                )
+                self.netcon.send_cmd("; ".join(cmds))
+            else:
+                self._lock_enabled = False
+                self._lock_target_sid = ""
+                self._lock_target_idx = None
+                self.netcon.send_cmd("spec_lock_to_accountid 0")
         self.settings_win.populate_players(self.players)
         self.settings_win.refresh_state()
         if self.settings_win.isVisible():
@@ -872,6 +908,9 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self._hud_paint_sigs["keys_enabled"] = keys_sig
                 if self.keystroke_overlay.isVisible():
                     self.keystroke_overlay.update()
+        else:
+            self.keystroke_overlay.display_mask = 0
+            self._hud_paint_sigs.pop("keys_enabled", None)
 
         if self.cfg.get("strafe_enabled", True):
             win_ticks = self._strafe_window_ticks()
@@ -922,6 +961,14 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self._hud_paint_sigs["strafe_enabled"] = strafe_sig
                 if self.strafe_overlay.isVisible():
                     self.strafe_overlay.update()
+        else:
+            self._hud_strafe_data_key = None
+            self.strafe_overlay.spans = []
+            self.strafe_overlay.recent_shots = []
+            self.strafe_overlay.recent_hits = []
+            self.strafe_overlay.recent_deaths = []
+            self.strafe_overlay.vel_samples = []
+            self._hud_paint_sigs.pop("strafe_enabled", None)
 
         if self.cfg.get("utility_hit_enabled", True):
             utility_hit_data_key = (self.pov_idx, display_tick)
@@ -988,13 +1035,14 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.voice_overlay.active_speakers = []
             self._hud_paint_sigs.pop("voice_hud_enabled", None)
 
+        skip_info = (
+            self._get_active_death_skip()
+            or self._get_active_final_pause()
+            or self._get_active_halftime_skip()
+            or self._get_active_save_skip()
+        )
+        self._active_skip = skip_info
         if self.cfg.get("skip_banner_enabled", True):
-            skip_info = (
-                self._get_active_death_skip()
-                or self._get_active_final_pause()
-                or self._get_active_halftime_skip()
-                or self._get_active_save_skip()
-            )
             self.skip_banner_overlay.active_skip = skip_info
             skip_norm = _skip_banner_paint_sig(skip_info)
             skip_sig = (
@@ -1089,17 +1137,17 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self.utility_chat_overlay.sync_edit_mode(self.edit_mode)
 
         if "keys_style" in clean or "keys_scale" in clean:
-            self.keystroke_overlay.apply_scale()
+            self.keystroke_overlay.update_placement()
         if "strafe_style" in clean or "strafe_scale" in clean or "strafe_width" in clean:
-            self.strafe_overlay.apply_scale()
+            self.strafe_overlay.update_placement()
         if "utility_hit_scale" in clean:
-            self.utility_hit_overlay.apply_scale()
+            self.utility_hit_overlay.update_placement()
         if "skip_banner_scale" in clean:
-            self.skip_banner_overlay.apply_scale()
+            self.skip_banner_overlay.update_placement()
         if "utility_chat_scale" in clean:
-            self.utility_chat_overlay.apply_scale()
+            self.utility_chat_overlay.update_placement()
         if "voice_scale" in clean:
-            self.voice_overlay.apply_scale()
+            self.voice_overlay.update_placement()
 
         placement_keys = {
             "rel_x",
@@ -1139,6 +1187,19 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         self._radar_web_capture_pending = False
         self._radar_web_captured_rgba = None
 
+    def _set_pov_idx(self, new_idx: int, *, sync_voice: bool = True) -> bool:
+        new_i = int(new_idx)
+        if new_i == self.pov_idx:
+            return False
+        self.pov_idx = new_i
+        self._last_frame_floor = -1
+        self.last_seen.clear()
+        self._last_voice_mask = None
+        self._reset_trueview_live_state(clear_detected=False)
+        if sync_voice:
+            self._sync_voice_cvars(in_menu=self._last_voice_in_menu)
+        return True
+
     def _update_pov_from_lock_or_observer(self, observed_sid: str):
         if self._lock_enabled and self._lock_target_idx is not None:
             desired_pov = (
@@ -1146,16 +1207,82 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 if (self._lock_final_spec_sid and self._lock_final_spec_sid in self.sid_to_idx)
                 else self._lock_target_idx
             )
-            if self.pov_idx != desired_pov:
-                self.pov_idx = desired_pov
-                self._last_frame_floor = -1
-                self._reset_trueview_live_state(clear_detected=False)
+            self._set_pov_idx(desired_pov, sync_voice=False)
         elif observed_sid and observed_sid in self.sid_to_idx:
-            new_pov = self.sid_to_idx[observed_sid]
-            if new_pov != self.pov_idx:
-                self.pov_idx = new_pov
-                self._last_frame_floor = -1
-                self._reset_trueview_live_state(clear_detected=False)
+            self._set_pov_idx(self.sid_to_idx[observed_sid], sync_voice=False)
+
+    def _step_lower_floor_blend(self, rt: float, now: float) -> None:
+        raw_lmz = self.overview.get("lower_max_z")
+        lower_max_z: float | None = None
+        if raw_lmz is not None and not isinstance(raw_lmz, bool):
+            try:
+                f_lmz = float(raw_lmz)
+                if math.isfinite(f_lmz):
+                    lower_max_z = f_lmz
+            except (TypeError, ValueError):
+                lower_max_z = None
+        if self.lower_pixmap is None or lower_max_z is None or not self.frames:
+            self._lower_floor_blend = 0.0
+            self._lower_floor_initialized = False
+            return
+        fi = max(0, min(len(self.frames) - 1, int(self._tick_to_frame(rt))))
+        p_states = self.frames[fi][2]
+        if not p_states:
+            return
+        pov_st = next((p for p in p_states if p[0] == self.pov_idx), p_states[0])
+        pov_id = int(pov_st[0])
+        pov_z = float(pov_st[3])
+        target_lower = 1.0 if pov_z < lower_max_z else 0.0
+        snap = (
+            not self._lower_floor_initialized
+            or self._lower_floor_last_pov != pov_id
+            or self._lower_floor_last_tick is None
+            or abs(rt - self._lower_floor_last_tick) > self.tickrate * 2.0
+            or (now - self._lower_floor_last_ts) > 0.5
+        )
+        if snap:
+            self._lower_floor_blend = target_lower
+            self._lower_floor_initialized = True
+        else:
+            from truepov.config import RADAR_FLOOR_FADE_SEC
+
+            dt_fade = max(0.0, now - self._lower_floor_last_ts)
+            step = dt_fade / max(1e-3, RADAR_FLOOR_FADE_SEC)
+            if target_lower > self._lower_floor_blend:
+                self._lower_floor_blend = min(1.0, self._lower_floor_blend + step)
+            elif target_lower < self._lower_floor_blend:
+                self._lower_floor_blend = max(0.0, self._lower_floor_blend - step)
+        self._lower_floor_last_ts = now
+        self._lower_floor_last_pov = pov_id
+        self._lower_floor_last_tick = rt
+
+    def _compute_radar_render_sig(self, rt: float, tab_held: bool) -> tuple:
+        speaking = self._get_radar_speaking_alphas(int(round(rt)))
+        speaking_sig = tuple((pid, round(a, 2)) for pid, a in sorted(speaking.items())) if speaking else ()
+        return (
+            self.width(),
+            self.height(),
+            round(rt, 4),
+            self.pov_idx,
+            self.pov_mode,
+            self.edit_mode,
+            tab_held,
+            self.cfg.get("rotate"),
+            self.cfg.get("always_centered"),
+            self.cfg.get("square"),
+            self.cfg.get("stretch_43"),
+            self.cfg.get("radar_scale"),
+            self.cfg.get("icon_scale"),
+            self.cfg.get("bg_alpha"),
+            self.cfg.get("hud_color"),
+            self.cfg.get("radar_utility"),
+            self.cfg.get("radar_elev_arrows"),
+            round(self._trueview_pov_lead_ticks()[0], 2),
+            self._noise_circle,
+            round(self._lower_floor_blend, 3),
+            speaking_sig,
+            get_language(),
+        )
 
     @staticmethod
     def _sync_desktop_child(
@@ -1224,49 +1351,34 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             should_show_web = bool(has_web_clients and in_game)
             if not should_show_desktop:
                 self._hide_all_overlays()
-            if not should_show_desktop and not should_show_web:
+            if not should_show_web:
                 self._clear_web_overlay_state(has_web_clients)
-                if gsi_ok and not in_menu:
-                    self._update_pov_from_lock_or_observer(observed_sid)
-                    if gsi_live:
-                        self._sync_tick_from_gsi(
-                            now,
-                            gsi_live,
-                            pos_seq,
-                            timer_seq,
-                            timer_delta_sec,
-                            timer_wall_dt,
-                            gsi_phase,
-                            gsi_phase_ends_in,
-                            gsi_phase_fresh,
-                            pos_change_ts,
-                            observed_sid,
-                        )
-                    self._sync_voice_cvars(force=just_connected or just_entered_demo, netcon_ok=netcon_ok, in_menu=in_menu)
-                else:
+            if not should_show_desktop and not should_show_web:
+                if not (gsi_ok and not in_menu):
                     self._sync_voice_cvars(netcon_ok=netcon_ok, in_menu=True)
-                return
+                    return
 
-            if self.cfg.get("radar_enabled", True):
-                self._apply_saved_placement(cs_rect)
-                if should_show_desktop and not self.isVisible():
-                    self.show()
-                    self._apply_win32_styles(click_through=True)
-            elif self.isVisible():
-                self.hide()
+            if should_show_desktop or should_show_web:
+                if self.cfg.get("radar_enabled", True):
+                    self._apply_saved_placement(cs_rect)
+                    if should_show_desktop and not self.isVisible():
+                        self.show()
+                        self._apply_win32_styles(click_through=True)
+                elif self.isVisible():
+                    self.hide()
 
-            self._sync_desktop_child(
-                self.keystroke_overlay,
-                bool(self.cfg.get("keys_enabled", True) and self.has_keystrokes),
-                cs_rect,
-                should_show_desktop,
-            )
-            self._sync_desktop_child(
-                self.strafe_overlay,
-                bool(self.cfg.get("strafe_enabled", True)),
-                cs_rect,
-                should_show_desktop,
-            )
+                self._sync_desktop_child(
+                    self.keystroke_overlay,
+                    bool(self.cfg.get("keys_enabled", True) and self.has_keystrokes),
+                    cs_rect,
+                    should_show_desktop,
+                )
+                self._sync_desktop_child(
+                    self.strafe_overlay,
+                    bool(self.cfg.get("strafe_enabled", True)),
+                    cs_rect,
+                    should_show_desktop,
+                )
         else:
             fg_ok = _is_cs2_or_self_foreground()
             should_show_desktop = fg_ok
@@ -1328,6 +1440,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._last_frame_floor = cur_floor
             self._update_last_seen_and_deaths(cur_floor)
 
+        self._step_lower_floor_blend(rt, now)
+
         tab_held = bool(self._cs2_foreground and not self.edit_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
         self._refresh_hud_overlays(force=False, now=now, tab_held=tab_held)
         self._poll_skip_cancel_key(cs_rect)
@@ -1347,6 +1461,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         if self.edit_mode:
             self.settings_win.refresh_info()
             self.settings_win.refresh_voice_ui()
+        if not should_show_desktop and not should_show_web:
+            return
         if not self.edit_mode and cs_rect:
             self._sync_desktop_child(
                 self.utility_hit_overlay,
@@ -1374,9 +1490,10 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 cs_rect,
                 should_show_desktop,
             )
+        radar_sig = self._compute_radar_render_sig(rt, tab_held)
         if should_show_web:
             ref_rect = cs_rect[:4] if cs_rect else self._ref_rect()
-            self._push_web_overlay_frame(now, ref_rect)
+            self._push_web_overlay_frame(now, ref_rect, radar_sig=radar_sig)
         if should_show_web and self.isVisible() and self.cfg.get("radar_enabled", True):
             if self._web_overlay_last_vmask == 0 or now >= (self._web_overlay_next_push_ts - 0.006):
                 self._radar_web_capture_pending = True
@@ -1384,29 +1501,6 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             self._radar_web_capture_pending = False
             self._radar_web_captured_rgba = None
         if self.isVisible():
-            radar_sig = (
-                self.width(),
-                self.height(),
-                round(rt, 4),
-                self.pov_idx,
-                self.pov_mode,
-                self.edit_mode,
-                tab_held,
-                self.cfg.get("rotate"),
-                self.cfg.get("always_centered"),
-                self.cfg.get("square"),
-                self.cfg.get("stretch_43"),
-                self.cfg.get("radar_scale"),
-                self.cfg.get("icon_scale"),
-                self.cfg.get("bg_alpha"),
-                self.cfg.get("hud_color"),
-                self.cfg.get("radar_utility"),
-                self.cfg.get("radar_elev_arrows"),
-                round(self._trueview_pov_lead_ticks()[0], 2),
-                self._noise_circle,
-                round(self._lower_floor_blend, 3),
-                get_language(),
-            )
             if self._radar_web_capture_pending or radar_sig != self._desktop_radar_sig:
                 self._desktop_radar_sig = radar_sig
                 self.update()
@@ -1433,7 +1527,13 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         nbytes = w * h * 4
         return (w, h, bytes(rgba.constBits())[:nbytes])
 
-    def _push_web_overlay_frame(self, now: float, ref_rect: tuple[int, int, int, int]):
+    def _push_web_overlay_frame(
+        self,
+        now: float,
+        ref_rect: tuple[int, int, int, int],
+        *,
+        radar_sig: tuple | None = None,
+    ):
         if self.web_overlay_server is None:
             return
         period = 1.0 / WEB_OVERLAY_FPS
@@ -1448,34 +1548,32 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
         cw = max(1, min(65535, int(cw)))
         ch = max(1, min(65535, int(ch)))
         rt = self._render_tick()
+        trueview_lead, _, _ = self._trueview_pov_lead_ticks()
+        pov_rt = rt + trueview_lead
+        if self._frame_ticks:
+            pov_rt = max(float(self._frame_ticks[0]), min(float(self._frame_ticks[-1]), pov_rt))
+        pov_display_tick = int(round(pov_rt))
         tab_hidden = bool(self._cs2_foreground and not self.edit_mode and (user32.GetAsyncKeyState(VK_TAB) & 0x8000))
+        eff_radar_sig = radar_sig if radar_sig is not None else self._compute_radar_render_sig(rt, tab_hidden)
+        anim_bucket = int(now * 60.0)
+        lang_code = get_language()
+        has_burn_pulse = (
+            self._is_playing
+            and not self.edit_mode
+            and any(h.is_burning for h in self.utility_hit_overlay.active_hits)
+        )
+        has_voice_pulse = (
+            self._is_playing
+            and not self.edit_mode
+            and bool(self.voice_overlay.active_speakers)
+        )
 
         layer_specs: list[tuple[int, QWidget, bool, object]] = [
             (
                 0,
                 self,
                 bool(self.cfg.get("radar_enabled", True) and not tab_hidden),
-                (
-                    self.width(),
-                    self.height(),
-                    round(rt, 3),
-                    self.pov_idx,
-                    self.pov_mode,
-                    self.edit_mode,
-                    self.cfg.get("rotate"),
-                    self.cfg.get("always_centered"),
-                    self.cfg.get("square"),
-                    self.cfg.get("stretch_43"),
-                    self.cfg.get("radar_scale"),
-                    self.cfg.get("icon_scale"),
-                    self.cfg.get("bg_alpha"),
-                    self.cfg.get("hud_color"),
-                    self.cfg.get("radar_utility"),
-                    self.cfg.get("radar_elev_arrows"),
-                    round(self._trueview_pov_lead_ticks()[0], 2),
-                    self._noise_circle,
-                    round(self._lower_floor_blend, 3),
-                ),
+                eff_radar_sig,
             ),
             (
                 1,
@@ -1488,7 +1586,10 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("keys_style"),
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("keys_scale"),
+                    self.cfg.get("strafe_enabled"),
+                    self.has_keystrokes,
                     self.edit_mode,
+                    lang_code,
                 ),
             ),
             (
@@ -1501,9 +1602,12 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     round(self.strafe_overlay.display_speed, 1),
                     self.strafe_overlay.weapon_max_speed,
                     self.strafe_overlay.is_airborne,
-                    int(round(rt)),
+                    pov_display_tick,
+                    self.pov_idx,
                     len(self.strafe_overlay.spans),
                     len(self.strafe_overlay.recent_shots),
+                    len(self.strafe_overlay.recent_hits),
+                    len(self.strafe_overlay.recent_deaths),
                     len(self.strafe_overlay.vel_samples),
                     self.cfg.get("strafe_style"),
                     self.cfg.get("hud_alpha"),
@@ -1511,6 +1615,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("strafe_window_sec"),
                     self.cfg.get("strafe_scale"),
                     self.edit_mode,
+                    lang_code,
                 ),
             ),
             (
@@ -1524,6 +1629,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("utility_hit_scale"),
                     self.edit_mode,
+                    anim_bucket if has_burn_pulse else 0,
+                    lang_code,
                 ),
             ),
             (
@@ -1537,6 +1644,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("voice_scale"),
                     self.edit_mode,
+                    anim_bucket if has_voice_pulse else 0,
+                    lang_code,
                 ),
             ),
             (
@@ -1553,6 +1662,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("skip_banner_scale"),
                     self.edit_mode,
+                    lang_code,
                 ),
             ),
             (
@@ -1569,6 +1679,7 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                     self.cfg.get("hud_alpha"),
                     self.cfg.get("utility_chat_scale"),
                     self.edit_mode,
+                    lang_code,
                 ),
             ),
         ]
@@ -1587,8 +1698,9 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
             vmask |= 1 << lid
             prev = self._web_overlay_layer_sigs.get(lid)
             if prev is None or prev[0] != sig:
-                if lid == 0 and self._radar_web_captured_rgba is not None and self._radar_web_captured_rgba[:2] == (w, h):
-                    rendered = self._radar_web_captured_rgba
+                cap = self._radar_web_captured_rgba
+                if lid == 0 and cap is not None and cap[0] == w and cap[1] == h and cap[2] == sig:
+                    rendered: tuple[int, int, bytes] | None = (cap[0], cap[1], cap[3])
                     self._radar_web_captured_rgba = None
                 else:
                     rendered = self._render_widget_rgba(lid, widget)
@@ -1786,7 +1898,8 @@ class TruePovOverlay(PlayerLockMixin, SyncEngineMixin, HudDataMixin, QWidget):
                 self._paint_radar(bp)
                 bp.end()
                 rgba = buf.convertToFormat(QImage.Format_RGBA8888)
-                self._radar_web_captured_rgba = (w, h, bytes(rgba.constBits())[: w * h * 4])
+                cap_sig = self._compute_radar_render_sig(self._render_tick(), tab_held and not self.edit_mode)
+                self._radar_web_captured_rgba = (w, h, cap_sig, bytes(rgba.constBits())[: w * h * 4])
                 if self.devicePixelRatioF() <= 1.01:
                     sp = QPainter(self)
                     sp.drawImage(0, 0, buf)

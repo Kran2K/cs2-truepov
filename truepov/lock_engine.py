@@ -595,11 +595,10 @@ class PlayerLockMixin:
                 return pending
         return cur_tick
 
-    def current_round_info(self) -> tuple[int, int] | None:
-        if not self.rounds:
-            return None
+    def _round_index_at_tick(self, base_tick: int) -> int:
         n_rounds = len(self.rounds)
-        base_tick = self._effective_display_tick()
+        if n_rounds == 0:
+            return -1
         post_round_ticks = int(round(5.0 * self.tickrate))
         cur_ri = 0
         for i in range(1, n_rounds):
@@ -614,7 +613,13 @@ class PlayerLockMixin:
                 cur_ri = i
             else:
                 break
-        return (cur_ri + 1, n_rounds)
+        return cur_ri
+
+    def current_round_info(self) -> tuple[int, int] | None:
+        if not self.rounds:
+            return None
+        cur_ri = self._round_index_at_tick(self._effective_display_tick())
+        return (cur_ri + 1, len(self.rounds))
 
     def current_locked_kill_info(self) -> tuple[int, int] | None:
         if not self._lock_enabled or self._lock_target_idx is None:
@@ -673,19 +678,8 @@ class PlayerLockMixin:
             return None
         n_rounds = len(self.rounds)
         now = time.monotonic()
-        if self._lock_pending_target_tick is not None and now < self._lock_jump_cooldown_until:
-            base_tick = self._lock_pending_target_tick
-        else:
-            base_tick = int(round(self._exact_tick))
-        if base_tick < self._round_entry_tick(0) - 32:
-            cur_ri = -1
-        else:
-            cur_ri = 0
-            for i in range(n_rounds):
-                if self._round_entry_tick(i) <= base_tick + 32:
-                    cur_ri = i
-                else:
-                    break
+        base_tick = self._effective_display_tick(now)
+        cur_ri = self._round_index_at_tick(base_tick)
         if delta > 0 and cur_ri >= n_rounds - 1:
             self._last_jump_status = "at_last"
             return None
@@ -737,7 +731,7 @@ class PlayerLockMixin:
         now = time.monotonic()
         kills = self._lock_kills
         lead_ticks = int(round(self._lock_kill_lead * self.tickrate))
-        cur_tick = int(round(self._exact_tick))
+        cur_tick = self._effective_display_tick(now)
         ki = self._lock_last_kill_idx
         ki_active = (
             ki is not None
@@ -803,7 +797,7 @@ class PlayerLockMixin:
         now = time.monotonic()
         deaths = self._lock_deaths
         lead_ticks = int(round(self._lock_death_lead * self.tickrate))
-        cur_tick = int(round(self._exact_tick))
+        cur_tick = self._effective_display_tick(now)
         di = self._lock_last_death_idx
         di_active = (
             di is not None
@@ -996,6 +990,7 @@ class PlayerLockMixin:
             self._lock_final_spec_sid = ""
             return
         if only_if_enemy and not self._is_enemy_sid(observed_sid, fi, pov_team):
+            self._lock_final_spec_sid = ""
             return
         tm_sid, tm_accid, tm_name = picked
         self._lock_final_spec_sid = tm_sid
@@ -1010,15 +1005,15 @@ class PlayerLockMixin:
                     lock_accid=tm_accid,
                     force_lock_zero=True,
                 )
-                self.netcon.send_cmd("; ".join(cmds))
-                self._lock_last_enforce_ts = now
-                self._lock_last_mode_ts = now
-                self._lock_final_spec_attempt += 1
+                if self.netcon.send_cmd("; ".join(cmds)):
+                    self._lock_last_enforce_ts = now
+                    self._lock_last_mode_ts = now
+                    self._lock_final_spec_attempt += 1
         else:
             self._lock_final_spec_attempt = 0
             if now - self._lock_last_mode_ts >= 0.25:
-                self.netcon.send_cmd("spec_mode 2")
-                self._lock_last_mode_ts = now
+                if self.netcon.send_cmd("spec_mode 2"):
+                    self._lock_last_mode_ts = now
 
     def _find_lock_round_index(self, cur_tick: int) -> int:
         ri = 0
@@ -1030,15 +1025,27 @@ class PlayerLockMixin:
                 break
         return ri
 
+    def _get_active_skip_state(self):
+        active = getattr(self, "_active_skip", None)
+        if active is not None:
+            return active
+        if hasattr(self, "skip_banner_overlay"):
+            return self.skip_banner_overlay.active_skip
+        return None
+
     def _clear_skip_banner(self):
-        self.skip_banner_overlay.active_skip = None
+        self._active_skip = None
+        if hasattr(self, "skip_banner_overlay"):
+            self.skip_banner_overlay.active_skip = None
+            if not self.edit_mode and self.skip_banner_overlay.isVisible():
+                self.skip_banner_overlay.hide()
         self._hud_paint_sigs.pop("skip_banner_enabled", None)
-        if not self.edit_mode and self.skip_banner_overlay.isVisible():
-            self.skip_banner_overlay.hide()
 
     def _on_manual_seek(self, new_tick: int, *, clear_pending: bool = False):
         if clear_pending:
             self._lock_pending_target_tick = None
+            self._lock_last_kill_idx = None
+            self._lock_last_death_idx = None
         self._lock_auto_jumped_target = None
         self._lock_auto_jump_retries = 0
         self._death_skip_shown_key = None
@@ -1144,6 +1151,7 @@ class PlayerLockMixin:
             self._lock_auto_jump_retries = 0
         self._lock_auto_jumped_ts = now
         self._lock_last_kill_idx = None
+        self._lock_last_death_idx = None
         return True
 
     def _compute_smoothstep_fade(
@@ -1204,15 +1212,15 @@ class PlayerLockMixin:
                         attempt=self._lock_spec_attempt,
                         lock_accid=self._lock_target_accid if self._lock_spec_attempt == 0 else None,
                     )
-                    self.netcon.send_cmd("; ".join(cmds))
-                    self._lock_last_enforce_ts = now
-                    self._lock_last_mode_ts = now
-                    self._lock_spec_attempt += 1
+                    if self.netcon.send_cmd("; ".join(cmds)):
+                        self._lock_last_enforce_ts = now
+                        self._lock_last_mode_ts = now
+                        self._lock_spec_attempt += 1
             else:
                 self._lock_spec_attempt = 0
                 if now - self._lock_last_mode_ts >= 0.25:
-                    self.netcon.send_cmd("spec_mode 2")
-                    self._lock_last_mode_ts = now
+                    if self.netcon.send_cmd("spec_mode 2"):
+                        self._lock_last_mode_ts = now
 
         if not self._is_playing or self.edit_mode or not self._lock_rounds:
             return
@@ -1258,7 +1266,7 @@ class PlayerLockMixin:
                         if cur_tick < death_raw_end and (death_target - cur_tick) > 128:
                             jump_target = death_target
                             jump_target_ri = None
-                    else:
+                    elif not in_next_freeze_lead and (next_entry - cur_tick) > 128:
                         jump_target = next_entry
                         jump_target_ri = next_ri
                 elif (
@@ -1327,14 +1335,19 @@ class PlayerLockMixin:
                     elapsed_sec = (self._exact_tick - float(fin["death_tick"])) / max(1.0, self.tickrate)
                     if fin["won"]:
                         _enforce_final(only_if_enemy=(elapsed_sec < 2.5))
-                    elif not self._lock_final_pause_cancelled and not self._lock_final_paused:
+                    elif self._lock_final_paused:
+                        # Demo resumed playing after automatic match-end pause
+                        self._lock_final_paused = False
+                        self._lock_final_pause_cancelled = True
+                        _enforce_final(only_if_enemy=False)
+                    elif not self._lock_final_pause_cancelled:
                         delay_ticks = int(round(self._lock_death_delay * self.tickrate))
                         _enforce_final(only_if_enemy=True)
                         if cur_tick >= fin["death_tick"] + delay_ticks:
                             if self.netcon.send_cmd("demo_pause"):
                                 self._lock_final_paused = True
                                 self._clear_skip_banner()
-                    elif self._lock_final_pause_cancelled:
+                    else:
                         _enforce_final(only_if_enemy=False)
 
         if jump_target is not None:
@@ -1595,7 +1608,7 @@ class PlayerLockMixin:
         return None
 
     def cancel_halftime_skip_now(self):
-        info = self.skip_banner_overlay.active_skip or self._get_active_halftime_skip()
+        info = self._get_active_skip_state() or self._get_active_halftime_skip()
         if not isinstance(info, HalftimeSkip):
             return
         self._cancelled_halftime_skips.add(int(info.cancel_key[0]))
@@ -1638,14 +1651,14 @@ class PlayerLockMixin:
             return
 
     def cancel_save_skip_now(self):
-        info = self.skip_banner_overlay.active_skip or self._get_active_save_skip()
+        info = self._get_active_skip_state() or self._get_active_save_skip()
         if not isinstance(info, SaveSkip):
             return
         self._lock_cancelled_save_skips.add(info.cancel_key)
         self._clear_skip_banner()
 
     def cancel_death_skip_now(self):
-        info = self.skip_banner_overlay.active_skip or self._get_active_death_skip()
+        info = self._get_active_skip_state() or self._get_active_death_skip()
         if not isinstance(info, DeathSkip):
             return
         self._lock_cancelled_death_skips.add(info.cancel_key)
@@ -1653,7 +1666,7 @@ class PlayerLockMixin:
         self._clear_skip_banner()
 
     def cancel_active_skip(self) -> str | None:
-        info = self.skip_banner_overlay.active_skip
+        info = self._get_active_skip_state()
         if info is None:
             return None
         match info:
@@ -1677,7 +1690,7 @@ class PlayerLockMixin:
         return specs
 
     def skip_death_wait_now(self) -> bool:
-        info = self.skip_banner_overlay.active_skip or self._get_active_death_skip()
+        info = self._get_active_skip_state() or self._get_active_death_skip()
         if info is None:
             return False
         match info:
@@ -1696,6 +1709,7 @@ class PlayerLockMixin:
                 self._lock_auto_jumped_ts = now
                 self._lock_auto_jump_retries = 0
                 self._lock_last_kill_idx = None
+                self._lock_last_death_idx = None
                 self._clear_skip_banner()
                 return True
             case _:
@@ -1712,5 +1726,6 @@ class PlayerLockMixin:
         if not self._jump_locked_to(target_tick, now):
             return None
         self._lock_last_kill_idx = None
+        self._lock_last_death_idx = None
         self._on_manual_seek(target_tick)
         return (target_ri + 1, n_rounds)

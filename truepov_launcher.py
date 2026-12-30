@@ -42,6 +42,8 @@ from PySide6.QtWidgets import (
 )
 
 from tools.demo_extractor import (
+    ParseCancelled,
+    cancel_all_c4_extractors,
     find_cs2_dir,
     find_steam_exe,
     get_app_dir,
@@ -117,6 +119,7 @@ from truepov_overlay import (
     normalize_overlay_cfg,
     save_overlay_cfg_file,
     start_local_http_server,
+    validate_overlay_cfg_updates,
 )
 
 APP_DIR = get_app_dir()
@@ -126,6 +129,7 @@ PRESETS_PATH = APP_DIR / "presets.json"
 API_TOKEN_PATH = APP_DIR / "api_token"
 API_INFO_PATH = APP_DIR / "api_info.json"
 _resolve_lock = threading.Lock()
+_stage_lock = threading.Lock()
 _GSI_STALE_SEC = 5.0
 _STATUS_COLOR = "#8c96a6"
 _WARN_COLOR = STATUS_WARN
@@ -615,10 +619,7 @@ class LauncherWindow(QWidget):
         self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css()))
 
         self._api_token = secrets.token_urlsafe(32)
-        try:
-            atomic_write_text(API_TOKEN_PATH, self._api_token)
-        except OSError:
-            pass
+        self._owns_api_files = False
 
         self.sync_state = SyncState()
         self.event_bus = EventBroadcaster()
@@ -640,11 +641,18 @@ class LauncherWindow(QWidget):
         except (TypeError, ValueError):
             self._web_overlay_port = WEB_OVERLAY_PORT
         self.web_overlay_server = start_web_overlay_server(port=self._web_overlay_port)
-        self._write_api_info()
+        if self.http_server is not None:
+            self._owns_api_files = True
+            try:
+                atomic_write_text(API_TOKEN_PATH, self._api_token)
+            except OSError:
+                pass
+            self._write_api_info()
         self.netcon = NetconWorker(self.sync_state, auto_cvars=True)
         self.netcon.start()
         self.overlay: TruePovOverlay | None = None
         self._load_gen = 0
+        self._parse_cancel_event: threading.Event | None = None
         self._overlay_loaded_gen: int | None = None
         self._ready_assets: tuple[dict, QPixmap, QPixmap | None] | None = None
         self._ready_raw_dem: Path | None = None
@@ -843,12 +851,14 @@ class LauncherWindow(QWidget):
         return True
 
     def _write_api_info(self):
-        api_port = int(self.http_server.server_port) if self.http_server is not None else None
+        if self.http_server is None:
+            return
+        api_port = int(self.http_server.server_port)
         web_url = self._configured_web_overlay_url()
         info = {
             "pid": os.getpid(),
             "version": self._app_version or "dev",
-            "api_url": f"http://127.0.0.1:{api_port}" if api_port is not None else None,
+            "api_url": f"http://127.0.0.1:{api_port}",
             "api_port": api_port,
             "web_overlay_url": web_url,
             "web_overlay_setup_url": f"{web_url}/setup",
@@ -857,6 +867,14 @@ class LauncherWindow(QWidget):
         try:
             atomic_write_text(API_INFO_PATH, json.dumps(info, indent=2))
         except OSError:
+            pass
+
+    def _safe_emit(self, signal, *args):
+        if getattr(self, "_closing", False):
+            return
+        try:
+            signal.emit(*args)
+        except RuntimeError:
             pass
 
     def _sync_fixed_height(self):
@@ -871,7 +889,7 @@ class LauncherWindow(QWidget):
         def worker():
             ver = get_app_version()
             if ver and not self._closing:
-                self.version_loaded.emit(ver)
+                self._safe_emit(self.version_loaded, ver)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -879,6 +897,7 @@ class LauncherWindow(QWidget):
         if self._closing or not ver:
             return
         self._app_version = ver
+        self._write_api_info()
         self.version_lbl.setText(ver)
         self.version_lbl.adjustSize()
         if self.layout() is not None:
@@ -909,8 +928,10 @@ class LauncherWindow(QWidget):
         changed = str(self.cfg.get("language", DEFAULT_LANGUAGE)) != norm
         if changed:
             self._save_launcher_cfg("language", norm)
+        prev_lang = get_language()
         set_language(norm)
-        self._on_language_changed(norm)
+        if prev_lang == norm:
+            self._on_language_changed(norm)
         if changed and emit_event:
             self._emit_settings_changed()
 
@@ -1040,6 +1061,10 @@ class LauncherWindow(QWidget):
         if not from_remote:
             self._pending_remote_watch = None
             self._pending_remote_lock = None
+        if self._parse_cancel_event is not None:
+            self._parse_cancel_event.set()
+        cancel_ev = threading.Event()
+        self._parse_cancel_event = cancel_ev
         self._load_gen += 1
         gen = self._load_gen
         self._watch_gen += 1
@@ -1058,18 +1083,24 @@ class LauncherWindow(QWidget):
         max_pct = [0]
 
         def on_prog(pct: int):
+            if cancel_ev.is_set():
+                return
             if pct > max_pct[0]:
                 max_pct[0] = pct
-                self.parse_progress.emit(gen, pct)
+                self._safe_emit(self.parse_progress, gen, pct)
 
         def worker():
             try:
                 with _resolve_lock:
-                    raw_dem = resolve_demo_file(dem_input, progress_cb=on_prog)
-                data, cache_json = parse_demo(raw_dem, progress_cb=on_prog, async_cache=True)
-                self.demo_parsed.emit(gen, data, str(raw_dem), str(cache_json) if cache_json else "")
+                    raw_dem = resolve_demo_file(dem_input, progress_cb=on_prog, cancel_event=cancel_ev)
+                data, cache_json = parse_demo(raw_dem, progress_cb=on_prog, async_cache=True, cancel_event=cancel_ev)
+                if not cancel_ev.is_set():
+                    self._safe_emit(self.demo_parsed, gen, data, str(raw_dem), str(cache_json) if cache_json else "")
+            except ParseCancelled:
+                return
             except Exception as e:
-                self.parse_error.emit(gen, str(e))
+                if not cancel_ev.is_set():
+                    self._safe_emit(self.parse_error, gen, str(e))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1205,14 +1236,19 @@ class LauncherWindow(QWidget):
         insecure: bool,
         extra_args: str,
     ) -> tuple[bool, str]:
+        start_gen = getattr(self, "_watch_gen", None)
         try:
             cs2_running = _is_cs2_running()
             netcon_ready = self.netcon.is_connected() or (cs2_running and self.netcon.ensure_connected(timeout=0.8))
             if not netcon_ready and cs2_running:
                 return (False, _CS2_RUNNING_WITHOUT_TRUEPOV_MSG)
 
-            ensure_gsi_installed(cs2_dir)
-            rel_demo = stage_demo_for_cs2(raw_dem, cs2_dir)
+            with _stage_lock:
+                ensure_gsi_installed(cs2_dir)
+                rel_demo = stage_demo_for_cs2(raw_dem, cs2_dir)
+
+            if start_gen is not None and (getattr(self, "_closing", False) or getattr(self, "_watch_gen", None) != start_gen):
+                return (False, "Watch cancelled")
 
             if netcon_ready:
                 radar_cvar = "cl_drawhud_force_radar -1" if radar_on else "cl_drawhud_force_radar 0"
@@ -1237,10 +1273,12 @@ class LauncherWindow(QWidget):
 
             steam_exe = find_steam_exe()
             if steam_exe is not None:
-                subprocess.Popen([str(steam_exe), *args])
+                subprocess.Popen([str(steam_exe), *args], close_fds=True)
             else:
                 cs2_exe = cs2_dir / "game" / "bin" / "win64" / "cs2.exe"
-                subprocess.Popen([str(cs2_exe), "-steam", *args[2:]])
+                if not cs2_exe.is_file():
+                    return (False, f"Launch failed: cs2.exe not found at {cs2_exe}")
+                subprocess.Popen([str(cs2_exe), "-steam", *args[2:]], close_fds=True)
             return (True, "launching")
         except OSError as e:
             return (False, f"Launch failed: {e}")
@@ -1293,6 +1331,7 @@ class LauncherWindow(QWidget):
             self.overlay._toggle_edit_mode()
         self.settings_btn.setEnabled(True)
 
+        self._flush_args_edit()
         self._watch_in_progress = True
         self._watch_gen += 1
         gen = self._watch_gen
@@ -1329,7 +1368,7 @@ class LauncherWindow(QWidget):
 
         def worker():
             ok, detail = self._execute_watch_stage(raw_dem, cs2_dir, radar_on, insecure, extra_args)
-            self.watch_finished.emit(gen, ok, detail)
+            self._safe_emit(self.watch_finished, gen, ok, detail)
 
         threading.Thread(target=worker, daemon=True).start()
         return (True, "staging")
@@ -1357,6 +1396,11 @@ class LauncherWindow(QWidget):
 
     def _poll_cs2_status(self):
         self._sync_settings_btn_state()
+        if self._watch_state in ("connected", "watching") and not _is_cs2_running():
+            self._watch_state = "idle"
+            if not self.drop_banner._parsing and not self._watch_in_progress and self._last_parse_error is None and not self._demo_not_yet_watched:
+                self._set_status_key("launcher.status.cs2_closed")
+            return
         if (
             self._watch_state == "idle"
             or self.drop_banner._parsing
@@ -1415,21 +1459,25 @@ class LauncherWindow(QWidget):
         if self._closing:
             return (False, None, RuntimeError("Launcher is closing"))
         req = {"fn": fn, "event": threading.Event(), "result": None, "error": None}
-        self._api_request.emit(req)
+        try:
+            self._api_request.emit(req)
+        except RuntimeError:
+            return (False, None, RuntimeError("Launcher is closing"))
         if not req["event"].wait(timeout=timeout):
             return (False, None, None)
         return (True, req["result"], req["error"])
 
     def _prepare_api_watch(self, payload: dict) -> tuple[int, dict] | dict:
-        minimize = bool(payload.get("minimize", False))
+        raw_min = payload.get("minimize", False)
+        if not isinstance(raw_min, bool):
+            return _api_error(400, "'minimize' must be a boolean")
+        minimize = raw_min
         lock_q = str(payload.get("lock_player") or "").strip() or None
         if self.drop_banner._parsing:
             self._pending_remote_watch = self._make_pending_watch(lock_q, minimize)
             return (200, {"ok": True, "action": "watch", "queued": True})
         if self._ready_assets is None or self._ready_raw_dem is None:
             return _api_error(409, _NO_DEMO_MSG)
-        if minimize:
-            self.showMinimized()
         if lock_q:
             ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": lock_q})
             if not ok_lock:
@@ -1437,6 +1485,8 @@ class LauncherWindow(QWidget):
         stage, err = self._prepare_watch_stage()
         if stage is None:
             return _api_error(409, err)
+        if minimize:
+            self.showMinimized()
         return stage
 
     def _handle_http_api(self, method: str, path: str, query: dict, payload: dict) -> tuple[int, dict]:
@@ -1534,21 +1584,6 @@ class LauncherWindow(QWidget):
                     'Modifying extra_args via API is disabled. Set "allow_extra_args": true in launcher_config.json and restart TruePOV to enable.',
                 )
 
-        if "insecure" in clean_launcher:
-            val_b = bool(clean_launcher["insecure"])
-            self.chk_insecure.blockSignals(True)
-            self.chk_insecure.setChecked(val_b)
-            self.chk_insecure.blockSignals(False)
-            self._save_launcher_cfg("insecure", val_b)
-        if "extra_args" in clean_launcher:
-            val_s = str(clean_launcher["extra_args"])
-            self.args_edit.blockSignals(True)
-            self.args_edit.setText(val_s)
-            self.args_edit.blockSignals(False)
-            self._save_launcher_cfg("extra_args", val_s)
-        if "language" in clean_launcher:
-            self._set_language(str(clean_launcher["language"]), emit_event=False)
-
         if clean_overlay:
             if self.overlay is not None:
                 _, apply_errs = self.overlay.apply_settings(clean_overlay)
@@ -1565,6 +1600,21 @@ class LauncherWindow(QWidget):
                 save_overlay_cfg_file(ov_cfg)
                 if "radar_enabled" in clean_overlay:
                     self.netcon.set_auto_hide_radar(bool(clean_overlay["radar_enabled"]))
+
+        if "insecure" in clean_launcher:
+            val_b = bool(clean_launcher["insecure"])
+            self.chk_insecure.blockSignals(True)
+            self.chk_insecure.setChecked(val_b)
+            self.chk_insecure.blockSignals(False)
+            self._save_launcher_cfg("insecure", val_b)
+        if "extra_args" in clean_launcher:
+            val_s = str(clean_launcher["extra_args"])
+            self.args_edit.blockSignals(True)
+            self.args_edit.setText(val_s)
+            self.args_edit.blockSignals(False)
+            self._save_launcher_cfg("extra_args", val_s)
+        if "language" in clean_launcher:
+            self._set_language(str(clean_launcher["language"]), emit_event=False)
 
         if clean_launcher or clean_overlay:
             self._emit_settings_changed()
@@ -1584,9 +1634,9 @@ class LauncherWindow(QWidget):
                 ov_updates[key] = opts[alias]
 
         if ov_updates:
-            _, errs = self.overlay.apply_settings(ov_updates)
-            if errs:
-                return (False, "; ".join(errs))
+            _, pre_errs = validate_overlay_cfg_updates(ov_updates, current_cfg=self.overlay.cfg)
+            if pre_errs:
+                return (False, "; ".join(pre_errs))
 
         target_sid = ""
         if enabled:
@@ -1597,6 +1647,11 @@ class LauncherWindow(QWidget):
             if pl is None:
                 return (False, f"Player not found: {query}")
             target_sid = str(pl.get("steamid", ""))
+
+        if ov_updates:
+            _, errs = self.overlay.apply_settings(ov_updates)
+            if errs:
+                return (False, "; ".join(errs))
 
         self.overlay.set_player_lock(
             enabled and bool(target_sid),
@@ -1636,14 +1691,18 @@ class LauncherWindow(QWidget):
             "version": self._app_version or "dev",
             "launcher": {
                 "watch_state": self._watch_state,
-                "status_text": self.status_lbl.text(),
+                "status_text": self._status_full_text,
                 "parsing": bool(self.drop_banner._parsing),
                 "parse_progress": int(self.drop_banner._progress) if self.drop_banner._parsing else (100 if self._ready_assets else 0),
                 "parse_error": self._last_parse_error,
                 "demo_ready": self._ready_assets is not None,
                 "demo_path": str(self._ready_input_path) if self._ready_input_path else None,
                 "raw_demo_path": str(self._ready_raw_dem) if self._ready_raw_dem else None,
-                "cache_json_path": str(self._ready_cache_json) if self._ready_cache_json else None,
+                "cache_json_path": (
+                    str(self._ready_cache_json)
+                    if (self._ready_cache_json is not None and self._ready_cache_json.is_file())
+                    else None
+                ),
                 "overlay_visible": overlay_visible,
                 "window_visible": bool(self.isVisible()),
                 "window_minimized": bool(self.isMinimized()),
@@ -1838,7 +1897,11 @@ class LauncherWindow(QWidget):
         if self.overlay is not None:
             self.overlay.reset_all_settings()
         else:
-            save_overlay_cfg_file(dict(DEFAULT_OVERLAY_CFG))
+            defaults = dict(DEFAULT_OVERLAY_CFG)
+            if hasattr(self, "_set_web_overlay_port"):
+                if not self._set_web_overlay_port(int(defaults["web_overlay_port"])):
+                    defaults["web_overlay_port"] = int(getattr(self, "_web_overlay_port", WEB_OVERLAY_PORT))
+            save_overlay_cfg_file(defaults)
             self.netcon.set_auto_hide_radar(bool(DEFAULT_OVERLAY_CFG["radar_enabled"]))
         if include_launcher:
             self.chk_insecure.blockSignals(True)
@@ -2035,10 +2098,14 @@ class LauncherWindow(QWidget):
 
         if path.startswith("/presets/"):
             rest = path[len("/presets/") :]
-            if rest.endswith("/apply") and method == "POST":
+            if rest.endswith("/apply") and "/" not in rest[: -len("/apply")]:
+                if method != "POST":
+                    return _api_error(405, f"Method {method} not allowed on {path}")
                 raw_name = urllib.parse.unquote(rest[: -len("/apply")])
                 return self._apply_named_preset(raw_name)
-            if "/" not in rest and method == "DELETE":
+            if rest and "/" not in rest:
+                if method != "DELETE":
+                    return _api_error(405, f"Method {method} not allowed on {path}")
                 name = urllib.parse.unquote(rest)
                 presets = _load_presets()
                 if name not in presets:
@@ -2046,7 +2113,7 @@ class LauncherWindow(QWidget):
                 del presets[name]
                 _save_presets(presets)
                 return (200, {"ok": True, "deleted": name})
-            return _api_error(405, f"Method {method} not allowed on {path}")
+            return _api_error(404, f"Unknown endpoint: {method} {path}")
 
         if path == "/control" and method == "POST":
             return self._handle_control_action(payload)
@@ -2136,22 +2203,26 @@ class LauncherWindow(QWidget):
 
     def _ctl_load(self, action: str, payload: dict) -> tuple[int, dict]:
         demo_raw = payload.get("demo")
-        if not demo_raw:
+        if not isinstance(demo_raw, str) or not demo_raw.strip():
             return _api_error(400, "Missing 'demo' path")
-        p = Path(str(demo_raw))
+        for bkey in ("watch", "minimize", "focus"):
+            if bkey in payload and not isinstance(payload[bkey], bool):
+                return _api_error(400, f"'{bkey}' must be a boolean")
+        p = Path(demo_raw)
         if not p.exists() or not p.is_file():
             return _api_error(404, f"Demo file not found: {demo_raw}")
         if not _is_demo_filename(p.name):
             return _api_error(400, "Unsupported file type (expected .dem, .dem.zst, or .zip)")
         watch = bool(payload.get("watch", False))
         minimize = bool(payload.get("minimize", False))
+        focus = bool(payload.get("focus", True))
         lock_q = str(payload.get("lock_player") or "").strip() or None
         self._pending_remote_watch = self._make_pending_watch(lock_q, minimize) if watch else None
         self._pending_remote_lock = None if watch else lock_q
         self.load_demo(p, from_remote=True)
         if minimize:
             self.showMinimized()
-        elif not watch and payload.get("focus", True):
+        elif not watch and focus:
             self._bring_to_front()
         return (200, {"ok": True, "action": "load", "demo": str(p), "queued_watch": watch})
 
@@ -2183,26 +2254,30 @@ class LauncherWindow(QWidget):
             return _api_error(status_code, err)
         return (200, {"ok": True, "player_lock": self.overlay.get_status_snapshot()["player_lock"]})
 
+    @staticmethod
+    def _parse_strict_int(raw) -> int | None:
+        if isinstance(raw, bool) or isinstance(raw, float):
+            return None
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, str):
+            s = raw.strip()
+            if s and (s.isascii() and (s.isdigit() or (s[0] in ("+", "-") and s[1:].isdigit()))):
+                return int(s)
+        return None
+
     def _ctl_jump_round(self, action: str, payload: dict) -> tuple[int, dict]:
         err = self._require_demo_overlay()
         if err is not None:
             return err
         if "round" in payload:
-            raw_r = payload["round"]
-            if isinstance(raw_r, bool):
-                return _api_error(400, "'round' must be an integer")
-            try:
-                r_num = int(raw_r)
-            except (TypeError, ValueError, OverflowError):
+            r_num = LauncherWindow._parse_strict_int(payload["round"])
+            if r_num is None:
                 return _api_error(400, "'round' must be an integer")
             res = self.overlay.jump_to_round(r_num)
         else:
-            raw_d = payload.get("delta", 1)
-            if isinstance(raw_d, bool):
-                return _api_error(400, "'delta' must be an integer")
-            try:
-                delta = int(raw_d)
-            except (TypeError, ValueError, OverflowError):
+            delta = LauncherWindow._parse_strict_int(payload.get("delta", 1))
+            if delta is None:
                 return _api_error(400, "'delta' must be an integer")
             if delta == 0:
                 return _api_error(400, "'delta' must be non-zero")
@@ -2250,21 +2325,13 @@ class LauncherWindow(QWidget):
         if err is not None:
             return err
         if "kill" in payload:
-            raw_k = payload["kill"]
-            if isinstance(raw_k, bool):
-                return _api_error(400, "'kill' must be an integer")
-            try:
-                k_num = int(raw_k)
-            except (TypeError, ValueError, OverflowError):
+            k_num = LauncherWindow._parse_strict_int(payload["kill"])
+            if k_num is None:
                 return _api_error(400, "'kill' must be an integer")
             res = self.overlay.jump_to_locked_kill(k_num)
         else:
-            raw_d = payload.get("delta", 1)
-            if isinstance(raw_d, bool):
-                return _api_error(400, "'delta' must be an integer")
-            try:
-                delta = int(raw_d)
-            except (TypeError, ValueError, OverflowError):
+            delta = LauncherWindow._parse_strict_int(payload.get("delta", 1))
+            if delta is None:
                 return _api_error(400, "'delta' must be an integer")
             if delta == 0:
                 return _api_error(400, "'delta' must be non-zero")
@@ -2282,21 +2349,13 @@ class LauncherWindow(QWidget):
         if err is not None:
             return err
         if "death" in payload:
-            raw_d = payload["death"]
-            if isinstance(raw_d, bool):
-                return _api_error(400, "'death' must be an integer")
-            try:
-                d_num = int(raw_d)
-            except (TypeError, ValueError, OverflowError):
+            d_num = LauncherWindow._parse_strict_int(payload["death"])
+            if d_num is None:
                 return _api_error(400, "'death' must be an integer")
             res = self.overlay.jump_to_locked_death(d_num)
         else:
-            raw_delta = payload.get("delta", 1)
-            if isinstance(raw_delta, bool):
-                return _api_error(400, "'delta' must be an integer")
-            try:
-                delta = int(raw_delta)
-            except (TypeError, ValueError, OverflowError):
+            delta = LauncherWindow._parse_strict_int(payload.get("delta", 1))
+            if delta is None:
                 return _api_error(400, "'delta' must be an integer")
             if delta == 0:
                 return _api_error(400, "'delta' must be non-zero")
@@ -2313,12 +2372,8 @@ class LauncherWindow(QWidget):
         err = self._require_demo_overlay()
         if err is not None:
             return err
-        raw_tick = payload.get("tick")
-        if isinstance(raw_tick, bool):
-            return _api_error(400, "'tick' must be an integer")
-        try:
-            tick = int(raw_tick)
-        except (TypeError, ValueError, OverflowError):
+        tick = LauncherWindow._parse_strict_int(payload.get("tick"))
+        if tick is None:
             return _api_error(400, "'tick' must be an integer")
         if tick < 1:
             return _api_error(400, "'tick' must be >= 1")
@@ -2332,6 +2387,9 @@ class LauncherWindow(QWidget):
         if not self.netcon.send_cmd(cmd):
             return _api_error(409, _NETCON_DISCONNECTED_MSG)
         overlay = self.overlay
+        if action == "resume" and overlay is not None and getattr(overlay, "_lock_final_paused", False):
+            overlay._lock_final_paused = False
+            overlay._lock_final_pause_cancelled = True
         r_info = overlay.current_round_info() if overlay is not None else None
         return (
             200,
@@ -2390,11 +2448,14 @@ class LauncherWindow(QWidget):
         err = self._require_settings_overlay()
         if err is not None:
             return err
+        if "clear_mixer" in payload and not isinstance(payload["clear_mixer"], bool):
+            return _api_error(400, "'clear_mixer' must be a boolean")
+
         cfg_updates = {dst_k: payload[src_k] for src_k, dst_k in _REMOTE_VOICE_SETTING_KEYS if src_k in payload}
         if cfg_updates:
-            _, errs = self.overlay.apply_settings(cfg_updates)
-            if errs:
-                return _api_validation_error(errs)
+            _, pre_errs = validate_overlay_cfg_updates(cfg_updates, current_cfg=getattr(self.overlay, "cfg", None))
+            if pre_errs:
+                return _api_validation_error(pre_errs)
 
         player_ops: list[tuple[str, bool | None, bool | None]] = []
         for key, mute, solo in (
@@ -2408,8 +2469,10 @@ class LauncherWindow(QWidget):
             if self.overlay.resolve_player(q) is None:
                 return _api_error(404, f"Player not found: {q}")
 
-        if "clear_mixer" in payload and not isinstance(payload["clear_mixer"], bool):
-            return _api_error(400, "'clear_mixer' must be a boolean")
+        if cfg_updates:
+            _, errs = self.overlay.apply_settings(cfg_updates)
+            if errs:
+                return _api_validation_error(errs)
         if payload.get("clear_mixer"):
             self.overlay.clear_voice_mixer()
         for q, m, s in player_ops:
@@ -2425,10 +2488,12 @@ class LauncherWindow(QWidget):
     def _ctl_skip_now(self, action: str, payload: dict) -> tuple[int, dict]:
         if self.overlay is None:
             return _api_error(409, _NO_OVERLAY_MSG)
-        has_active = (
-            self.overlay.skip_banner_overlay.active_skip is not None
-            or self.overlay._get_active_death_skip() is not None
+        active_skip = (
+            self.overlay._get_active_skip_state()
+            if hasattr(self.overlay, "_get_active_skip_state")
+            else self.overlay.skip_banner_overlay.active_skip
         )
+        has_active = active_skip is not None or self.overlay._get_active_death_skip() is not None
         if not has_active:
             return (200, {"ok": True, "skipped": False})
         if not self.overlay.skip_death_wait_now():
@@ -2487,7 +2552,7 @@ class LauncherWindow(QWidget):
         def worker():
             latest = _fetch_latest_release_tag(current)
             if latest and not self._closing and _is_newer_version(current, latest):
-                self.update_available.emit(latest)
+                self._safe_emit(self.update_available, latest)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2508,6 +2573,9 @@ class LauncherWindow(QWidget):
             return
         self._cleaned_up = True
         self._closing = True
+        if getattr(self, "_parse_cancel_event", None) is not None:
+            self._parse_cancel_event.set()
+        cancel_all_c4_extractors()
         unregister_language_listener(self._on_language_changed)
         self._flush_args_edit()
         self._status_timer.stop()
@@ -2516,21 +2584,30 @@ class LauncherWindow(QWidget):
         if hasattr(self, "event_bus"):
             self.event_bus.close()
         if self.http_server is not None:
-            threading.Thread(target=self.http_server.shutdown, daemon=True).start()
+            srv = self.http_server
+
+            def _close_http():
+                try:
+                    srv.shutdown()
+                finally:
+                    srv.server_close()
+
+            threading.Thread(target=_close_http, daemon=True).start()
         if self.web_overlay_server is not None:
             self.web_overlay_server.stop()
-        try:
-            if API_TOKEN_PATH.is_file() and API_TOKEN_PATH.read_text(encoding="utf-8") == self._api_token:
-                API_TOKEN_PATH.unlink()
-        except OSError:
-            pass
-        try:
-            if API_INFO_PATH.is_file():
-                existing = json.loads(API_INFO_PATH.read_text(encoding="utf-8"))
-                if isinstance(existing, dict) and existing.get("pid") == os.getpid():
-                    API_INFO_PATH.unlink()
-        except (OSError, ValueError):
-            pass
+        if getattr(self, "_owns_api_files", False):
+            try:
+                if API_TOKEN_PATH.is_file() and API_TOKEN_PATH.read_text(encoding="utf-8") == self._api_token:
+                    API_TOKEN_PATH.unlink()
+            except OSError:
+                pass
+            try:
+                if API_INFO_PATH.is_file():
+                    existing = json.loads(API_INFO_PATH.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict) and existing.get("pid") == os.getpid():
+                        API_INFO_PATH.unlink()
+            except (OSError, ValueError):
+                pass
 
     def closeEvent(self, event):
         self._cleanup_resources()

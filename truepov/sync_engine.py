@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import time
 
 from truepov.config import (
     C4_DECAY_SEC,
@@ -85,11 +86,12 @@ class SyncEngineMixin:
                 prev_round_start = cur_round_start
             while r_idx < n_rounds and t > self.rounds[r_idx]["end_tick"]:
                 r_idx += 1
-            rid = self.rounds[r_idx]["id"] if (r_idx < n_rounds and self.rounds[r_idx]["start_tick"] <= t) else -1
+            rid = self.rounds[r_idx].get("id", r_idx) if (r_idx < n_rounds and self.rounds[r_idx]["start_tick"] <= t) else -1
             if rid != prev_round_id and rid != -1:
-                last_xyz = None
-                last_state = "none"
-                last_carrier = -1
+                if prev_round_start == 0:
+                    last_xyz = None
+                    last_state = "none"
+                    last_carrier = -1
                 prev_round_id = rid
 
             carrier = next((p for p in p_states if p[8] == 1 and p[6] == 1), None)
@@ -371,10 +373,10 @@ class SyncEngineMixin:
             )
             if t_err < 25.0:
                 t_i, t_err = refine_freezetime_match(t_i, t_err)
-                if gsi_phase_fresh and gsi_phase == "freezetime":
+                _, c_err0 = best_in_range(max(0, cur - win(24)), min(n_frames, cur + win(48)), 1, tiebreak=True)
+                if gsi_phase_fresh and gsi_phase == "freezetime" and (t_err + 1.0 < c_err0 or c_err0 > 20.0):
                     f_m, e_m = refine_subframe(t_i, t_err)
                     return f_m, e_m, used_others_only
-                _, c_err0 = best_in_range(max(0, cur - win(24)), min(n_frames, cur + win(48)), 1, tiebreak=True)
                 if t_err < 12.0 and t_err + 1.0 < c_err0:
                     f_m, e_m = refine_subframe(t_i, t_err)
                     return f_m, e_m, used_others_only
@@ -387,10 +389,13 @@ class SyncEngineMixin:
 
         best_i, best_err = best_in_range(max(0, cur - win(320)), min(n_frames, cur + win(320)), 1, tiebreak=True)
         if best_err > 55.0:
-            c_i, _ = best_in_range(0, n_frames, win(8), tiebreak=False)
-            g_i, g_err = best_in_range(max(0, c_i - win(16)), min(n_frames, c_i + win(16) + 1), 1, tiebreak=False)
-            if g_err < best_err:
-                best_i, best_err = g_i, g_err
+            now_scan = time.monotonic()
+            if (now_scan - getattr(self, "_last_full_scan_ts", 0.0)) >= 0.75:
+                self._last_full_scan_ts = now_scan
+                c_i, _ = best_in_range(0, n_frames, win(8), tiebreak=False)
+                g_i, g_err = best_in_range(max(0, c_i - win(16)), min(n_frames, c_i + win(16) + 1), 1, tiebreak=False)
+                if g_err < best_err:
+                    best_i, best_err = g_i, g_err
         if best_err < 250.0:
             best_i, best_err = refine_freezetime_match(best_i, best_err)
             f_m, e_m = refine_subframe(best_i, best_err)
@@ -569,10 +574,12 @@ class SyncEngineMixin:
                     self._update_trueview_live_lead(new_tick, gsi_live, observed_sid)
                 dt_wall = (anchor_ts - self._pos_match_ts) if self._pos_match_ts > 0.0 else 0.0
                 tick_diff = new_tick - self._anchor_tick
-                if 0.0 < tick_diff <= 32.0:
+                implied_rate = (tick_diff / (self.tickrate * dt_wall)) if (dt_wall >= 0.015 and self.tickrate > 0.0) else 0.0
+                is_fast_forward = 0.0 < tick_diff <= 160.0 and 0.0 < implied_rate <= 12.0
+                if 0.0 < tick_diff <= 32.0 or is_fast_forward:
                     self._is_playing = True
                     if 0.02 <= dt_wall <= 0.5:
-                        est_rate = max(0.15, min(4.0, tick_diff / (self.tickrate * dt_wall)))
+                        est_rate = max(0.15, min(10.0, tick_diff / (self.tickrate * dt_wall)))
                         self._playback_rate = 0.8 * self._playback_rate + 0.2 * est_rate
                 elif tick_diff < -16.0 or tick_diff > 64.0:
                     self._is_playing = False
@@ -590,7 +597,7 @@ class SyncEngineMixin:
             self._last_timer_seq = timer_seq
             self._timer_alive_ts = now
             if 0.03 <= timer_wall_dt <= 1.0 and timer_delta_sec > 0.0:
-                est_rate = max(0.15, min(4.0, timer_delta_sec / timer_wall_dt))
+                est_rate = max(0.15, min(10.0, timer_delta_sec / timer_wall_dt))
                 self._playback_rate = 0.75 * self._playback_rate + 0.25 * est_rate
             if not pos_updated and (now - self._pos_match_ts) >= 0.08:
                 max_tick = float(self._frame_ticks[-1]) if self._frame_ticks else self._anchor_tick
@@ -613,8 +620,7 @@ class SyncEngineMixin:
             )
             if self._frame_ticks:
                 self._exact_tick = min(float(self._frame_ticks[-1]), self._exact_tick)
-            if not pos_active:
-                self.exact_frame = self._tick_to_frame(self._exact_tick)
+            self.exact_frame = self._tick_to_frame(self._exact_tick)
         elif pos_updated:
             self._exact_tick = self._anchor_tick
         elif self._is_playing:
@@ -645,7 +651,7 @@ class SyncEngineMixin:
         p1 = next((p for p in f1[2] if p[0] == p_idx), None)
         if p1 is None or p1[6] != 1:
             return None
-        if idx2 == idx1 or u <= 1e-4:
+        if idx2 == idx1 or u <= 1e-4 or (self.frames[idx2][0] - f1[0]) > 8:
             return (p1[1], p1[2], p1[3], p1[4])
         p2 = next((p for p in self.frames[idx2][2] if p[0] == p_idx), None)
         if p2 is None or p2[6] != 1 or (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2 > 250.0 * 250.0:
@@ -675,7 +681,7 @@ class SyncEngineMixin:
         idx2 = min(n - 1, idx1 + 1)
         u = rf - idx1
         f1 = self.frames[idx1]
-        if idx2 == idx1 or u <= 1e-4:
+        if idx2 == idx1 or u <= 1e-4 or (self.frames[idx2][0] - f1[0]) > 8:
             out = f1[2]
             copied = False
         else:

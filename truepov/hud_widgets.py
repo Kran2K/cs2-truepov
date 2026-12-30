@@ -296,10 +296,15 @@ class _DraggableHudOverlay(QWidget):
     def _scale(self) -> float:
         return max(0.50, min(1.80, float(self.overlay.cfg.get(self.SCALE_KEY, 1.0))))
 
+    def _effective_scale(self) -> float:
+        lw = max(1.0, self._logical_width())
+        lh = max(1.0, self._logical_height())
+        return max(self._scale(), 80.0 / lw, 40.0 / lh)
+
     def apply_scale(self):
         lw = max(1.0, self._logical_width())
         lh = max(1.0, self._logical_height())
-        eff_s = max(self._scale(), 80.0 / lw, 40.0 / lh)
+        eff_s = self._effective_scale()
         w = int(round(lw * eff_s))
         h = int(round(lh * eff_s))
         if self.width() != w or self.height() != h:
@@ -395,7 +400,7 @@ class _DraggableHudOverlay(QWidget):
 
     def _set_scale(self, raw_scale: float):
         self.overlay.cfg[self.SCALE_KEY] = max(0.50, min(1.80, round(raw_scale, 2)))
-        self.apply_scale()
+        self.update_placement()
         self.overlay.settings_win.refresh_labels()
         self.update()
 
@@ -890,13 +895,21 @@ class StrafeOverlay(_DraggableHudOverlay):
             return
         if self._drag_mode == "resize_w_right" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
-            self._set_strafe_width(self._resize_start_w_log + dx / max(0.01, self._scale()))
+            eff_s = max(0.01, self._effective_scale())
+            cx, _, cw, _ = self._drag_ref_rect or self._ref_rect()
+            max_log_w = max(float(STRAFE_WIDTH_MIN), (cx + cw - self.x()) / eff_s)
+            desired_w = min(max_log_w, self._resize_start_w_log + dx / eff_s)
+            self._set_strafe_width(desired_w)
             self.overlay.settings_win.refresh_labels()
             self.update()
         elif self._drag_mode == "resize_w_left" and self._resize_start_pos is not None:
             dx = event.globalPosition().toPoint().x() - self._resize_start_pos.x()
-            self._set_strafe_width(self._resize_start_w_log - dx / max(0.01, self._scale()))
+            eff_s = max(0.01, self._effective_scale())
             cx, _, cw, _ = self._drag_ref_rect or self._ref_rect()
+            max_px_w = max(1, self._resize_start_right - cx)
+            max_log_w = max(float(STRAFE_WIDTH_MIN), max_px_w / eff_s)
+            desired_w = min(max_log_w, self._resize_start_w_log - dx / eff_s)
+            self._set_strafe_width(desired_w)
             new_x = max(cx, min(self._resize_start_right - self.width(), cx + max(0, cw - self.width())))
             self.move(new_x, self.y())
             self.overlay.cfg[self.REL_X_KEY] = (new_x - cx) / max(1, cw)
@@ -2020,7 +2033,9 @@ class VoiceOverlay(_DraggableHudOverlay):
         self.apply_scale()
         px = int(round(cx + cw * float(self.overlay.cfg[self.REL_X_KEY])))
         base_py = int(round(cy + ch * float(self.overlay.cfg[self.REL_Y_KEY])))
-        py = max(cy, base_py - max(0, self.height() - base_h))
+        py = base_py - max(0, self.height() - base_h)
+        px = max(cx, min(px, cx + max(0, cw - self.width())))
+        py = max(cy, min(py, cy + max(0, ch - self.height())))
         if self.x() != px or self.y() != py:
             self.move(px, py)
 

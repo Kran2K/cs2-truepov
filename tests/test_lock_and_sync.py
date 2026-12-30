@@ -67,6 +67,7 @@ def _make_stub_overlay(*, netcon_ok: bool = True) -> TruePovOverlay:
     ov._last_voice_mask = None
     ov._hud_paint_sigs = {}
     ov._web_overlay_layer_sigs = {}
+    ov.last_seen = {}
     ov._last_frame_floor = -1
     ov._trueview_live_samples = deque(maxlen=15)
     ov._trueview_step_buf = []
@@ -294,6 +295,51 @@ class LockAndSyncTests(unittest.TestCase):
         ov._build_c4_timeline(None)
         self.assertEqual(ov.c4_per_frame[0][0], "planted")
         self.assertIsNone(ov.c4_per_frame[1])
+
+    def test_active_skip_decoupled_from_skip_banner_enabled(self):
+        ov = _make_stub_overlay(netcon_ok=True)
+        ov.cfg["skip_banner_enabled"] = False
+        ov._active_skip = DeathSkip(0, 1050, 1.0, 2.0, 3.0, "Next Round", (0, 500), 1.0)
+        ov.skip_banner_overlay.active_skip = None
+
+        self.assertIsNotNone(ov._get_active_skip_state())
+        self.assertTrue(ov.cancel_active_skip())
+        self.assertIsNone(ov._active_skip)
+        self.assertIn((0, 500), ov._lock_cancelled_death_skips)
+
+        ov._active_skip = DeathSkip(0, 1050, 1.0, 2.0, 3.0, "Next Round", (0, 500), 1.0)
+        self.assertTrue(ov.skip_death_wait_now())
+        self.assertIsNone(ov._active_skip)
+        self.assertTrue(ov.netcon.send_cmd.called)
+
+    def test_jump_locked_round_in_freezetime_matches_current_round_info(self):
+        ov = _make_stub_overlay(netcon_ok=True)
+        ov.set_player_lock(True, ov.players[0]["steamid"], death_delay_sec=3.0, round_lead=3)
+        ov.netcon.send_cmd.reset_mock()
+        # Tick 1070 is between round 0 next_round_start_tick (1050) and round 1 start_tick (1100)
+        ov._exact_tick = 1070.0
+        self.assertEqual(ov.current_round_info(), (2, 2))
+        res = ov.jump_locked_round(-1)
+        self.assertEqual(res, (1, 2))
+        self.assertTrue(ov.netcon.send_cmd.called)
+
+    def test_spectate_player_resets_pov_state_and_syncs_voice(self):
+        ov = _make_stub_overlay(netcon_ok=True)
+        ov.last_seen = {1: (100.0, 100.0, 0.0, 0.0, 100)}
+        ov._trueview_live_lead = 5.0
+        ov._trueview_live_samples.append(5.0)
+        ov._trueview_step_buf = [5.0]
+        ov._trueview_detected_on = True
+        ov._last_voice_mask = 0x3
+
+        ok = ov.spectate_player("Bob")
+        self.assertTrue(ok)
+        self.assertEqual(ov.pov_idx, 1)
+        self.assertEqual(ov.last_seen, {})
+        self.assertIsNone(ov._trueview_live_lead)
+        self.assertEqual(len(ov._trueview_live_samples), 0)
+        self.assertIsNone(ov._last_voice_mask)
+        ov._sync_voice_cvars.assert_called_once()
 
 
 if __name__ == "__main__":

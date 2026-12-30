@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -23,13 +22,11 @@ from truepov.config import (
     DEATH_X_DECAY_SEC,
     DEATH_X_DYING_FADE_SEC,
     ELEV_ARROW_THRESHOLD,
-    HUD_FONT_FAMILIES,
     POV_CONE_FOV_DEG,
     Q_DECAY_SEC,
-    RADAR_FLOOR_FADE_SEC,
 )
 from truepov.hud_widgets import CS_COLORS
-from truepov.i18n import t, ui_font_families
+from truepov.i18n import hud_font_families, t, ui_font_families
 
 if TYPE_CHECKING:
     from truepov.overlay import TruePovOverlay
@@ -327,43 +324,13 @@ def _paint_map_layers(
     zoom: float,
     rot_deg: float,
     sx: float,
-    pov_id: int,
-    pov_z: float,
-    tick: float,
 ) -> None:
-    lower_max_z = overlay.overview.get("lower_max_z")
-    has_lower = overlay.lower_pixmap is not None and lower_max_z is not None
-    if has_lower:
-        target_lower = 1.0 if pov_z < float(lower_max_z) else 0.0
-        now_fade = time.perf_counter()
-        snap = (
-            not overlay._lower_floor_initialized
-            or overlay._lower_floor_last_pov != pov_id
-            or overlay._lower_floor_last_tick is None
-            or abs(tick - overlay._lower_floor_last_tick) > overlay.tickrate * 2.0
-            or (now_fade - overlay._lower_floor_last_ts) > 0.5
-        )
-        if snap:
-            overlay._lower_floor_blend = target_lower
-            overlay._lower_floor_initialized = True
-        else:
-            dt_fade = max(0.0, now_fade - overlay._lower_floor_last_ts)
-            step = dt_fade / max(1e-3, RADAR_FLOOR_FADE_SEC)
-            if target_lower > overlay._lower_floor_blend:
-                overlay._lower_floor_blend = min(1.0, overlay._lower_floor_blend + step)
-            elif target_lower < overlay._lower_floor_blend:
-                overlay._lower_floor_blend = max(0.0, overlay._lower_floor_blend - step)
-        overlay._lower_floor_last_ts = now_fade
-        overlay._lower_floor_last_pov = pov_id
-        overlay._lower_floor_last_tick = tick
-    else:
-        overlay._lower_floor_blend = 0.0
-        overlay._lower_floor_initialized = False
-
-    b = overlay._lower_floor_blend
+    raw_lmz = overlay.overview.get("lower_max_z")
+    has_lower = overlay.lower_pixmap is not None and raw_lmz is not None and raw_lmz != ""
+    b = max(0.0, min(1.0, float(overlay._lower_floor_blend))) if has_lower else 0.0
     lower_alpha = b * b * (3.0 - 2.0 * b)
     dpr = max(1.0, float(overlay.devicePixelRatioF()))
-    target_px = 1024.0 * zoom * dpr * min(1.0, sx)
+    target_px = 1024.0 * zoom * dpr * max(1.0, sx)
     dst_rect = QRectF(0.0, 0.0, 1024.0, 1024.0)
 
     painter.save()
@@ -609,7 +576,7 @@ def _paint_place_label(
     lbl_max_w = max(10.0, float(overlay.width()) - (34.0 if overlay.edit_mode else 8.0))
     lbl_rect = QRectF(4.0, lbl_top, lbl_max_w, lbl_h)
     pf = QFont()
-    pf.setFamilies(HUD_FONT_FAMILIES)
+    pf.setFamilies(hud_font_families())
     pf.setWeight(QFont.Bold)
     pf.setPixelSize(max(14, int(round(h * 0.068))))
     pf.setStyleStrategy(QFont.PreferAntialias)
@@ -699,7 +666,7 @@ def paint_radar(overlay: TruePovOverlay, painter: QPainter) -> None:
     pov_mx, pov_my = overlay._world_to_map_px(pov_x, pov_y)
 
     zoom, rot_deg, cam_mx, cam_my = _compute_camera(overlay, w, h, radius, pov_mx, pov_my, pov_yaw)
-    _paint_map_layers(overlay, painter, w, h, cam_mx, cam_my, zoom, rot_deg, sx, pov_id, pov_z, tick)
+    _paint_map_layers(overlay, painter, w, h, cam_mx, cam_my, zoom, rot_deg, sx)
 
     rot_rad = math.radians(rot_deg)
     cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)

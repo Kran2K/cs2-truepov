@@ -659,7 +659,7 @@ class HudDataMixin:
         )
         if not cmd or not self.netcon.send_cmd(cmd):
             return (None, "disconnected")
-        self.pov_idx = int(pl["idx"])
+        self._set_pov_idx(int(pl["idx"]), sync_voice=True)
         self._refresh_hud_overlays(force=True)
         self.update()
         return (pl, "")
@@ -727,7 +727,7 @@ class HudDataMixin:
             self._lock_final_paused
             or (self.rounds and cur_tick >= int(self.rounds[-1]["end_tick"]) - 32)
         )
-        skip_info = self.skip_banner_overlay.active_skip
+        skip_info = self._get_active_skip_state()
         active_skip = (
             {
                 "mode": skip_info.mode,

@@ -204,6 +204,8 @@ class InputValidationTests(unittest.TestCase):
 
     def test_launcher_controls_reject_bad_types_and_preserve_extra_args_and_watch_gen(self):
         ov_stub = mock.Mock()
+        ov_stub._exact_tick = 100.0
+        ov_stub.current_round_info.return_value = (1, 10)
         ov_stub._jump_locked_to.return_value = True
         ov_stub.resolve_player.return_value = {"idx": 0}
         ov_stub.get_status_snapshot.return_value = {"voice": {}}
@@ -233,10 +235,16 @@ class InputValidationTests(unittest.TestCase):
 
         for fn, act, pl in [
             (tl.LauncherWindow._ctl_jump_tick, "jump_tick", {"tick": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_tick, "jump_tick", {"tick": 12.9}),
             (tl.LauncherWindow._ctl_jump_round, "jump_round", {"round": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_round, "jump_round", {"round": 1.9}),
             (tl.LauncherWindow._ctl_jump_round, "jump_round", {"delta": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_round, "jump_round", {"delta": 1.5}),
             (tl.LauncherWindow._ctl_jump_kill, "jump_kill", {"kill": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_kill, "jump_kill", {"kill": 2.5}),
             (tl.LauncherWindow._ctl_jump_kill, "jump_kill", {"delta": float("inf")}),
+            (tl.LauncherWindow._ctl_jump_death, "jump_death", {"death": 1.7}),
+            (tl.LauncherWindow._ctl_jump_death, "jump_death", {"delta": -1.2}),
         ]:
             code, _ = fn(win, act, pl)
             self.assertEqual(code, 400, f"{act}({pl}) should return 400, not crash")
@@ -244,6 +252,26 @@ class InputValidationTests(unittest.TestCase):
         code_v, _ = tl.LauncherWindow._ctl_voice(win, "voice", {"clear_mixer": "false"})
         self.assertEqual(code_v, 400)
         ov_stub.clear_voice_mixer.assert_not_called()
+
+        # Validate-before-mutate: invalid player in _ctl_voice must not apply mode changes
+        ov_stub.resolve_player.return_value = None
+        code_v2, _ = tl.LauncherWindow._ctl_voice(
+            win, "voice", {"mode": "all", "mute": ["nonexistent_player"]}
+        )
+        self.assertEqual(code_v2, 404)
+        ov_stub.set_voice_mode.assert_not_called()
+        ov_stub.apply_settings.assert_not_called()
+        ov_stub.resolve_player.return_value = {"idx": 0}
+
+        # _ctl_load rejects non-bool watch flag
+        code_l, _ = tl.LauncherWindow._ctl_load(win, "load", {"path": "x.dem", "watch": "false"})
+        self.assertEqual(code_l, 400)
+
+        # _ctl_pause_resume("resume") clears _lock_final_paused
+        ov_stub._lock_final_paused = True
+        code_r, _ = tl.LauncherWindow._ctl_pause_resume(win, "resume", {})
+        self.assertEqual(code_r, 200)
+        self.assertFalse(ov_stub._lock_final_paused)
 
         # _reset_all_settings(include_launcher=True) must not wipe extra_args when _allow_extra_args=False
         win.overlay = None

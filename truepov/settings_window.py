@@ -9,10 +9,12 @@ from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -783,8 +785,10 @@ class OverlaySettingsWindow(QWidget):
         self.lbl_web_title.setProperty("class", "cardTitle")
         self.card_web_overlay.title_label = self.lbl_web_title
         self._web_port_dirty = False
+        self._web_port_err_port: int | None = None
         self._web_port_err_text = ""
         self._web_port_err_until = 0.0
+        self._last_screen_name: str = ""
         self.lbl_web_overlay_status = QLabel("")
         self.lbl_web_overlay_status.setProperty("class", "hint")
         self.lbl_web_overlay_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -1064,10 +1068,21 @@ class OverlaySettingsWindow(QWidget):
             lbl.setText(t(key))
         for lbl, key in self._hk_desc_lbls:
             lbl.setText(t(key))
-        self.refresh_hotkey_status()
+        if self.btn_key_enemies._capturing:
+            self.btn_key_enemies.setText(t("settings.shortcuts.press_key"))
+            self.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2")
+        elif self.btn_key_settings._capturing:
+            self.btn_key_settings.setText(t("settings.shortcuts.press_key"))
+            self.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2")
+        else:
+            self.refresh_hotkey_status()
 
-        if not self._copy_url_timer.isActive():
+        if self._copy_url_timer.isActive():
+            self.btn_copy_web_overlay_url.setText(t("settings.web.copied"))
+        else:
             self.btn_copy_web_overlay_url.setText(t("settings.web.copy_url"))
+        if self._web_port_err_port is not None and time.monotonic() < self._web_port_err_until:
+            self._web_port_err_text = t("settings.web.port_in_use", port=self._web_port_err_port)
         self.btn_open_web_setup.setText(t("settings.web.setup"))
         self.btn_open_web_setup.setToolTip(t("settings.web.setup_tooltip"))
         self.spn_web_port.setToolTip(t("settings.web.port_tooltip"))
@@ -1075,10 +1090,12 @@ class OverlaySettingsWindow(QWidget):
 
         self.btn_reset_layout.setToolTip(t("settings.layout.reset_tooltip"))
         self.lay_hint.setText(t("settings.layout.reset_hint"))
-        if not self._reset_armed and not self._reset_arm_timer.isActive():
-            self.btn_reset_layout.setText(t("settings.layout.reset_btn"))
-        elif self._reset_armed:
+        if self._reset_armed:
             self.btn_reset_layout.setText(t("settings.layout.reset_confirm"))
+        elif self._reset_arm_timer.isActive():
+            self.btn_reset_layout.setText(t("settings.layout.reset_done"))
+        else:
+            self.btn_reset_layout.setText(t("settings.layout.reset_btn"))
 
         self.quit_btn.setToolTip(t("settings.quit_overlay_tooltip"))
         if not self._quit_armed:
@@ -1094,6 +1111,10 @@ class OverlaySettingsWindow(QWidget):
         self.refresh_labels()
         self.refresh_connection_status()
         self._sync_window_size()
+        if self.isVisible():
+            from truepov.win32 import _clamp_window_to_screens
+
+            _clamp_window_to_screens(self)
 
     def refresh_labels(self):
         k_enemies = str(self.overlay.cfg.get("key_enemies", "F7"))
@@ -1261,7 +1282,7 @@ class OverlaySettingsWindow(QWidget):
         self.spn_strafe_width.setValue(sw_val)
         self.spn_strafe_width.blockSignals(False)
 
-        ha_pct = max(10, min(100, int(round(float(self.overlay.cfg.get("hud_alpha", 0.60)) * 100))))
+        ha_pct = max(15, min(95, int(round(float(self.overlay.cfg.get("hud_alpha", 0.60)) * 100))))
         self.sld_hud_alpha.blockSignals(True)
         self.sld_hud_alpha.setValue(ha_pct)
         self.sld_hud_alpha.blockSignals(False)
@@ -1342,7 +1363,7 @@ class OverlaySettingsWindow(QWidget):
             self.overlay.update()
             self.refresh_labels()
         elif key == "stretch_43":
-            self.overlay._resize_by_height(self.overlay.radar_size())
+            self.overlay._apply_saved_placement()
             self.overlay.update()
         elif key == "keys_enabled":
             self.overlay.keystroke_overlay.sync_edit_mode(self.overlay.edit_mode)
@@ -1372,14 +1393,14 @@ class OverlaySettingsWindow(QWidget):
         if style in KEYSTROKE_STYLE_KEYS:
             self.overlay.cfg["keys_style"] = str(style)
             self.overlay._save_cfg_debounced()
-            self.overlay.keystroke_overlay.apply_scale()
+            self.overlay.keystroke_overlay.update_placement()
             self.overlay.keystroke_overlay.update()
 
     def _on_strafe_style_changed(self, style: str):
         if style in STRAFE_STYLES:
             self.overlay.cfg["strafe_style"] = str(style)
             self.overlay._save_cfg_debounced()
-            self.overlay.strafe_overlay.apply_scale()
+            self.overlay.strafe_overlay.update_placement()
             self.overlay._refresh_hud_overlays()
             self.overlay.strafe_overlay.update()
             self.refresh_labels()
@@ -1393,10 +1414,10 @@ class OverlaySettingsWindow(QWidget):
         self.overlay.cfg[key] = round(pct / 100.0, 2)
         self.overlay._save_cfg_debounced()
         if key == "keys_scale":
-            self.overlay.keystroke_overlay.apply_scale()
+            self.overlay.keystroke_overlay.update_placement()
             self.overlay.keystroke_overlay.update()
         elif key == "strafe_scale":
-            self.overlay.strafe_overlay.apply_scale()
+            self.overlay.strafe_overlay.update_placement()
             self.overlay.strafe_overlay.update()
 
     def _on_strafe_width(self, px: int):
@@ -1411,7 +1432,7 @@ class OverlaySettingsWindow(QWidget):
             self.spn_strafe_width.blockSignals(True)
             self.spn_strafe_width.setValue(clamped)
             self.spn_strafe_width.blockSignals(False)
-        self.overlay.strafe_overlay.apply_scale()
+        self.overlay.strafe_overlay.update_placement()
         self.overlay.strafe_overlay.update()
 
     def _set_hud_cfg(self, key: str, val):
@@ -1498,17 +1519,21 @@ class OverlaySettingsWindow(QWidget):
             return val
         return None
 
-    def _on_web_port_text_changed(self, _text: str):
-        self._web_port_dirty = True
+    def _update_web_port_dirty(self):
+        web_srv = self.overlay.web_overlay_server
+        active_port = int(web_srv.port) if web_srv is not None else None
+        parsed = self._parse_web_port_input()
+        self._web_port_dirty = parsed is None or active_port is None or parsed != active_port
+        self._web_port_err_port = None
         self._web_port_err_text = ""
         self._web_port_err_until = 0.0
         self._sync_web_port_button()
 
+    def _on_web_port_text_changed(self, _text: str):
+        self._update_web_port_dirty()
+
     def _on_web_port_edited(self, _val: int):
-        self._web_port_dirty = True
-        self._web_port_err_text = ""
-        self._web_port_err_until = 0.0
-        self._sync_web_port_button()
+        self._update_web_port_dirty()
 
     def _sync_web_port_button(self):
         web_srv = self.overlay.web_overlay_server
@@ -1518,23 +1543,26 @@ class OverlaySettingsWindow(QWidget):
         self.btn_apply_web_port.setEnabled(can_apply)
 
     def _on_apply_web_port(self):
+        self._sync_web_port_button()
+        if not self.btn_apply_web_port.isEnabled():
+            return
         parsed = self._parse_web_port_input()
         if parsed is None:
-            self.spn_web_port.interpretText()
-            target_port = int(self.spn_web_port.value())
-        else:
-            target_port = parsed
-            if self.spn_web_port.value() != target_port:
-                self.spn_web_port.blockSignals(True)
-                self.spn_web_port.setValue(target_port)
-                self.spn_web_port.blockSignals(False)
+            return
+        target_port = parsed
+        if self.spn_web_port.value() != target_port:
+            self.spn_web_port.blockSignals(True)
+            self.spn_web_port.setValue(target_port)
+            self.spn_web_port.blockSignals(False)
         ok = self.overlay.set_web_overlay_port(target_port)
         if ok:
             self._web_port_dirty = False
+            self._web_port_err_port = None
             self._web_port_err_text = ""
             self._web_port_err_until = 0.0
         else:
             self._web_port_dirty = True
+            self._web_port_err_port = target_port
             self._web_port_err_text = t("settings.web.port_in_use", port=target_port)
             self._web_port_err_until = time.monotonic() + 3.5
         self._last_web_overlay_sig = None
@@ -1544,6 +1572,7 @@ class OverlaySettingsWindow(QWidget):
         self.overlay._resize_by_height(px)
         _, _, _, ch = self.overlay._ref_rect()
         self.overlay.cfg["rel_size"] = self.overlay.radar_size() / max(1, ch)
+        self.overlay._apply_saved_placement()
         self.overlay._save_cfg_debounced()
         self.overlay.update()
 
@@ -1717,16 +1746,56 @@ class OverlaySettingsWindow(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
+            was_dragging = self._drag_origin is not None
             self._drag_origin = None
+            if was_dragging:
+                cur_scr = QApplication.screenAt(self.frameGeometry().center()) or self.screen()
+                scr_name = cur_scr.name() if cur_scr is not None else ""
+                if scr_name and scr_name != getattr(self, "_last_screen_name", ""):
+                    self._last_screen_name = scr_name
+                    self._sync_window_size(cur_scr.availableGeometry() if cur_scr is not None else None)
+                    from truepov.win32 import _clamp_window_to_screens
+
+                    _clamp_window_to_screens(self)
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
+            fw = QApplication.focusWidget()
+            if fw is not None and isinstance(fw, (QSpinBox, QLineEdit, QComboBox)):
+                if fw is self.spn_web_port or fw is self.spn_web_port.lineEdit():
+                    self._reset_web_port_input()
+                fw.clearFocus()
+                self.setFocus(Qt.OtherFocusReason)
+                event.accept()
+                return
             if not (self.btn_key_enemies._capturing or self.btn_key_settings._capturing):
                 self.overlay._toggle_edit_mode()
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    def _reset_web_port_input(self):
+        self._web_port_dirty = False
+        self._web_port_err_port = None
+        self._web_port_err_text = ""
+        self._web_port_err_until = 0.0
+        web_srv = self.overlay.web_overlay_server
+        active_port = max(
+            WEB_OVERLAY_PORT_MIN,
+            min(
+                WEB_OVERLAY_PORT_MAX,
+                int(
+                    web_srv.port
+                    if web_srv is not None
+                    else self.overlay.cfg.get("web_overlay_port", WEB_OVERLAY_PORT_DEFAULT)
+                ),
+            ),
+        )
+        self.spn_web_port.blockSignals(True)
+        self.spn_web_port.setValue(active_port)
+        self.spn_web_port.blockSignals(False)
+        self._sync_web_port_button()
 
     def closeEvent(self, event):
         if self.overlay.edit_mode and not getattr(self.overlay, "_quitting", False):
@@ -1737,6 +1806,8 @@ class OverlaySettingsWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        cur_scr = QApplication.screenAt(self.frameGeometry().center()) or self.screen()
+        self._last_screen_name = cur_scr.name() if cur_scr is not None else ""
         self.setFocus(Qt.OtherFocusReason)
 
     def hideEvent(self, event):
@@ -1745,10 +1816,15 @@ class OverlaySettingsWindow(QWidget):
             self.btn_key_enemies._end_capture()
         if hasattr(self, "btn_key_settings") and self.btn_key_settings._capturing:
             self.btn_key_settings._end_capture()
-        if getattr(self, "_reset_armed", False):
+        if getattr(self, "_reset_armed", False) or (hasattr(self, "_reset_arm_timer") and self._reset_arm_timer.isActive()):
             self._disarm_reset_layout()
-        if getattr(self, "_quit_armed", False):
+        if getattr(self, "_quit_armed", False) or (hasattr(self, "_quit_arm_timer") and self._quit_arm_timer.isActive()):
             self._disarm_quit_btn()
+        if hasattr(self, "_copy_url_timer") and self._copy_url_timer.isActive():
+            self._copy_url_timer.stop()
+            self.btn_copy_web_overlay_url.setText(t("settings.web.copy_url"))
+        if hasattr(self, "spn_web_port"):
+            self._reset_web_port_input()
         super().hideEvent(event)
 
 
@@ -1758,6 +1834,7 @@ class DemoRemotePanel(QWidget):
         self.overlay = overlay
         self._last_info_text: str | None = None
         self._last_info_kind: str | None = None
+        self._feedback_key = ""
         self._feedback_text = ""
         self._feedback_until = 0.0
 
@@ -2067,6 +2144,8 @@ class DemoRemotePanel(QWidget):
                 else t("remote.no_players_found")
             )
             self.cmb_lock_player.setItemText(0, msg)
+        if self._feedback_key and time.monotonic() < self._feedback_until:
+            self._feedback_text = t(self._feedback_key)
         self._last_info_text = None
         self._sync_jump_label_widths()
         self._refresh_round_lead_ui()
@@ -2322,10 +2401,19 @@ class DemoRemotePanel(QWidget):
         ):
             w.setEnabled(lock_active)
 
-    def _set_feedback(self, text: str, duration: float = 1.8):
+    def clear_feedback(self):
+        self._feedback_key = ""
+        self._feedback_text = ""
+        self._feedback_until = 0.0
+
+    def _set_feedback(self, text: str, duration: float = 1.8, *, key: str = ""):
+        self._feedback_key = key
         self._feedback_text = text
         self._feedback_until = time.monotonic() + duration
         self.refresh_info()
+
+    def _set_feedback_key(self, key: str, duration: float = 1.8):
+        self._set_feedback(t(key), duration=duration, key=key)
 
     def refresh_info(self):
         with self.overlay.sync_state.lock:
@@ -2337,6 +2425,7 @@ class DemoRemotePanel(QWidget):
             text = self._feedback_text
             kind = "feedback"
         else:
+            self._feedback_key = ""
             self._feedback_text = ""
             self._feedback_until = 0.0
             parts: list[str] = []
@@ -2466,45 +2555,42 @@ class DemoRemotePanel(QWidget):
     def _on_remote_round(self, delta: int):
         res = self.overlay.jump_locked_round(delta)
         if res is not None:
-            self._feedback_text = ""
-            self._feedback_until = 0.0
+            self.clear_feedback()
             self.refresh_info()
         else:
             st = getattr(self.overlay, "_last_jump_status", "")
             if st == "disconnected":
-                self._set_feedback(t("remote.feedback.not_connected"))
+                self._set_feedback_key("remote.feedback.not_connected")
             elif st == "at_first":
-                self._set_feedback(t("remote.feedback.at_first"))
+                self._set_feedback_key("remote.feedback.at_first")
             elif st == "at_last":
-                self._set_feedback(t("remote.feedback.at_last"))
+                self._set_feedback_key("remote.feedback.at_last")
             else:
-                self._set_feedback(t("remote.feedback.no_rounds"))
+                self._set_feedback_key("remote.feedback.no_rounds")
 
     def _on_remote_kill(self, delta: int):
         res = self.overlay.jump_locked_kill(delta)
         if res is not None:
-            self._feedback_text = ""
-            self._feedback_until = 0.0
+            self.clear_feedback()
             self.refresh_info()
         else:
             st = getattr(self.overlay, "_last_jump_status", "")
             if st == "disconnected":
-                self._set_feedback(t("remote.feedback.not_connected"))
+                self._set_feedback_key("remote.feedback.not_connected")
             else:
-                self._set_feedback(t("remote.feedback.no_next_kill" if delta > 0 else "remote.feedback.no_prev_kill"))
+                self._set_feedback_key("remote.feedback.no_next_kill" if delta > 0 else "remote.feedback.no_prev_kill")
 
     def _on_remote_death(self, delta: int):
         res = self.overlay.jump_locked_death(delta)
         if res is not None:
-            self._feedback_text = ""
-            self._feedback_until = 0.0
+            self.clear_feedback()
             self.refresh_info()
         else:
             st = getattr(self.overlay, "_last_jump_status", "")
             if st == "disconnected":
-                self._set_feedback(t("remote.feedback.not_connected"))
+                self._set_feedback_key("remote.feedback.not_connected")
             else:
-                self._set_feedback(t("remote.feedback.no_next_death" if delta > 0 else "remote.feedback.no_prev_death"))
+                self._set_feedback_key("remote.feedback.no_next_death" if delta > 0 else "remote.feedback.no_prev_death")
 
 
 class VoicePanel(QWidget):
@@ -2677,6 +2763,7 @@ class VoicePanel(QWidget):
             btn.setText(t(f"voice.mode.{v_mode}"))
             btn.setToolTip(t(f"voice.mode.{v_mode}_tooltip"))
         self.chk_voice_hud.setText(t("voice.hud_toggle"))
+        self.chk_voice_hud.setToolTip(t("voice.hud_tooltip"))
         self.chk_voice_reaction.setText(t("voice.kill_reaction"))
         self.chk_voice_reaction.setToolTip(t("voice.kill_reaction_tooltip"))
         sec_tip = t("voice.kill_reaction_sec_tooltip")
@@ -2689,6 +2776,7 @@ class VoicePanel(QWidget):
         self.lbl_pl_col.setText(t("voice.col.player"))
         for lbl, tkey in self._col_ms_lbls:
             lbl.setToolTip(t(tkey))
+        self._last_voice_ui_sig = None
         self.rebuild_voice_mixer(self.overlay.players)
         self.refresh_voice_ui()
 
