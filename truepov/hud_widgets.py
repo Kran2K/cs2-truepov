@@ -1620,7 +1620,7 @@ class UtilityHitOverlay(_DraggableHudOverlay):
         if kind == "flash":
             self._draw_flash_icon(painter, icon_cx, icon_cy, fg_a)
             title = t("hud.utility_hit.flash")
-            val_str = f"{primary_val:.1f}s"
+            val_str = f"{primary_val:.1f}{t('unit.sec_suffix')}"
         elif kind == "he":
             self._draw_he_icon(painter, icon_cx, icon_cy, fg_a)
             title = t("hud.utility_hit.he")
@@ -1979,7 +1979,7 @@ class SkipBannerOverlay(_DraggableHudOverlay):
             painter,
             timer_rect,
             Qt.AlignRight | Qt.AlignVCenter,
-            f"{max(0.0, rem_sec):.1f}s",
+            f"{max(0.0, rem_sec):.1f}{t('unit.sec_suffix')}",
             11.0,
             QFont.DemiBold,
             QColor(184, 198, 216, 240),

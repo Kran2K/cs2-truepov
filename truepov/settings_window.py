@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 import webbrowser
 from typing import TYPE_CHECKING
@@ -21,7 +22,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tools.web_overlay_server import WEB_OVERLAY_URL
 from truepov.config import (
     HALFTIME_SKIP_DEFAULT,
     KEYSTROKE_STYLE_DEFAULT,
@@ -30,9 +30,14 @@ from truepov.config import (
     PLAYER_LOCK_DEATH_DELAY_DEFAULT,
     PLAYER_LOCK_DEATH_DELAY_MAX,
     PLAYER_LOCK_DEATH_DELAY_MIN,
+    PLAYER_LOCK_DEATH_LEAD_DEFAULT,
+    PLAYER_LOCK_DEATH_LEAD_MAX,
+    PLAYER_LOCK_DEATH_LEAD_MIN,
     PLAYER_LOCK_ENEMY_SAVE_SKIP_DEFAULT,
+    PLAYER_LOCK_KILL_LEAD_DEFAULT,
+    PLAYER_LOCK_KILL_LEAD_MAX,
+    PLAYER_LOCK_KILL_LEAD_MIN,
     PLAYER_LOCK_ROUND_LEAD_AUTO,
-    PLAYER_LOCK_ROUND_LEAD_AUTO_TOOLTIP,
     PLAYER_LOCK_ROUND_LEAD_DEFAULT,
     PLAYER_LOCK_ROUND_LEAD_FALLBACK_SEC,
     PLAYER_LOCK_ROUND_LEAD_MAX,
@@ -52,6 +57,9 @@ from truepov.config import (
     VOICE_REACTION_SEC_DEFAULT,
     VOICE_REACTION_SEC_MAX,
     VOICE_REACTION_SEC_MIN,
+    WEB_OVERLAY_PORT_DEFAULT,
+    WEB_OVERLAY_PORT_MAX,
+    WEB_OVERLAY_PORT_MIN,
     _normalize_round_lead,
 )
 from truepov.hud_widgets import (
@@ -119,9 +127,9 @@ class OverlaySettingsWindow(QWidget):
                 border-bottom: 1px solid #262c35;
             }
             QFrame#statusPill {
-                background-color: #14171c;
-                border: 1px solid #262c35;
-                border-radius: 4px;
+                background-color: rgba(255, 255, 255, 0.04);
+                border: none;
+                border-radius: 9px;
             }
             QFrame#footerBar {
                 background-color: #1a1e24;
@@ -165,6 +173,7 @@ class OverlaySettingsWindow(QWidget):
                 font-size: 11px;
                 color: #b8c2d0;
                 font-weight: 600;
+                padding-right: 3px;
             }
             QLabel[class="valLbl"]:disabled { color: #58606d; }
             QSlider::groove:horizontal { height: 4px; background: #2a2e35; border-radius: 2px; }
@@ -258,6 +267,19 @@ class OverlaySettingsWindow(QWidget):
             }
             QSpinBox:hover, QSpinBox:focus { border-color: #487bb0; }
             QSpinBox:disabled { background: #16181c; color: #58606d; border-color: #232730; }
+            QSpinBox[class="inlineSpin"] {
+                background: transparent; border: none; border-radius: 4px;
+                color: #b8c2d0; font-size: 11px; font-weight: 600; padding: 0px; min-height: 18px;
+            }
+            QSpinBox[class="inlineSpin"]:hover {
+                background: #16191e; border: 1px solid #2e343f; color: #dcdfe4;
+            }
+            QSpinBox[class="inlineSpin"]:focus {
+                background: #16191e; border: 1px solid #487bb0; color: #f0f4f8;
+            }
+            QSpinBox[class="inlineSpin"]:disabled {
+                background: transparent; border: none; color: #58606d;
+            }
             QSpinBox::up-button, QSpinBox::down-button {
                 subcontrol-origin: border; width: 0px; height: 0px; border: none;
             }
@@ -425,52 +447,28 @@ class OverlaySettingsWindow(QWidget):
         theme_row.setSpacing(8)
         self.lbl_hud_color = QLabel(t("settings.radar.hud_color"))
         self.lbl_hud_color.setMinimumWidth(80)
+        hud_color_tip = t("settings.radar.hud_color_tooltip")
+        self.lbl_hud_color.setToolTip(hud_color_tip)
         self._slider_labels.append(self.lbl_hud_color)
         self.cmb_hud_color = _StyledComboBox()
+        self.cmb_hud_color.setToolTip(hud_color_tip)
         for cid, _label, col in HUD_COLOR_PRESETS:
             self.cmb_hud_color.addItem(_make_hud_swatch_icon(cid, col), t(f"settings.hud_color.{cid}"), cid)
         self.cmb_hud_color.currentIndexChanged.connect(self._on_hud_color_changed)
         theme_row.addWidget(self.lbl_hud_color)
         theme_row.addWidget(self.cmb_hud_color, 1)
         crd_l.addLayout(theme_row)
-
-        sep_sync = QWidget()
-        sep_sync.setFixedHeight(1)
-        sep_sync.setStyleSheet("background-color: #252b34;")
-        crd_l.addWidget(sep_sync)
-
-        self.lbl_sync_name, self.sld_sync, self.lbl_sync_val = add_slider(
-            crd_l,
-            t("settings.radar.tick_sync"),
-            SYNC_OFFSET_TICKS_MIN,
-            SYNC_OFFSET_TICKS_MAX,
-            int(self.overlay.cfg.get("sync_offset_ticks", SYNC_OFFSET_TICKS_DEFAULT)),
-            lambda v: f"+{v}t" if v > 0 else f"{v}t",
-            self._on_sync_offset,
-        )
-        sync_tip = t("settings.radar.tick_sync_tooltip")
-        self.lbl_sync_name.setToolTip(sync_tip)
-        self.sld_sync.setToolTip(sync_tip)
-
-        trueview_row = QHBoxLayout()
-        trueview_row.setSpacing(8)
-        self.chk_trueview_sync = _ToggleSwitch(t("settings.radar.trueview_sync"))
-        trueview_tip = t("settings.radar.trueview_sync_tooltip")
-        self.chk_trueview_sync.setToolTip(trueview_tip)
-        self.lbl_trueview_val = QLabel("")
-        self.lbl_trueview_val.setProperty("class", "valLbl")
-        self.lbl_trueview_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.lbl_trueview_val.setToolTip(trueview_tip)
-        trueview_row.addWidget(self.chk_trueview_sync, 1)
-        trueview_row.addWidget(self.lbl_trueview_val)
-        crd_l.addLayout(trueview_row)
         pr_l.addWidget(self.card_r_disp)
 
         self.card_r_opts, cro_l = make_card(t("settings.card.map_options"))
         self.chk_rotate = _DarkCheckBox(t("settings.radar.rotate"))
+        self.chk_rotate.setToolTip(t("settings.radar.rotate_tooltip"))
         self.chk_centered = _DarkCheckBox(t("settings.radar.always_centered"))
+        self.chk_centered.setToolTip(t("settings.radar.always_centered_tooltip"))
         self.chk_square = _DarkCheckBox(t("settings.radar.square"))
+        self.chk_square.setToolTip(t("settings.radar.square_tooltip"))
         self.chk_stretch = _DarkCheckBox(t("settings.radar.stretch_43"))
+        self.chk_stretch.setToolTip(t("settings.radar.stretch_43_tooltip"))
         self.chk_utility = _DarkCheckBox(t("settings.radar.smokes_fire"))
         self.chk_elev_arrows = _DarkCheckBox(t("settings.radar.elev_arrows"))
         self.chk_elev_arrows.setToolTip(t("settings.radar.elev_arrows_tooltip"))
@@ -489,7 +487,6 @@ class OverlaySettingsWindow(QWidget):
 
         for chk, key in (
             (self.chk_radar, "radar_enabled"),
-            (self.chk_trueview_sync, "trueview_sync"),
             (self.chk_rotate, "rotate"),
             (self.chk_centered, "always_centered"),
             (self.chk_square, "square"),
@@ -623,11 +620,21 @@ class OverlaySettingsWindow(QWidget):
         _configure_slider_page_step(self.sld_strafe_width)
         _install_unfocused_wheel_guard(self.sld_strafe_width)
         self.spn_strafe_width = QSpinBox()
+        self.spn_strafe_width.setProperty("class", "inlineSpin")
         self.spn_strafe_width.setRange(STRAFE_WIDTH_MIN, STRAFE_WIDTH_MAX)
         self.spn_strafe_width.setSuffix("px")
         self.spn_strafe_width.setButtonSymbols(QSpinBox.NoButtons)
-        self.spn_strafe_width.setAlignment(Qt.AlignRight)
+        self.spn_strafe_width.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.spn_strafe_width.setFixedWidth(52)
+        self.spn_strafe_width.setCursor(Qt.IBeamCursor)
+        self.spn_strafe_width.setToolTip(t("settings.hud.width_tooltip"))
+        self.spn_strafe_width.setContentsMargins(0, 0, 0, 0)
+        if self.spn_strafe_width.lineEdit() is not None:
+            self.spn_strafe_width.lineEdit().setStyleSheet(
+                "QLineEdit { border: none; padding: 0px; margin: 0px; background: transparent; }"
+            )
+            self.spn_strafe_width.lineEdit().setTextMargins(0, 0, 0, 0)
+            self.spn_strafe_width.lineEdit().setContentsMargins(0, 0, 0, 0)
         self.spn_strafe_width.setValue(sw_init)
         _install_unfocused_wheel_guard(self.spn_strafe_width)
         self.sld_strafe_width.valueChanged.connect(self._on_strafe_width)
@@ -643,7 +650,7 @@ class OverlaySettingsWindow(QWidget):
             int(round(STRAFE_TIME_MIN * 10)),
             int(round(STRAFE_TIME_MAX * 10)),
             int(round(self.overlay.cfg["strafe_window_sec"] * 10)),
-            lambda v: f"{v / 10:.1f}s",
+            lambda v: f"{v / 10:.1f}{t('unit.sec_suffix')}",
             lambda v: self._set_hud_cfg("strafe_window_sec", round(v / 10.0, 1)),
         )
         ph_l.addWidget(card_h_strafe)
@@ -694,6 +701,37 @@ class OverlaySettingsWindow(QWidget):
         clang_l.addWidget(self.cmb_language)
         pk_l.addWidget(self.card_lang)
 
+        self.card_sync, csync_l = make_card(t("settings.card.sync"))
+        self.lbl_sync_name, self.sld_sync, self.lbl_sync_val = add_slider(
+            csync_l,
+            t("settings.radar.tick_sync"),
+            SYNC_OFFSET_TICKS_MIN,
+            SYNC_OFFSET_TICKS_MAX,
+            int(self.overlay.cfg.get("sync_offset_ticks", SYNC_OFFSET_TICKS_DEFAULT)),
+            self._format_sync_offset,
+            self._on_sync_offset,
+        )
+        sync_tip = t("settings.radar.tick_sync_tooltip")
+        self.lbl_sync_name.setToolTip(sync_tip)
+        self.sld_sync.setToolTip(sync_tip)
+        self.lbl_sync_val.setToolTip(sync_tip)
+
+        trueview_row = QHBoxLayout()
+        trueview_row.setSpacing(8)
+        self.chk_trueview_sync = _ToggleSwitch(t("settings.radar.trueview_sync"))
+        trueview_tip = t("settings.radar.trueview_sync_tooltip")
+        self.chk_trueview_sync.setToolTip(trueview_tip)
+        self.chk_trueview_sync.setChecked(bool(self.overlay.cfg["trueview_sync"]))
+        self.chk_trueview_sync.toggled.connect(lambda val: self._on_toggle("trueview_sync", bool(val)))
+        self.lbl_trueview_val = QLabel("")
+        self.lbl_trueview_val.setProperty("class", "valLbl")
+        self.lbl_trueview_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_trueview_val.setToolTip(trueview_tip)
+        trueview_row.addWidget(self.chk_trueview_sync, 1)
+        trueview_row.addWidget(self.lbl_trueview_val)
+        csync_l.addLayout(trueview_row)
+        pk_l.addWidget(self.card_sync)
+
         self.card_hk, chk_l = make_card(t("settings.card.shortcuts"))
         self.btn_key_enemies = _HotkeyButton(self, "key_enemies")
         self.btn_key_settings = _HotkeyButton(self, "key_settings")
@@ -726,31 +764,101 @@ class OverlaySettingsWindow(QWidget):
         chk_l.addWidget(self.lbl_hotkey_status)
         pk_l.addWidget(self.card_hk)
 
-        self.card_web_overlay, cweb_l = make_card(t("settings.card.web_overlay"))
-        web_overlay_url = self.overlay.web_overlay_server.url if self.overlay.web_overlay_server is not None else WEB_OVERLAY_URL
-        web_overlay_row = QHBoxLayout()
-        web_overlay_row.setSpacing(6)
-        self.lbl_web_overlay_url = QLabel(web_overlay_url)
-        self.lbl_web_overlay_url.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.lbl_web_overlay_url.setStyleSheet(
-            "font-family: Consolas, monospace; font-size: 11px; color: #b8d2ef;"
+        self.card_web_overlay, cweb_l = make_card()
+        init_web_port = max(
+            WEB_OVERLAY_PORT_MIN,
+            min(
+                WEB_OVERLAY_PORT_MAX,
+                int(
+                    self.overlay.web_overlay_server.port
+                    if self.overlay.web_overlay_server is not None
+                    else self.overlay.cfg.get("web_overlay_port", WEB_OVERLAY_PORT_DEFAULT)
+                ),
+            ),
         )
+        web_hdr = QHBoxLayout()
+        web_hdr.setContentsMargins(0, 0, 0, 0)
+        web_hdr.setSpacing(6)
+        self.lbl_web_title = QLabel(t("settings.card.web_overlay"))
+        self.lbl_web_title.setProperty("class", "cardTitle")
+        self.card_web_overlay.title_label = self.lbl_web_title
+        self._web_port_dirty = False
+        self._web_port_err_text = ""
+        self._web_port_err_until = 0.0
+        self.lbl_web_overlay_status = QLabel("")
+        self.lbl_web_overlay_status.setProperty("class", "hint")
+        self.lbl_web_overlay_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        web_hdr.addWidget(self.lbl_web_title)
+        web_hdr.addStretch(1)
+        web_hdr.addWidget(self.lbl_web_overlay_status)
+        cweb_l.addLayout(web_hdr)
+
+        web_addr_row = QHBoxLayout()
+        web_addr_row.setSpacing(6)
+        web_url_box = QFrame()
+        web_url_box.setObjectName("webUrlBox")
+        web_url_box.setFixedHeight(26)
+        web_url_box.setStyleSheet(
+            "QFrame#webUrlBox { background: #14171c; border: 1px solid #2b313c; border-radius: 4px; }"
+        )
+        web_url_l = QHBoxLayout(web_url_box)
+        web_url_l.setContentsMargins(8, 0, 6, 0)
+        web_url_l.setSpacing(0)
+        self.lbl_web_url_prefix = QLabel("http://127.0.0.1:")
+        self.lbl_web_url_prefix.setStyleSheet(
+            "font-family: Consolas, monospace; font-size: 11px; color: #8c96a6; background: transparent;"
+        )
+        self.spn_web_port = QSpinBox()
+        self.spn_web_port.setRange(WEB_OVERLAY_PORT_MIN, WEB_OVERLAY_PORT_MAX)
+        self.spn_web_port.setValue(init_web_port)
+        self.spn_web_port.setButtonSymbols(QSpinBox.NoButtons)
+        self.spn_web_port.setFixedWidth(54)
+        self.spn_web_port.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.spn_web_port.setToolTip(t("settings.web.port_tooltip"))
+        self.spn_web_port.setStyleSheet(
+            "QSpinBox { background: transparent; border: none; padding: 0px; margin: 0px; "
+            "color: #e4e8ee; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; }"
+        )
+        if self.spn_web_port.lineEdit() is not None:
+            self.spn_web_port.lineEdit().setStyleSheet(
+                "QLineEdit { background: transparent; border: none; padding: 0px; margin: 0px; "
+                "color: #e4e8ee; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; }"
+            )
+            self.spn_web_port.lineEdit().textChanged.connect(self._on_web_port_text_changed)
+            self.spn_web_port.lineEdit().returnPressed.connect(self._on_apply_web_port)
+        _install_unfocused_wheel_guard(self.spn_web_port)
+        self.spn_web_port.valueChanged.connect(self._on_web_port_edited)
+        web_url_l.addWidget(self.lbl_web_url_prefix)
+        web_url_l.addWidget(self.spn_web_port)
+        web_url_l.addStretch(1)
+
+        self.btn_apply_web_port = QPushButton(t("settings.web.apply_port"))
+        self.btn_apply_web_port.setCursor(Qt.PointingHandCursor)
+        self.btn_apply_web_port.setFixedHeight(26)
+        self.btn_apply_web_port.setStyleSheet(
+            "QPushButton { background: #335d8a; border: 1px solid #487bb0; border-radius: 4px; "
+            "padding: 0px 10px; font-size: 11px; font-weight: 600; color: #f0f4f8; }"
+            "QPushButton:hover { background: #3d6da1; }"
+            "QPushButton:pressed { background: #284a6e; }"
+            "QPushButton:disabled { background: #181b20; border-color: #252932; color: #5b626e; font-weight: 500; }"
+        )
+        self.btn_apply_web_port.clicked.connect(self._on_apply_web_port)
+        web_addr_row.addWidget(web_url_box, 1)
+        web_addr_row.addWidget(self.btn_apply_web_port)
+        cweb_l.addLayout(web_addr_row)
+
+        web_btn_row = QHBoxLayout()
+        web_btn_row.setSpacing(6)
         self.btn_copy_web_overlay_url = QPushButton(t("settings.web.copy_url"))
         self.btn_copy_web_overlay_url.setCursor(Qt.PointingHandCursor)
-        self.btn_copy_web_overlay_url.setMinimumWidth(68)
         self.btn_copy_web_overlay_url.clicked.connect(self._on_copy_web_overlay_url)
         self.btn_open_web_setup = QPushButton(t("settings.web.setup"))
         self.btn_open_web_setup.setCursor(Qt.PointingHandCursor)
-        self.btn_open_web_setup.setMinimumWidth(52)
         self.btn_open_web_setup.setToolTip(t("settings.web.setup_tooltip"))
         self.btn_open_web_setup.clicked.connect(self._on_open_web_setup)
-        web_overlay_row.addWidget(self.lbl_web_overlay_url, 1)
-        web_overlay_row.addWidget(self.btn_copy_web_overlay_url)
-        web_overlay_row.addWidget(self.btn_open_web_setup)
-        cweb_l.addLayout(web_overlay_row)
-        self.lbl_web_overlay_status = QLabel("")
-        self.lbl_web_overlay_status.setProperty("class", "hint")
-        cweb_l.addWidget(self.lbl_web_overlay_status)
+        web_btn_row.addWidget(self.btn_copy_web_overlay_url, 1)
+        web_btn_row.addWidget(self.btn_open_web_setup, 1)
+        cweb_l.addLayout(web_btn_row)
         pk_l.addWidget(self.card_web_overlay)
 
         self._reset_armed: bool = False
@@ -832,11 +940,29 @@ class OverlaySettingsWindow(QWidget):
         if isinstance(code, str) and code:
             self.overlay.set_ui_language(code)
 
+    def _format_sync_offset(self, ticks: int) -> str:
+        raw_tr = getattr(self.overlay, "tickrate", 64.0)
+        try:
+            tr = float(raw_tr)
+        except (TypeError, ValueError):
+            tr = 64.0
+        if not math.isfinite(tr) or tr <= 0.0:
+            tr = 64.0
+        ms = int(round(ticks * 1000.0 / tr))
+        sign = "+" if ticks > 0 else ""
+        return f"{sign}{ticks}t ({ms}ms)"
+
     def _sync_metric_widths(self):
         fm = QFontMetrics(self.lbl_size_name.font())
         max_w = max(80, max((fm.horizontalAdvance(lbl.text()) for lbl in self._slider_labels), default=80) + 8)
         for lbl in self._slider_labels:
             lbl.setFixedWidth(max_w)
+        if hasattr(self, "lbl_sync_val"):
+            val_font = QFont(self.lbl_size_name.font())
+            val_font.setPixelSize(11)
+            val_font.setWeight(QFont.DemiBold)
+            sync_val_w = max(52, QFontMetrics(val_font).horizontalAdvance("-8t (-125ms)") + 14)
+            self.lbl_sync_val.setFixedWidth(sync_val_w)
 
     def retranslate_ui(self):
         self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css()))
@@ -852,6 +978,7 @@ class OverlaySettingsWindow(QWidget):
             (self.card_r_dim, "settings.card.size_opacity"),
             (self.card_h_alerts, "settings.card.alerts"),
             (self.card_lang, "settings.card.language"),
+            (self.card_sync, "settings.card.sync"),
             (self.card_hk, "settings.card.shortcuts"),
             (self.card_web_overlay, "settings.card.web_overlay"),
             (self.card_layout, "settings.card.layout"),
@@ -862,6 +989,9 @@ class OverlaySettingsWindow(QWidget):
         self.chk_radar.setText(t("settings.radar.toggle"))
         self.chk_radar.setToolTip(t("settings.radar.toggle_tooltip"))
         self.lbl_hud_color.setText(t("settings.radar.hud_color"))
+        hud_color_tip = t("settings.radar.hud_color_tooltip")
+        self.lbl_hud_color.setToolTip(hud_color_tip)
+        self.cmb_hud_color.setToolTip(hud_color_tip)
         self.cmb_hud_color.blockSignals(True)
         for i in range(self.cmb_hud_color.count()):
             cid = self.cmb_hud_color.itemData(i)
@@ -873,6 +1003,7 @@ class OverlaySettingsWindow(QWidget):
         sync_tip = t("settings.radar.tick_sync_tooltip")
         self.lbl_sync_name.setToolTip(sync_tip)
         self.sld_sync.setToolTip(sync_tip)
+        self.lbl_sync_val.setToolTip(sync_tip)
 
         self.chk_trueview_sync.setText(t("settings.radar.trueview_sync"))
         tv_tip = t("settings.radar.trueview_sync_tooltip")
@@ -881,9 +1012,13 @@ class OverlaySettingsWindow(QWidget):
         self._last_trueview_text = None
 
         self.chk_rotate.setText(t("settings.radar.rotate"))
+        self.chk_rotate.setToolTip(t("settings.radar.rotate_tooltip"))
         self.chk_centered.setText(t("settings.radar.always_centered"))
+        self.chk_centered.setToolTip(t("settings.radar.always_centered_tooltip"))
         self.chk_square.setText(t("settings.radar.square"))
+        self.chk_square.setToolTip(t("settings.radar.square_tooltip"))
         self.chk_stretch.setText(t("settings.radar.stretch_43"))
+        self.chk_stretch.setToolTip(t("settings.radar.stretch_43_tooltip"))
         self.chk_utility.setText(t("settings.radar.smokes_fire"))
         self.chk_elev_arrows.setText(t("settings.radar.elev_arrows"))
         self.chk_elev_arrows.setToolTip(t("settings.radar.elev_arrows_tooltip"))
@@ -909,6 +1044,7 @@ class OverlaySettingsWindow(QWidget):
         self._strafe_style_btns["graph"].setText(t("settings.hud.strafe_graph"))
         self.lbl_strafe_scale_name.setText(t("settings.hud.scale"))
         self.lbl_sw.setText(t("settings.hud.width"))
+        self.spn_strafe_width.setToolTip(t("settings.hud.width_tooltip"))
         self.lbl_strafe_time_name.setText(t("settings.hud.time_window"))
 
         self.chk_utility_hit.setText(t("settings.hud.utility_hit"))
@@ -934,6 +1070,8 @@ class OverlaySettingsWindow(QWidget):
             self.btn_copy_web_overlay_url.setText(t("settings.web.copy_url"))
         self.btn_open_web_setup.setText(t("settings.web.setup"))
         self.btn_open_web_setup.setToolTip(t("settings.web.setup_tooltip"))
+        self.spn_web_port.setToolTip(t("settings.web.port_tooltip"))
+        self.btn_apply_web_port.setText(t("settings.web.apply_port"))
 
         self.btn_reset_layout.setToolTip(t("settings.layout.reset_tooltip"))
         self.lay_hint.setText(t("settings.layout.reset_hint"))
@@ -961,7 +1099,6 @@ class OverlaySettingsWindow(QWidget):
         k_enemies = str(self.overlay.cfg.get("key_enemies", "F7"))
         k_settings = str(self.overlay.cfg.get("key_settings", "F8"))
         k_disp = k_enemies if len(k_enemies) <= 10 else f"{k_enemies[:9]}…"
-        self.mode_btn.setToolTip(t("settings.radar.enemies_tooltip", key=k_enemies))
         if self.overlay.pov_mode:
             self.mode_btn.setText(t("settings.radar.enemies_off", key=k_disp))
             self.mode_btn.setStyleSheet(
@@ -977,6 +1114,7 @@ class OverlaySettingsWindow(QWidget):
                 "QPushButton:disabled { background: #16181c; color: #5b626e; border-color: #232730; }"
             )
         self.done_btn.setText(t("settings.done", key=k_settings))
+        self.done_btn.setToolTip(t("settings.done_tooltip", key=k_settings))
         if not self.btn_key_enemies._capturing:
             self.btn_key_enemies.setText(k_enemies)
         if not self.btn_key_settings._capturing:
@@ -1136,7 +1274,7 @@ class OverlaySettingsWindow(QWidget):
         self.sld_strafe_time.blockSignals(True)
         self.sld_strafe_time.setValue(st_ds)
         self.sld_strafe_time.blockSignals(False)
-        self.lbl_strafe_time_val.setText(f"{st_ds / 10:.1f}s")
+        self.lbl_strafe_time_val.setText(f"{st_ds / 10:.1f}{t('unit.sec_suffix')}")
 
         so_val = max(
             SYNC_OFFSET_TICKS_MIN,
@@ -1145,7 +1283,7 @@ class OverlaySettingsWindow(QWidget):
         self.sld_sync.blockSignals(True)
         self.sld_sync.setValue(so_val)
         self.sld_sync.blockSignals(False)
-        self.lbl_sync_val.setText(f"+{so_val}t" if so_val > 0 else f"{so_val}t")
+        self.lbl_sync_val.setText(self._format_sync_offset(so_val))
         self._refresh_trueview_label()
 
     def _refresh_trueview_label(self):
@@ -1350,6 +1488,58 @@ class OverlaySettingsWindow(QWidget):
             return
         webbrowser.open(f"{self.overlay.web_overlay_server.url}/setup")
 
+    def _parse_web_port_input(self) -> int | None:
+        le = self.spn_web_port.lineEdit()
+        raw = le.text().strip() if le is not None else str(self.spn_web_port.value())
+        if not raw.isdigit():
+            return None
+        val = int(raw)
+        if WEB_OVERLAY_PORT_MIN <= val <= WEB_OVERLAY_PORT_MAX:
+            return val
+        return None
+
+    def _on_web_port_text_changed(self, _text: str):
+        self._web_port_dirty = True
+        self._web_port_err_text = ""
+        self._web_port_err_until = 0.0
+        self._sync_web_port_button()
+
+    def _on_web_port_edited(self, _val: int):
+        self._web_port_dirty = True
+        self._web_port_err_text = ""
+        self._web_port_err_until = 0.0
+        self._sync_web_port_button()
+
+    def _sync_web_port_button(self):
+        web_srv = self.overlay.web_overlay_server
+        active_port = int(web_srv.port) if web_srv is not None else None
+        parsed = self._parse_web_port_input()
+        can_apply = parsed is not None and (active_port is None or parsed != active_port)
+        self.btn_apply_web_port.setEnabled(can_apply)
+
+    def _on_apply_web_port(self):
+        parsed = self._parse_web_port_input()
+        if parsed is None:
+            self.spn_web_port.interpretText()
+            target_port = int(self.spn_web_port.value())
+        else:
+            target_port = parsed
+            if self.spn_web_port.value() != target_port:
+                self.spn_web_port.blockSignals(True)
+                self.spn_web_port.setValue(target_port)
+                self.spn_web_port.blockSignals(False)
+        ok = self.overlay.set_web_overlay_port(target_port)
+        if ok:
+            self._web_port_dirty = False
+            self._web_port_err_text = ""
+            self._web_port_err_until = 0.0
+        else:
+            self._web_port_dirty = True
+            self._web_port_err_text = t("settings.web.port_in_use", port=target_port)
+            self._web_port_err_until = time.monotonic() + 3.5
+        self._last_web_overlay_sig = None
+        self.refresh_connection_status()
+
     def _on_size_slider(self, px: int):
         self.overlay._resize_by_height(px)
         _, _, _, ch = self.overlay._ref_rect()
@@ -1399,12 +1589,33 @@ class OverlaySettingsWindow(QWidget):
             self._status_pill.adjustSize()
 
         web_srv = self.overlay.web_overlay_server
+        cfg_port = max(
+            WEB_OVERLAY_PORT_MIN,
+            min(
+                WEB_OVERLAY_PORT_MAX,
+                int(
+                    web_srv.port
+                    if web_srv is not None
+                    else self.overlay.cfg.get("web_overlay_port", WEB_OVERLAY_PORT_DEFAULT)
+                ),
+            ),
+        )
+        if not self._web_port_dirty and not self.spn_web_port.hasFocus() and self.spn_web_port.value() != cfg_port:
+            self.spn_web_port.blockSignals(True)
+            self.spn_web_port.setValue(cfg_port)
+            self.spn_web_port.blockSignals(False)
+        self._sync_web_port_button()
         self.btn_copy_web_overlay_url.setEnabled(web_srv is not None)
         self.btn_open_web_setup.setEnabled(web_srv is not None)
-        if web_srv is None:
+        if self._web_port_err_text and now < self._web_port_err_until:
+            web_txt = self._web_port_err_text
+            web_col = "#e5a95c"
+        elif web_srv is None:
+            self._web_port_err_text = ""
             web_txt = t("settings.web.port_unavailable")
             web_col = "#e5a95c"
         else:
+            self._web_port_err_text = ""
             cnt = web_srv.client_count()
             if cnt > 0:
                 web_txt = (
@@ -1587,7 +1798,7 @@ class DemoRemotePanel(QWidget):
         hdr_row.addWidget(self.info_lbl)
         root.addLayout(hdr_row)
 
-        # Card 1: Navigation + Round Start
+        # Card 1: Navigation
         self.card_nav, cnav_l = _make_settings_card(t("remote.card.navigation"))
         nav_grid = QGridLayout()
         nav_grid.setContentsMargins(0, 0, 0, 0)
@@ -1616,51 +1827,30 @@ class DemoRemotePanel(QWidget):
         self.btn_next_kill.setToolTip(t("remote.next_kill_tooltip"))
         self.btn_next_kill.clicked.connect(lambda: self._on_remote_kill(1))
 
+        self.btn_prev_death = QPushButton(t("remote.prev_death"))
+        self.btn_prev_death.setProperty("class", "navBtn")
+        self.btn_prev_death.setCursor(Qt.PointingHandCursor)
+        self.btn_prev_death.setToolTip(t("remote.prev_death_tooltip"))
+        self.btn_prev_death.clicked.connect(lambda: self._on_remote_death(-1))
+
+        self.btn_next_death = QPushButton(t("remote.next_death"))
+        self.btn_next_death.setProperty("class", "navBtn")
+        self.btn_next_death.setCursor(Qt.PointingHandCursor)
+        self.btn_next_death.setToolTip(t("remote.next_death_tooltip"))
+        self.btn_next_death.clicked.connect(lambda: self._on_remote_death(1))
+
         nav_grid.addWidget(self.btn_prev_round, 0, 0)
         nav_grid.addWidget(self.btn_next_round, 0, 1)
         nav_grid.addWidget(self.btn_prev_kill, 1, 0)
         nav_grid.addWidget(self.btn_next_kill, 1, 1)
+        nav_grid.addWidget(self.btn_prev_death, 2, 0)
+        nav_grid.addWidget(self.btn_next_death, 2, 1)
         cnav_l.addLayout(nav_grid)
 
         sep_nav = QWidget()
         sep_nav.setFixedHeight(1)
         sep_nav.setStyleSheet("background-color: #252b34;")
         cnav_l.addWidget(sep_nav)
-
-        rl_top = QHBoxLayout()
-        rl_top.setSpacing(6)
-        self.lbl_round_lead = QLabel(t("remote.round_start"))
-        self.lbl_round_lead.setStyleSheet("color: #c8d0dc; font-size: 11.5px; font-weight: 600;")
-        self.btn_round_lead_auto = QPushButton(t("remote.auto"))
-        self.btn_round_lead_auto.setProperty("class", "segBtn")
-        self.btn_round_lead_auto.setMinimumWidth(48)
-        self.btn_round_lead_auto.setCursor(Qt.PointingHandCursor)
-        self.btn_round_lead_auto.setToolTip(t("remote.round_lead_auto_tooltip"))
-        self.btn_round_lead_auto.clicked.connect(self._toggle_round_lead_auto)
-
-        self.lbl_round_lead_val = QLabel("")
-        self.lbl_round_lead_val.setProperty("class", "valLbl")
-        self.lbl_round_lead_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        rl_top.addWidget(self.lbl_round_lead)
-        rl_top.addWidget(self.btn_round_lead_auto)
-        rl_top.addStretch(1)
-        rl_top.addWidget(self.lbl_round_lead_val)
-        cnav_l.addLayout(rl_top)
-
-        self.sld_round_lead = QSlider(Qt.Horizontal)
-        self.sld_round_lead.setRange(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX)
-        self.sld_round_lead.setValue(self._last_manual_round_lead)
-        self.sld_round_lead.setCursor(Qt.PointingHandCursor)
-        self.sld_round_lead.setToolTip(t("remote.round_lead_slider_tooltip"))
-        _configure_slider_page_step(self.sld_round_lead)
-        _install_unfocused_wheel_guard(self.sld_round_lead)
-        self.sld_round_lead.sliderPressed.connect(self._on_round_lead_pressed)
-        self.sld_round_lead.valueChanged.connect(self._on_round_lead_slider)
-        cnav_l.addWidget(self.sld_round_lead)
-
-        self.lbl_round_lead_hint = QLabel("")
-        self.lbl_round_lead_hint.setProperty("class", "hint")
-        cnav_l.addWidget(self.lbl_round_lead_hint)
 
         self.chk_halftime_skip = _DarkCheckBox(t("remote.skip_halftime"))
         self.chk_halftime_skip.setToolTip(t("remote.skip_halftime_tooltip"))
@@ -1669,10 +1859,88 @@ class DemoRemotePanel(QWidget):
         cnav_l.addWidget(self.chk_halftime_skip)
         root.addWidget(self.card_nav)
 
-        # Card 2: Player Lock & Auto-Skip Rules
+        # Card 2: Jump Point (uniform Round / Kill / Death lead sliders)
+        self.card_jump_point, cjp_l = _make_settings_card(t("remote.card.jump_point"))
+
+        round_lead_row = QHBoxLayout()
+        round_lead_row.setSpacing(8)
+        self.lbl_round_lead = QLabel(t("remote.round_lead"))
+        self.sld_round_lead = QSlider(Qt.Horizontal)
+        self.sld_round_lead.setRange(PLAYER_LOCK_ROUND_LEAD_MIN, PLAYER_LOCK_ROUND_LEAD_MAX)
+        self.sld_round_lead.setValue(self._last_manual_round_lead)
+        self.sld_round_lead.setCursor(Qt.PointingHandCursor)
+        _configure_slider_page_step(self.sld_round_lead)
+        _install_unfocused_wheel_guard(self.sld_round_lead)
+        self.sld_round_lead.sliderPressed.connect(self._on_round_lead_pressed)
+        self.sld_round_lead.valueChanged.connect(self._on_round_lead_slider)
+        self.btn_round_lead_auto = QPushButton("")
+        self.btn_round_lead_auto.setProperty("class", "segBtn")
+        self.btn_round_lead_auto.setFixedHeight(22)
+        self.btn_round_lead_auto.setStyleSheet(
+            "QPushButton[class=\"segBtn\"] { padding: 0px 4px; font-size: 11px; font-weight: 600; }"
+        )
+        self.btn_round_lead_auto.setCursor(Qt.PointingHandCursor)
+        self.btn_round_lead_auto.clicked.connect(self._toggle_round_lead_auto)
+        self.lbl_round_lead_val = self.btn_round_lead_auto
+        round_lead_row.addWidget(self.lbl_round_lead)
+        round_lead_row.addWidget(self.sld_round_lead, 1)
+        round_lead_row.addWidget(self.btn_round_lead_auto)
+        cjp_l.addLayout(round_lead_row)
+
+        kill_lead_row = QHBoxLayout()
+        kill_lead_row.setSpacing(8)
+        self.lbl_kill_lead = QLabel(t("remote.kill_lead"))
+        init_kill_lead = max(
+            PLAYER_LOCK_KILL_LEAD_MIN,
+            min(
+                PLAYER_LOCK_KILL_LEAD_MAX,
+                int(self.overlay.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT)),
+            ),
+        )
+        self.sld_kill_lead = QSlider(Qt.Horizontal)
+        self.sld_kill_lead.setRange(PLAYER_LOCK_KILL_LEAD_MIN, PLAYER_LOCK_KILL_LEAD_MAX)
+        self.sld_kill_lead.setValue(init_kill_lead)
+        self.sld_kill_lead.setCursor(Qt.PointingHandCursor)
+        _configure_slider_page_step(self.sld_kill_lead)
+        _install_unfocused_wheel_guard(self.sld_kill_lead)
+        self.sld_kill_lead.valueChanged.connect(self._on_player_lock_changed)
+        self.lbl_kill_lead_val = QLabel("")
+        self.lbl_kill_lead_val.setProperty("class", "valLbl")
+        self.lbl_kill_lead_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        kill_lead_row.addWidget(self.lbl_kill_lead)
+        kill_lead_row.addWidget(self.sld_kill_lead, 1)
+        kill_lead_row.addWidget(self.lbl_kill_lead_val)
+        cjp_l.addLayout(kill_lead_row)
+
+        death_lead_row = QHBoxLayout()
+        death_lead_row.setSpacing(8)
+        self.lbl_death_lead = QLabel(t("remote.death_lead"))
+        init_death_lead = max(
+            PLAYER_LOCK_DEATH_LEAD_MIN,
+            min(
+                PLAYER_LOCK_DEATH_LEAD_MAX,
+                int(self.overlay.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT)),
+            ),
+        )
+        self.sld_death_lead = QSlider(Qt.Horizontal)
+        self.sld_death_lead.setRange(PLAYER_LOCK_DEATH_LEAD_MIN, PLAYER_LOCK_DEATH_LEAD_MAX)
+        self.sld_death_lead.setValue(init_death_lead)
+        self.sld_death_lead.setCursor(Qt.PointingHandCursor)
+        _configure_slider_page_step(self.sld_death_lead)
+        _install_unfocused_wheel_guard(self.sld_death_lead)
+        self.sld_death_lead.valueChanged.connect(self._on_player_lock_changed)
+        self.lbl_death_lead_val = QLabel("")
+        self.lbl_death_lead_val.setProperty("class", "valLbl")
+        self.lbl_death_lead_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        death_lead_row.addWidget(self.lbl_death_lead)
+        death_lead_row.addWidget(self.sld_death_lead, 1)
+        death_lead_row.addWidget(self.lbl_death_lead_val)
+        cjp_l.addLayout(death_lead_row)
+        root.addWidget(self.card_jump_point)
+
+        # Card 3: Player Lock & Auto-Skip Rules
         card_lock, clk_l = _make_settings_card()
         self.chk_player_lock = _ToggleSwitch(t("remote.player_lock"))
-        self.chk_player_lock.setToolTip(t("remote.player_lock_tooltip"))
         self.chk_player_lock.toggled.connect(self._on_player_lock_changed)
         clk_l.addWidget(self.chk_player_lock)
 
@@ -1689,6 +1957,7 @@ class DemoRemotePanel(QWidget):
         death_delay_row.setSpacing(8)
         self.lbl_lock_delay = QLabel(t("remote.death_wait"))
         self.lbl_lock_delay.setMinimumWidth(68)
+        self.lbl_lock_delay.setToolTip(t("remote.death_wait_tooltip"))
         init_delay = max(
             PLAYER_LOCK_DEATH_DELAY_MIN,
             min(
@@ -1730,28 +1999,62 @@ class DemoRemotePanel(QWidget):
         root.addStretch(1)
 
         self.setMinimumWidth(296)
+        self._sync_jump_label_widths()
         self._refresh_round_lead_ui()
+        self._refresh_kill_death_lead_ui()
         self._refresh_death_delay_label()
         self.populate_players(self.overlay.players)
+
+    def _sync_jump_label_widths(self):
+        fm = QFontMetrics(self.lbl_round_lead.font())
+        max_w = max(
+            44,
+            max(
+                fm.horizontalAdvance(self.lbl_round_lead.text()),
+                fm.horizontalAdvance(self.lbl_kill_lead.text()),
+                fm.horizontalAdvance(self.lbl_death_lead.text()),
+            )
+            + 8,
+        )
+        for lbl in (self.lbl_round_lead, self.lbl_kill_lead, self.lbl_death_lead):
+            lbl.setFixedWidth(max_w)
+
+        val_font = QFont(self.lbl_round_lead.font())
+        val_font.setPixelSize(11)
+        val_font.setWeight(QFont.DemiBold)
+        vfm = QFontMetrics(val_font)
+        suf = t("unit.sec_suffix")
+        val_samples = (
+            t("remote.auto"),
+            t("remote.round_lead_instant"),
+            t("remote.round_lead_no_skip"),
+            f"{PLAYER_LOCK_ROUND_LEAD_MAX}{suf}",
+        )
+        max_val_w = max(48, max(vfm.horizontalAdvance(s) for s in val_samples) + 16)
+        for vlbl in (self.btn_round_lead_auto, self.lbl_kill_lead_val, self.lbl_death_lead_val):
+            vlbl.setFixedWidth(max_val_w)
 
     def retranslate_ui(self):
         self.setStyleSheet(self._base_qss.replace('"Segoe UI", sans-serif', ui_font_css()))
         self.hdr.setText(t("remote.pane"))
         if getattr(self.card_nav, "title_label", None) is not None:
             self.card_nav.title_label.setText(t("remote.card.navigation"))
+        if getattr(self.card_jump_point, "title_label", None) is not None:
+            self.card_jump_point.title_label.setText(t("remote.card.jump_point"))
         self.btn_prev_round.setText(t("remote.prev_round"))
         self.btn_next_round.setText(t("remote.next_round"))
         self.btn_prev_kill.setText(t("remote.prev_kill"))
         self.btn_next_kill.setText(t("remote.next_kill"))
-        self.lbl_round_lead.setText(t("remote.round_start"))
-        self.btn_round_lead_auto.setText(t("remote.auto"))
-        self.btn_round_lead_auto.setToolTip(t("remote.round_lead_auto_tooltip"))
-        self.sld_round_lead.setToolTip(t("remote.round_lead_slider_tooltip"))
+        self.btn_prev_death.setText(t("remote.prev_death"))
+        self.btn_next_death.setText(t("remote.next_death"))
+        self.lbl_round_lead.setText(t("remote.round_lead"))
+        self.lbl_kill_lead.setText(t("remote.kill_lead"))
+        self.lbl_death_lead.setText(t("remote.death_lead"))
         self.chk_halftime_skip.setText(t("remote.skip_halftime"))
         self.chk_halftime_skip.setToolTip(t("remote.skip_halftime_tooltip"))
         self.chk_player_lock.setText(t("remote.player_lock"))
-        self.chk_player_lock.setToolTip(t("remote.player_lock_tooltip"))
         self.lbl_lock_delay.setText(t("remote.death_wait"))
+        self.lbl_lock_delay.setToolTip(t("remote.death_wait_tooltip"))
         self.sld_lock_delay.setToolTip(t("remote.death_wait_tooltip"))
         self.chk_save_skip.setText(t("remote.skip_own_save"))
         self.chk_save_skip.setToolTip(t("remote.skip_own_save_tooltip"))
@@ -1765,7 +2068,9 @@ class DemoRemotePanel(QWidget):
             )
             self.cmb_lock_player.setItemText(0, msg)
         self._last_info_text = None
+        self._sync_jump_label_widths()
         self._refresh_round_lead_ui()
+        self._refresh_kill_death_lead_ui()
         self._refresh_death_delay_label()
         self._update_buttons()
         self.refresh_info()
@@ -1785,23 +2090,45 @@ class DemoRemotePanel(QWidget):
             self.sld_round_lead.style().polish(self.sld_round_lead)
 
         if self._round_lead_auto:
-            self.lbl_round_lead_val.setText(t("remote.round_lead_voice"))
-            self.lbl_round_lead_hint.setText(t("remote.round_lead_voice_hint"))
+            self.btn_round_lead_auto.setText(t("remote.auto"))
+            r_tip = t("remote.round_start_tooltip")
+            btn_tip = t("remote.round_toggle_manual_tooltip")
         else:
             sec = int(self.sld_round_lead.value())
             if sec == 0:
-                self.lbl_round_lead_val.setText(t("remote.round_lead_instant"))
-                self.lbl_round_lead_hint.setText(t("remote.round_lead_instant_hint"))
+                self.btn_round_lead_auto.setText(t("remote.round_lead_instant"))
+                r_tip = t("remote.round_lead_instant_hint")
             elif sec == PLAYER_LOCK_ROUND_LEAD_MAX:
-                self.lbl_round_lead_val.setText(t("remote.round_lead_no_skip"))
-                self.lbl_round_lead_hint.setText(t("remote.round_lead_no_skip_hint"))
+                self.btn_round_lead_auto.setText(t("remote.round_lead_no_skip"))
+                r_tip = t("remote.round_lead_no_skip_hint")
             else:
-                self.lbl_round_lead_val.setText(f"{sec}s")
-                self.lbl_round_lead_hint.setText(t("remote.round_lead_sec_hint", sec=sec))
+                self.btn_round_lead_auto.setText(f"{sec}{t('unit.sec_suffix')}")
+                r_tip = t("remote.round_lead_sec_hint", sec=sec)
+            btn_tip = t("remote.round_toggle_auto_tooltip")
+        self.lbl_round_lead.setToolTip(r_tip)
+        self.sld_round_lead.setToolTip(r_tip)
+        self.btn_round_lead_auto.setToolTip(btn_tip)
+
+    def _refresh_kill_death_lead_ui(self):
+        k_sec = int(self.sld_kill_lead.value())
+        d_sec = int(self.sld_death_lead.value())
+        suf = t("unit.sec_suffix")
+        self.lbl_kill_lead_val.setText(f"{k_sec}{suf}")
+        self.lbl_death_lead_val.setText(f"{d_sec}{suf}")
+        k_tip = t("remote.kill_lead_tooltip", sec=k_sec)
+        d_tip = t("remote.death_lead_tooltip", sec=d_sec)
+        self.lbl_kill_lead.setToolTip(k_tip)
+        self.sld_kill_lead.setToolTip(k_tip)
+        self.lbl_kill_lead_val.setToolTip(k_tip)
+        self.lbl_death_lead.setToolTip(d_tip)
+        self.sld_death_lead.setToolTip(d_tip)
+        self.lbl_death_lead_val.setToolTip(d_tip)
 
     def _refresh_death_delay_label(self):
         sec = int(self.sld_lock_delay.value())
-        self.lbl_lock_delay_val.setText(t("remote.round_lead_instant") if sec == 0 else f"{sec}s")
+        self.lbl_lock_delay_val.setText(
+            t("remote.round_lead_instant") if sec == 0 else f"{sec}{t('unit.sec_suffix')}"
+        )
 
     def _toggle_round_lead_auto(self):
         self._round_lead_auto = not self._round_lead_auto
@@ -1868,6 +2195,8 @@ class DemoRemotePanel(QWidget):
             enabled = False
         delay_sec = int(self.sld_lock_delay.value())
         round_lead = _normalize_round_lead(self._current_round_lead_value())
+        kill_lead = int(self.sld_kill_lead.value())
+        death_lead = int(self.sld_death_lead.value())
         save_skip = bool(self.chk_save_skip.isChecked())
         enemy_save_skip = bool(self.chk_enemy_save_skip.isChecked())
         halftime_skip = bool(self.chk_halftime_skip.isChecked())
@@ -1879,8 +2208,11 @@ class DemoRemotePanel(QWidget):
             save_skip=save_skip,
             enemy_save_skip=enemy_save_skip,
             halftime_skip=halftime_skip,
+            kill_lead=kill_lead,
+            death_lead=death_lead,
         )
         self._refresh_round_lead_ui()
+        self._refresh_kill_death_lead_ui()
         self._refresh_death_delay_label()
         self._update_buttons()
         self.refresh_info()
@@ -1899,6 +2231,20 @@ class DemoRemotePanel(QWidget):
         norm_lead = _normalize_round_lead(self._current_round_lead_value())
         if self.overlay.cfg.get("player_lock_round_lead") != norm_lead:
             self.overlay.cfg["player_lock_round_lead"] = norm_lead
+            changed = True
+        clamped_kill_lead = max(
+            PLAYER_LOCK_KILL_LEAD_MIN,
+            min(PLAYER_LOCK_KILL_LEAD_MAX, int(self.sld_kill_lead.value())),
+        )
+        if int(self.overlay.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT)) != clamped_kill_lead:
+            self.overlay.cfg["player_lock_kill_lead"] = clamped_kill_lead
+            changed = True
+        clamped_death_lead = max(
+            PLAYER_LOCK_DEATH_LEAD_MIN,
+            min(PLAYER_LOCK_DEATH_LEAD_MAX, int(self.sld_death_lead.value())),
+        )
+        if int(self.overlay.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT)) != clamped_death_lead:
+            self.overlay.cfg["player_lock_death_lead"] = clamped_death_lead
             changed = True
         save_skip_val = bool(self.chk_save_skip.isChecked())
         if bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT)) != save_skip_val:
@@ -1952,6 +2298,21 @@ class DemoRemotePanel(QWidget):
             k_tip_next = t("remote.next_kill_tooltip")
         self.btn_prev_kill.setToolTip(k_tip_prev)
         self.btn_next_kill.setToolTip(k_tip_next)
+        has_deaths = lock_active and self.overlay.locked_death_count() > 0
+        deaths_ok = has_deaths and netcon_ok
+        self.btn_prev_death.setEnabled(deaths_ok)
+        self.btn_next_death.setEnabled(deaths_ok)
+        if not lock_active:
+            d_tip_prev = d_tip_next = t("remote.enable_lock_for_deaths")
+        elif not has_deaths:
+            d_tip_prev = d_tip_next = t("remote.no_deaths_for_player")
+        elif not netcon_ok:
+            d_tip_prev = d_tip_next = t("remote.connect_to_jump")
+        else:
+            d_tip_prev = t("remote.prev_death_tooltip")
+            d_tip_next = t("remote.next_death_tooltip")
+        self.btn_prev_death.setToolTip(d_tip_prev)
+        self.btn_next_death.setToolTip(d_tip_next)
         for w in (
             self.lbl_lock_delay,
             self.sld_lock_delay,
@@ -1985,8 +2346,11 @@ class DemoRemotePanel(QWidget):
             kill_info = self.overlay.current_locked_kill_info()
             if kill_info is not None:
                 parts.append(t("remote.kill_counter", cur=kill_info[0], total=kill_info[1]))
+            death_info = self.overlay.current_locked_death_info()
+            if death_info is not None:
+                parts.append(t("remote.death_counter", cur=death_info[0], total=death_info[1]))
             if parts:
-                text = "  ·  ".join(parts)
+                text = " · ".join(parts)
                 kind = "live"
             elif getattr(self.overlay, "_is_preview", False):
                 text = ""
@@ -2001,18 +2365,18 @@ class DemoRemotePanel(QWidget):
             self.info_lbl.setText(text)
             if kind == "feedback":
                 self.info_lbl.setStyleSheet(
-                    "background: #2b2217; border: 1px solid #6b4d25; border-radius: 4px; "
-                    "padding: 1px 7px; color: #f0b36a; font-size: 10.5px; font-weight: 600;"
+                    "background: rgba(240, 179, 106, 0.14); border: none; border-radius: 9px; "
+                    "padding: 1px 8px; color: #f0b36a; font-size: 10.5px; font-weight: 600;"
                 )
             elif kind == "live":
                 self.info_lbl.setStyleSheet(
-                    "background: #1a2634; border: 1px solid #2d4663; border-radius: 4px; "
-                    "padding: 1px 7px; color: #b8d2ef; font-size: 10.5px; font-weight: 600;"
+                    "background: rgba(72, 123, 176, 0.22); border: none; border-radius: 9px; "
+                    "padding: 1px 8px; color: #b8d2ef; font-size: 10.5px; font-weight: 600;"
                 )
             elif kind == "idle":
                 self.info_lbl.setStyleSheet(
-                    "background: #181b21; border: 1px solid #272d37; border-radius: 4px; "
-                    "padding: 1px 7px; color: #8c96a6; font-size: 10.5px; font-weight: 500;"
+                    "background: rgba(255, 255, 255, 0.04); border: none; border-radius: 9px; "
+                    "padding: 1px 8px; color: #8c96a6; font-size: 10.5px; font-weight: 500;"
                 )
 
     def refresh_state(self):
@@ -2053,6 +2417,30 @@ class DemoRemotePanel(QWidget):
                 self.sld_round_lead.setValue(self._last_manual_round_lead)
                 self.sld_round_lead.blockSignals(False)
         self._refresh_round_lead_ui()
+
+        kill_lead = max(
+            PLAYER_LOCK_KILL_LEAD_MIN,
+            min(
+                PLAYER_LOCK_KILL_LEAD_MAX,
+                int(self.overlay.cfg.get("player_lock_kill_lead", PLAYER_LOCK_KILL_LEAD_DEFAULT)),
+            ),
+        )
+        if self.sld_kill_lead.value() != kill_lead:
+            self.sld_kill_lead.blockSignals(True)
+            self.sld_kill_lead.setValue(kill_lead)
+            self.sld_kill_lead.blockSignals(False)
+        death_lead = max(
+            PLAYER_LOCK_DEATH_LEAD_MIN,
+            min(
+                PLAYER_LOCK_DEATH_LEAD_MAX,
+                int(self.overlay.cfg.get("player_lock_death_lead", PLAYER_LOCK_DEATH_LEAD_DEFAULT)),
+            ),
+        )
+        if self.sld_death_lead.value() != death_lead:
+            self.sld_death_lead.blockSignals(True)
+            self.sld_death_lead.setValue(death_lead)
+            self.sld_death_lead.blockSignals(False)
+        self._refresh_kill_death_lead_ui()
 
         save_skip = bool(self.overlay.cfg.get("player_lock_save_skip", PLAYER_LOCK_SAVE_SKIP_DEFAULT))
         if self.chk_save_skip.isChecked() != save_skip:
@@ -2105,6 +2493,19 @@ class DemoRemotePanel(QWidget):
             else:
                 self._set_feedback(t("remote.feedback.no_next_kill" if delta > 0 else "remote.feedback.no_prev_kill"))
 
+    def _on_remote_death(self, delta: int):
+        res = self.overlay.jump_locked_death(delta)
+        if res is not None:
+            self._feedback_text = ""
+            self._feedback_until = 0.0
+            self.refresh_info()
+        else:
+            st = getattr(self.overlay, "_last_jump_status", "")
+            if st == "disconnected":
+                self._set_feedback(t("remote.feedback.not_connected"))
+            else:
+                self._set_feedback(t("remote.feedback.no_next_death" if delta > 0 else "remote.feedback.no_prev_death"))
+
 
 class VoicePanel(QWidget):
     def __init__(self, overlay: "TruePovOverlay", parent: QWidget | None = None):
@@ -2138,8 +2539,8 @@ class VoicePanel(QWidget):
         self.voice_status_lbl = QLabel("")
         self.voice_status_lbl.setFixedHeight(20)
         self.voice_status_lbl.setStyleSheet(
-            "background: #181b21; border: 1px solid #272d37; border-radius: 4px; "
-            "padding: 1px 6px; color: #9aa4b2; font-size: 10px; font-weight: 600;"
+            "background: rgba(255, 255, 255, 0.04); border: none; border-radius: 9px; "
+            "padding: 1px 8px; color: #9aa4b2; font-size: 10px; font-weight: 600;"
         )
         self.voice_status_lbl.setVisible(False)
         hdr_row.addWidget(self.voice_status_lbl)
@@ -2194,12 +2595,13 @@ class VoicePanel(QWidget):
         self.btn_reaction_minus.setFixedSize(24, 24)
         self.btn_reaction_minus.setAutoRepeat(True)
         self.btn_reaction_minus.setCursor(Qt.PointingHandCursor)
+        self.btn_reaction_minus.setToolTip(t("voice.kill_reaction_sec_tooltip"))
         self.btn_reaction_minus.setStyleSheet(step_css)
         self.btn_reaction_minus.clicked.connect(lambda: self._step_reaction_sec(-1))
 
         self.spn_voice_reaction_sec = QSpinBox()
         self.spn_voice_reaction_sec.setRange(VOICE_REACTION_SEC_MIN, VOICE_REACTION_SEC_MAX)
-        self.spn_voice_reaction_sec.setSuffix("s")
+        self.spn_voice_reaction_sec.setSuffix(t("unit.sec_suffix"))
         self.spn_voice_reaction_sec.setButtonSymbols(QSpinBox.NoButtons)
         self.spn_voice_reaction_sec.setAlignment(Qt.AlignCenter)
         self.spn_voice_reaction_sec.setFixedSize(44, 24)
@@ -2215,6 +2617,7 @@ class VoicePanel(QWidget):
         self.btn_reaction_plus.setFixedSize(24, 24)
         self.btn_reaction_plus.setAutoRepeat(True)
         self.btn_reaction_plus.setCursor(Qt.PointingHandCursor)
+        self.btn_reaction_plus.setToolTip(t("voice.kill_reaction_sec_tooltip"))
         self.btn_reaction_plus.setStyleSheet(step_css)
         self.btn_reaction_plus.clicked.connect(lambda: self._step_reaction_sec(1))
 
@@ -2250,14 +2653,14 @@ class VoicePanel(QWidget):
         self.voice_scroll.setFrameShape(QFrame.NoFrame)
         self.voice_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.voice_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.voice_scroll.setFixedHeight(276)
+        self.voice_scroll.setMinimumHeight(276)
         self._mixer_body = QWidget()
         self._mixer_body.setObjectName("voiceMixerBody")
         self._mixer_layout = QVBoxLayout(self._mixer_body)
         self._mixer_layout.setContentsMargins(0, 1, 2, 1)
         self._mixer_layout.setSpacing(2)
         self.voice_scroll.setWidget(self._mixer_body)
-        cmx_l.addWidget(self.voice_scroll)
+        cmx_l.addWidget(self.voice_scroll, 1)
         root.addWidget(self.card_mixer, 1)
 
         self.setMinimumWidth(288)
@@ -2276,7 +2679,11 @@ class VoicePanel(QWidget):
         self.chk_voice_hud.setText(t("voice.hud_toggle"))
         self.chk_voice_reaction.setText(t("voice.kill_reaction"))
         self.chk_voice_reaction.setToolTip(t("voice.kill_reaction_tooltip"))
-        self.spn_voice_reaction_sec.setToolTip(t("voice.kill_reaction_sec_tooltip"))
+        sec_tip = t("voice.kill_reaction_sec_tooltip")
+        self.btn_reaction_minus.setToolTip(sec_tip)
+        self.btn_reaction_plus.setToolTip(sec_tip)
+        self.spn_voice_reaction_sec.setSuffix(t("unit.sec_suffix"))
+        self.spn_voice_reaction_sec.setToolTip(sec_tip)
         if getattr(self.card_mixer, "title_label", None) is not None:
             self.card_mixer.title_label.setText(t("voice.card.mixer"))
         self.lbl_pl_col.setText(t("voice.col.player"))
