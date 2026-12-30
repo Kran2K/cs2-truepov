@@ -21,11 +21,13 @@ Use it to review your own demos, study your favorite players' POVs, or record de
 - **Velocity / Strafe** — gauge or graph to check counter-strafing and shooting accuracy
 - **Utility hit** — shows enemy Flash, HE Grenade, and Molotov / Incendiary hits
 - **Utility chat** — simulated CS2 team radio chat for grenades, planting, and defusing
-- **Player lock** — lock onto one player with auto-skip for deaths and save rounds
-- **Demo remote** — jump between rounds and kills or manage player lock and voice in-game
+- **Player lock** — lock onto one player with auto-skip for deaths, save rounds, and halftime breaks
+- **Demo remote** — jump between rounds, kills, and deaths with configurable arrival leads, or manage player lock and voice in-game
+- **TrueView offset & tick sync** — automatic CS2 TrueView lead compensation combined with manual tick sync adjustment
 - **Voice comms** — listen to voice chat in demos with a HUD
 - **Enemy reaction** — briefly unmute enemies you kill to hear their reaction
-- **Browser source** — transparent web overlay with per-layer filtering
+- **Web overlay** — transparent browser-source overlay on a configurable local port (default `8767`) with per-layer filtering
+- **Multi-language UI** — 13 languages supported across launcher, settings, HUD overlays, and web overlay setup
 
 ## Download
 
@@ -35,7 +37,7 @@ Download the portable zip from [Releases](../../releases), extract it, and run `
 
 - Windows 10/11
 - Counter-Strike 2 in Windowed or Fullscreen Windowed mode (required for overlay)
-- Python 3.10+ & .NET 10 SDK (only if running or building from source)
+- Python 3.11+ & .NET 10 SDK (only if running or building from source)
 
 ## Usage
 
@@ -43,7 +45,7 @@ Download the portable zip from [Releases](../../releases), extract it, and run `
 
 Run `TruePOV`, drop a demo file (`.dem`, `.dem.zst`, or `.zip`), and click Watch.
 
-- `F7` — toggle enemy visibility on/off
+- `F7` — toggle unspotted enemies on/off
 - `F8` — settings, demo remote, and move/resize overlays
 
 > **Note:** Keep `-insecure` checked and close any anti-cheat before launching. TruePOV sets `cl_drawhud_force_radar -1` while watching a demo and restores `cl_drawhud_force_radar 0` automatically when returning to the menu or closing TruePOV. If CS2 was closed mid-demo, run `cl_drawhud_force_radar 0` in the console before normal matches.
@@ -82,7 +84,7 @@ For full request/response schemas, all settings keys, SSE event types, `/control
 
 ### Client, CLI & Discovery
 
-- **Discovery (`api_info.json`):** Written on startup with `pid`, `api_url`, `web_overlay_url`, `web_overlay_setup_url`, and `token_path` (removed on clean exit).
+- **Discovery (`api_info.json`):** Written on startup with `pid`, `version`, `api_url`, `api_port`, `web_overlay_url`, `web_overlay_setup_url`, and `token_path` (removed on clean exit).
 - **CLI launch flags:** `TruePOV.exe [demo] [--watch] [--lock-player NAME] [--minimize] [--preset NAME]` (automatically forwarded to a running instance).
 - **Python client:** [tools/truepov_client.py](tools/truepov_client.py) provides a zero-dependency `TruePOVClient` class and CLI (`python -m tools.truepov_client status`).
 
@@ -149,12 +151,12 @@ for event_id, event_name, data in tp.events(["round_changed", "match_ended"]):
 
 </details>
 
-## Web Overlay (Browser Source)
+## Web Overlay
 
-While TruePOV is running, it serves a local transparent browser overlay at `http://127.0.0.1:8767` (loopback only, no API token required, up to `60` FPS). Copy the URL from the `F8` settings window under **Browser Source**.
+While TruePOV is running, it serves a local transparent browser overlay at `http://127.0.0.1:8767` by default (loopback only, no API token required, up to `60` FPS). Change the port (`web_overlay_port`) or copy the URL from the `F8` settings window under **Web Overlay**.
 
-- **Browser source:** Add URL `http://127.0.0.1:8767` at your CS2 resolution; the page background is already transparent.
-- **Layer picker & live preview:** Open `http://127.0.0.1:8767/setup` in your browser to toggle layers, preview them live, and copy a filtered `?layers=...` URL (e.g. `?layers=radar` or `?layers=keys,strafe`).
+- **Browser source:** Add URL `http://127.0.0.1:<port>` (default `8767`) at your CS2 resolution; the page background is already transparent.
+- **Layer picker & live preview:** Open `http://127.0.0.1:<port>/setup` in your browser to toggle layers, preview them live, and copy a filtered `?layers=...` URL (e.g. `?layers=radar` or `?layers=keys,strafe`).
 
 <details>
 <summary>Binary WebSocket Protocol &amp; Layer Aliases</summary>

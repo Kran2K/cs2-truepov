@@ -297,6 +297,27 @@ assert spec["openapi"] == "3.0.3"
             used_keys.update(t_call_re.findall(src.read_text(encoding="utf-8")))
         self.assertEqual(sorted(used_keys - en_keys), [], msg="Missing i18n keys referenced via t(...)")
 
+        lit_keys: set[str] = set()
+        dyn_prefixes: set[str] = set()
+        for src in py_sources:
+            tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if node.value in en_keys:
+                        lit_keys.add(node.value)
+                elif (
+                    isinstance(node, ast.JoinedStr)
+                    and node.values
+                    and isinstance(node.values[0], ast.Constant)
+                    and isinstance(node.values[0].value, str)
+                    and "." in node.values[0].value
+                ):
+                    dyn_prefixes.add(node.values[0].value)
+        orphaned_keys = sorted(
+            k for k in en_keys if k not in lit_keys and not any(k.startswith(p) for p in dyn_prefixes)
+        )
+        self.assertEqual(orphaned_keys, [], msg="Orphaned i18n keys in locales/en.json")
+
         for code, _native_name in i18n.SUPPORTED_LANGUAGES:
             self.assertTrue(i18n.is_supported_language(code))
             cat = i18n.load_catalog(code)

@@ -181,6 +181,8 @@ def prune_pyarrow(internal_dir: Path):
 
 def copy_maps():
     src_maps = ROOT / "maps"
+    if not src_maps.is_dir():
+        raise RuntimeError(f"Required map assets directory is missing: {src_maps}")
     dst_maps = APP_OUT / "maps"
     dst_maps.mkdir(parents=True, exist_ok=True)
     patterns = ("*.json", "*_radar.png", "*_bg.jpg")
@@ -189,14 +191,17 @@ def copy_maps():
         for f in src_maps.glob(pat):
             shutil.copy2(f, dst_maps / f.name)
             copied += 1
+    if copied == 0:
+        raise RuntimeError(f"No map assets found in {src_maps}")
     print(f"Copied {copied} map assets to {dst_maps}")
 
 
 def copy_openapi_spec():
     src = ROOT / "openapi.yaml"
-    if src.is_file():
-        shutil.copy2(src, APP_OUT / "openapi.yaml")
-        print(f"Copied openapi.yaml -> {APP_OUT / 'openapi.yaml'}")
+    if not src.is_file():
+        raise RuntimeError(f"Required OpenAPI spec is missing: {src}")
+    shutil.copy2(src, APP_OUT / "openapi.yaml")
+    print(f"Copied openapi.yaml -> {APP_OUT / 'openapi.yaml'}")
 
 
 def ensure_and_copy_c4_extractor():
@@ -224,22 +229,12 @@ def ensure_and_copy_c4_extractor():
             shutil.move(str(built_exe), str(exe_src))
         shutil.rmtree(pub_dir, ignore_errors=True)
 
-    if exe_src.is_file():
-        dst_tools = APP_OUT / "tools"
-        dst_tools.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(exe_src, dst_tools / "c4_extractor.exe")
-        print(f"Copied c4_extractor.exe -> {dst_tools / 'c4_extractor.exe'}")
-    else:
-        print("WARNING: tools/c4_extractor.exe not found; C4 spot extraction will be disabled.")
-
-
-def clean_personal_state():
-    for name in ("launcher_config.json", "overlay_config.json", "cache"):
-        p = APP_OUT / name
-        if p.is_dir():
-            shutil.rmtree(p, ignore_errors=True)
-        elif p.exists():
-            p.unlink(missing_ok=True)
+    if not exe_src.is_file():
+        raise RuntimeError(f"Required C4 extractor binary is missing: {exe_src}")
+    dst_tools = APP_OUT / "tools"
+    dst_tools.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(exe_src, dst_tools / "c4_extractor.exe")
+    print(f"Copied c4_extractor.exe -> {dst_tools / 'c4_extractor.exe'}")
 
 
 def write_version_file(tag: str | None) -> None:
@@ -363,8 +358,9 @@ def main():
     if icon_asset is not None:
         cmd.extend(["--add-data", f"{icon_asset};."])
     locales_dir = ROOT / "truepov" / "locales"
-    if locales_dir.is_dir():
-        cmd.extend(["--add-data", f"{locales_dir};truepov/locales"])
+    if not locales_dir.is_dir() or not any(locales_dir.glob("*.json")):
+        raise RuntimeError(f"Required locale files are missing in {locales_dir}")
+    cmd.extend(["--add-data", f"{locales_dir};truepov/locales"])
     for mod in EXCLUDES:
         cmd.extend(["--exclude-module", mod])
     for mod in HIDDEN_IMPORTS:
@@ -380,7 +376,6 @@ def main():
     copy_maps()
     copy_openapi_spec()
     ensure_and_copy_c4_extractor()
-    clean_personal_state()
     make_zip(zip_out)
     clean_build_artifacts()
 
