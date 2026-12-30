@@ -297,9 +297,15 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
+from pathlib import Path
+import tempfile
 import truepov_overlay as tp
+from truepov import config as _cfg_mod, overlay as _ov_mod
 
 tp.user32.GetAsyncKeyState = lambda *_: 0
+_ov_mod.load_overlay_cfg_file = lambda *a, **kw: _cfg_mod.load_overlay_cfg_file(
+    Path(tempfile.gettempdir()) / "__truepov_test_nonexistent_overlay_cfg__.json"
+)
 
 class _OffscreenOverlay(tp.TruePovOverlay):
     def _register_hotkeys(self): pass

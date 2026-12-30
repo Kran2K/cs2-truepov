@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 import truepov_launcher as tl
 import truepov_overlay as to
 from tools import web_overlay_server as wos
+from truepov.config import load_overlay_cfg_file
 from truepov.i18n import get_language, set_language, t
 from truepov.models import SyncState
 from truepov.ui_theme import DarkCheckBox
@@ -29,6 +32,27 @@ class UiBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = _ensure_qapp()
+
+    def setUp(self):
+        self._prev_lang = get_language()
+        set_language("en")
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        tmp_root = Path(self._tmp_dir.name)
+        self._cfg_patcher = mock.patch.object(
+            tl, "LAUNCHER_CFG_PATH", tmp_root / "launcher_config.json"
+        )
+        self._ov_cfg_patcher = mock.patch(
+            "truepov.overlay.load_overlay_cfg_file",
+            side_effect=lambda *a, **kw: load_overlay_cfg_file(tmp_root / "overlay_config.json"),
+        )
+        self._cfg_patcher.start()
+        self._ov_cfg_patcher.start()
+
+    def tearDown(self):
+        self._ov_cfg_patcher.stop()
+        self._cfg_patcher.stop()
+        self._tmp_dir.cleanup()
+        set_language(self._prev_lang)
 
     def test_launcher_drop_banner_click_and_error_copy(self):
         banner = tl.DemoDropBanner()
@@ -77,6 +101,7 @@ class UiBehaviorTests(unittest.TestCase):
         netcon.send_cmd.return_value = False
         netcon.set_voice_indices.return_value = False
         mock_web = mock.Mock()
+        mock_web.port = 8767
         mock_web.url = "http://127.0.0.1:8767"
         mock_web.client_count.return_value = 0
         mock_web.has_clients.return_value = False
@@ -177,6 +202,7 @@ class UiBehaviorTests(unittest.TestCase):
                 netcon.send_cmd.return_value = False
                 netcon.set_voice_indices.return_value = False
                 mock_web = mock.Mock()
+                mock_web.port = 8767
                 mock_web.url = "http://127.0.0.1:8767"
                 mock_web.client_count.return_value = 0
                 mock_web.has_clients.return_value = False
@@ -207,8 +233,75 @@ class UiBehaviorTests(unittest.TestCase):
                     self.assertEqual(sw.cmb_language.currentData(), "ko")
                     self.assertEqual(sw._left_tab_btns[0].text(), t("settings.tab.radar", lang="ko"))
                     self.assertEqual(sw.remote_panel.btn_round_lead_auto.text(), t("remote.auto", lang="ko"))
+                    self.assertEqual(sw.voice_panel.spn_voice_reaction_sec.suffix(), t("unit.sec_suffix", lang="ko"))
+                    self.assertTrue(sw.lbl_strafe_time_val.text().endswith(t("unit.sec_suffix", lang="ko")))
                     self.assertEqual(sw.voice_panel.card_mixer.title_label.text(), t("voice.card.mixer", lang="ko"))
                     self.assertEqual(sw.voice_panel.lbl_pl_col.text(), t("voice.col.player", lang="ko"))
+                    self.assertEqual(win.status_lbl.text(), "준비 됨")
+                    self.assertEqual(sw.card_sync.title_label.text(), t("settings.card.sync", lang="ko"))
+                    self.assertEqual(sw.card_r_opts.title_label.text(), "레이더 옵션")
+                    self.assertIn("cl_radar_rotate", sw.chk_rotate.toolTip())
+                    self.assertIn("cl_radar_always_centered", sw.chk_centered.toolTip())
+                    self.assertIn("cl_radar_square_always", sw.chk_square.toolTip())
+                    self.assertEqual(sw.remote_panel.card_jump_point.title_label.text(), t("remote.card.jump_point", lang="ko"))
+                    self.assertEqual(sw.remote_panel.btn_prev_death.text(), t("remote.prev_death", lang="ko"))
+                    self.assertEqual(sw.remote_panel.btn_next_death.text(), t("remote.next_death", lang="ko"))
+                    self.assertEqual(sw.remote_panel.sld_kill_lead.toolTip(), "킬 발생 3초 전으로 도착")
+                    self.assertEqual(sw.remote_panel.sld_death_lead.toolTip(), "데스 발생 3초 전으로 도착")
+                    sw.remote_panel.sld_kill_lead.setValue(5)
+                    sw.remote_panel.sld_death_lead.setValue(2)
+                    self.assertEqual(sw.remote_panel.sld_kill_lead.toolTip(), "킬 발생 5초 전으로 도착")
+                    self.assertEqual(sw.remote_panel.sld_death_lead.toolTip(), "데스 발생 2초 전으로 도착")
+                    self.assertEqual(ov.cfg["player_lock_kill_lead"], 5)
+                    self.assertEqual(ov.cfg["player_lock_death_lead"], 2)
+                    self.assertEqual(sw.mode_btn.toolTip(), "")
+                    self.assertEqual(sw.remote_panel.chk_player_lock.toolTip(), "")
+                    self.assertEqual(sw.remote_panel.btn_round_lead_auto.text(), t("remote.auto", lang="ko"))
+                    # Clicking the round value button toggles Auto <-> Manual ("3초")
+                    sw.remote_panel.btn_round_lead_auto.click()
+                    self.assertFalse(sw.remote_panel._round_lead_auto)
+                    self.assertEqual(sw.remote_panel.btn_round_lead_auto.text(), "3초")
+                    sw.remote_panel.btn_round_lead_auto.click()
+                    self.assertTrue(sw.remote_panel._round_lead_auto)
+                    self.assertEqual(sw.remote_panel.btn_round_lead_auto.text(), t("remote.auto", lang="ko"))
+                    self.assertEqual(
+                        sw.remote_panel.lbl_round_lead.width(),
+                        sw.remote_panel.lbl_kill_lead.width(),
+                    )
+                    self.assertEqual(
+                        sw.remote_panel.lbl_round_lead_val.width(),
+                        sw.remote_panel.lbl_death_lead_val.width(),
+                    )
+                    # Web overlay port apply flow via typing into lineEdit + clicking Apply button
+                    new_mock_web = mock.Mock()
+                    new_mock_web.port = 8771
+                    new_mock_web.url = "http://127.0.0.1:8771"
+                    new_mock_web.client_count.return_value = 0
+                    new_mock_web.has_clients.return_value = False
+                    with mock.patch("truepov.overlay.start_web_overlay_server", return_value=new_mock_web):
+                        sw.spn_web_port.lineEdit().setText("8771")
+                        self.assertTrue(sw.btn_apply_web_port.isEnabled())
+                        sw.btn_apply_web_port.click()
+                    self.assertEqual(ov.cfg["web_overlay_port"], 8771)
+                    self.assertEqual(sw.spn_web_port.value(), 8771)
+                    self.assertFalse(sw.btn_apply_web_port.isEnabled())
+                    with mock.patch("truepov.overlay.start_web_overlay_server", return_value=None):
+                        sw.spn_web_port.lineEdit().setText("8772")
+                        self.assertTrue(sw.btn_apply_web_port.isEnabled())
+                        sw.btn_apply_web_port.click()
+                    self.assertEqual(ov.cfg["web_overlay_port"], 8771)
+                    self.assertEqual(sw.lbl_web_overlay_status.text(), "포트 8772 사용 중")
+                    self.assertEqual(sw.lbl_sync_val.text(), "0t (0ms)")
+                    sw.sld_sync.setValue(1)
+                    self.assertEqual(sw.lbl_sync_val.text(), "+1t (16ms)")
+                    sw.sld_sync.setValue(-2)
+                    self.assertEqual(sw.lbl_sync_val.text(), "-2t (-31ms)")
+                    ov.tickrate = 128.0
+                    sw.sld_sync.setValue(1)
+                    self.assertEqual(sw.lbl_sync_val.text(), "+1t (8ms)")
+                    ov.tickrate = 64.0
+                    sw.sld_sync.setValue(0)
+                    self.assertEqual(sw.lbl_sync_val.text(), "0t (0ms)")
 
                     # Switch from Settings combo -> propagates back to Launcher
                     de_idx = sw.cmb_language.findData("de")

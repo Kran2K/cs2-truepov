@@ -290,6 +290,19 @@ assert spec["openapi"] == "3.0.3"
         self.assertTrue(len(en_catalog) > 200)
         en_keys = set(en_catalog.keys())
 
+        import re
+
+        used_keys: set[str] = set()
+        t_call_re = re.compile(r"""\bt\(\s*["']([a-zA-Z0-9_.]+)["']""")
+        py_sources = (
+            [ROOT_DIR / "truepov_launcher.py", ROOT_DIR / "truepov_overlay.py"]
+            + sorted((ROOT_DIR / "truepov").glob("*.py"))
+            + sorted((ROOT_DIR / "tools").glob("*.py"))
+        )
+        for src in py_sources:
+            used_keys.update(t_call_re.findall(src.read_text(encoding="utf-8")))
+        self.assertEqual(sorted(used_keys - en_keys), [], msg="Missing i18n keys referenced via t(...)")
+
         for code, _native_name in i18n.SUPPORTED_LANGUAGES:
             self.assertTrue(i18n.is_supported_language(code))
             cat = i18n.load_catalog(code)
