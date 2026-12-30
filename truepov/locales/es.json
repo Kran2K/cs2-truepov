@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab no se puede usar como atajo global",
   "settings.shortcuts.win_blocked": "No se admiten atajos con la tecla Windows",
   "settings.shortcuts.unsupported": "Tecla no admitida para atajo global",
-  "settings.shortcuts.need_modifier": "Añade Ctrl/Alt/Shift para letras o números",
+  "settings.shortcuts.need_modifier": "Añade Ctrl/Alt para letras o números",
   "settings.shortcuts.in_use": "En uso por otra app: {items}",
   "settings.card.web_overlay": "Overlay Web",
   "settings.web.copy_url": "Copiar URL",

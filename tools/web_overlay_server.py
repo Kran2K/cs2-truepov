@@ -7,7 +7,9 @@ import json
 import math
 import socket
 import struct
+import sys
 import threading
+import time
 import urllib.parse
 
 from truepov.i18n import SUPPORTED_LANGUAGES, get_language, normalize_language, t, ui_font_css
@@ -18,6 +20,7 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_LAYERS = 7
 _MAX_WS_CLIENTS = 32
 _MAX_CONCURRENT_CONNS = _MAX_WS_CLIENTS + 16
+_WS_PING_INTERVAL_SEC = 30.0
 _ALL_LAYERS_MASK = (1 << _MAX_LAYERS) - 1
 _LAYER_ALIASES: dict[str, int] = {
     "0": 0,
@@ -112,14 +115,19 @@ _WEB_OVERLAY_DECODER_JS = """
           if (hasPixels === 1) {
             const nBytes = w * h * 4;
             if (off + nBytes > buf.byteLength) break;
-            if (L !== null && w > 0 && h > 0) {
-              if (L.canvas.width !== w || L.canvas.height !== h) {
-                L.canvas.width = w;
-                L.canvas.height = h;
+            if (L !== null) {
+              if (w > 0 && h > 0) {
+                if (L.canvas.width !== w || L.canvas.height !== h) {
+                  L.canvas.width = w;
+                  L.canvas.height = h;
+                }
+                L.ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, off, nBytes), w, h), 0, 0);
+                L.w = w;
+                L.h = h;
+              } else {
+                L.w = 0;
+                L.h = 0;
               }
-              L.ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, off, nBytes), w, h), 0, 0);
-              L.w = w;
-              L.h = h;
             }
             off += nBytes;
           }
@@ -210,6 +218,17 @@ html, body {
 </html>
 """).encode("utf-8")
 
+def _json_for_script(obj: object) -> str:
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
     code = normalize_language(lang) if lang is not None else get_language()
     font_css = ui_font_css(code).replace(", sans-serif", ", -apple-system, BlinkMacSystemFont, Roboto, sans-serif")
@@ -218,13 +237,13 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
         return html.escape(t(key, lang=code, **kw))
 
     def _js(key: str) -> str:
-        return json.dumps(t(key, lang=code), ensure_ascii=False)
+        return _json_for_script(t(key, lang=code))
 
     lang_options = "\n".join(
         f'        <option value="{html.escape(c)}"{" selected" if c == code else ""}>{html.escape(name)}</option>'
         for c, name in SUPPORTED_LANGUAGES
     )
-    layer_defs_js = json.dumps(
+    layer_defs_js = _json_for_script(
         [
             {"id": 0, "alias": "radar", "label": t("hud.title.radar", lang=code)},
             {"id": 1, "alias": "keys", "label": t("hud.title.keystrokes", lang=code)},
@@ -233,8 +252,7 @@ def render_web_overlay_setup_html(lang: str | None = None) -> bytes:
             {"id": 4, "alias": "voice", "label": t("hud.title.voice", lang=code)},
             {"id": 5, "alias": "skip_banner", "label": t("settings.hud.skip_banner", lang=code)},
             {"id": 6, "alias": "utility_chat", "label": t("hud.title.utility_chat", lang=code)},
-        ],
-        ensure_ascii=False,
+        ]
     )
 
     page = ("""<!DOCTYPE html>
@@ -790,26 +808,37 @@ class _WsClient:
     def __init__(self, sock: socket.socket, allowed_mask: int = _ALL_LAYERS_MASK):
         self.sock = sock
         self.write_lock = threading.Lock()
-        self.closed = False
+        self._closed_ev = threading.Event()
         self.allowed_mask = int(allowed_mask) & _ALL_LAYERS_MASK
         self.sent_vers: dict[int, int] = {}
         self.sent_pos: dict[int, tuple[int, int, int, int]] = {}
         self.last_seq = -1
 
+    @property
+    def closed(self) -> bool:
+        return self._closed_ev.is_set()
+
+    def mark_closed(self) -> None:
+        self._closed_ev.set()
+
     def send_raw(self, data: bytes) -> bool:
         with self.write_lock:
-            if self.closed:
+            if self._closed_ev.is_set():
                 return False
             try:
                 self.sock.sendall(data)
                 return True
             except OSError:
-                self.closed = True
+                self._closed_ev.set()
                 return False
 
     def close(self):
+        self._closed_ev.set()
         with self.write_lock:
-            self.closed = True
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self.sock.close()
             except OSError:
@@ -919,14 +948,24 @@ class WebOverlayServer:
                 break
             if not self._conn_sem.acquire(blocking=False):
                 try:
+                    conn.settimeout(0.2)
                     self._send_http(conn, "503 Service Unavailable", "text/plain; charset=utf-8", b"Server busy")
+                except OSError:
+                    pass
                 finally:
                     try:
                         conn.close()
                     except OSError:
                         pass
                 continue
-            threading.Thread(target=self._handle_conn_guarded, args=(conn,), daemon=True).start()
+            try:
+                threading.Thread(target=self._handle_conn_guarded, args=(conn,), daemon=True).start()
+            except Exception:
+                self._conn_sem.release()
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
     def _handle_conn_guarded(self, conn: socket.socket):
         try:
@@ -951,7 +990,10 @@ class WebOverlayServer:
         stripped = origin.strip()
         if not stripped:
             return False
-        parsed = urllib.parse.urlsplit(stripped)
+        try:
+            parsed = urllib.parse.urlsplit(stripped)
+        except ValueError:
+            return False
         if parsed.scheme.lower() not in ("http", "https"):
             return False
         if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
@@ -1002,10 +1044,21 @@ class WebOverlayServer:
         else:
             raw_path, query_str = parts[1], ""
         headers: dict[str, str] = {}
+        dup_host = False
+        dup_origin = False
         for line in lines[1:]:
             if ":" in line:
                 k, v = line.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+                kl = k.strip().lower()
+                if kl == "host" and "host" in headers:
+                    dup_host = True
+                elif kl == "origin" and "origin" in headers:
+                    dup_origin = True
+                headers[kl] = v.strip()
+        if dup_host:
+            headers["host"] = ""
+        if dup_origin:
+            headers["origin"] = ""
         return (method, raw_path, query_str, headers)
 
     def _ws_reader_loop(self, client: _WsClient):
@@ -1022,8 +1075,8 @@ class WebOverlayServer:
                     if not client.send_raw(_ws_encode_frame(0xA, payload[:125])):
                         break
         finally:
+            client.mark_closed()
             with self._cond:
-                client.closed = True
                 self._clients.discard(client)
                 self._cond.notify_all()
             client.close()
@@ -1102,7 +1155,8 @@ class WebOverlayServer:
                 conn.sendall(resp)
                 conn.settimeout(None)
                 try:
-                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("I", 2000))
+                    sndtimeo = struct.pack("I", 2000) if sys.platform == "win32" else struct.pack("ll", 2, 0)
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, sndtimeo)
                 except OSError:
                     pass
 
@@ -1117,21 +1171,35 @@ class WebOverlayServer:
 
                 threading.Thread(target=self._ws_reader_loop, args=(client,), daemon=True).start()
 
+                last_send_ts = time.monotonic()
                 try:
                     while True:
+                        payload: bytes | None = None
+                        need_ping = False
                         with self._cond:
                             while not self._stopped and not client.closed and client.last_seq == self._seq:
+                                if (time.monotonic() - last_send_ts) >= _WS_PING_INTERVAL_SEC:
+                                    need_ping = True
+                                    break
                                 self._cond.wait(timeout=1.0)
                             if self._stopped or client.closed:
                                 break
-                            payload = self._build_client_packet(client)
-                            client.last_seq = self._seq
+                            if not need_ping:
+                                payload = self._build_client_packet(client)
+                                client.last_seq = self._seq
+                        if need_ping:
+                            if not client.send_raw(_ws_encode_frame(0x9, b"")):
+                                break
+                            last_send_ts = time.monotonic()
+                            continue
+                        assert payload is not None
                         frame = _ws_encode_frame(0x2, payload)
                         if not client.send_raw(frame):
                             break
+                        last_send_ts = time.monotonic()
                 finally:
+                    client.mark_closed()
                     with self._cond:
-                        client.closed = True
                         self._clients.discard(client)
                     client.close()
                 return

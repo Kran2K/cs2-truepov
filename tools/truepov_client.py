@@ -27,6 +27,17 @@ def _default_app_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _is_loopback_http_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _discover_api_info(app_dir: Path) -> tuple[str | None, Path | None]:
     info_path = app_dir / "api_info.json"
     if not info_path.is_file():
@@ -34,8 +45,17 @@ def _discover_api_info(app_dir: Path) -> tuple[str | None, Path | None]:
     try:
         info = json.loads(info_path.read_text(encoding="utf-8"))
         if isinstance(info, dict):
-            api_url = str(info["api_url"]).strip() if info.get("api_url") else None
-            tok_path = Path(str(info["token_path"])) if info.get("token_path") else None
+            raw_url = str(info["api_url"]).strip() if info.get("api_url") else ""
+            api_url = raw_url if (raw_url and _is_loopback_http_url(raw_url)) else None
+            tok_path: Path | None = None
+            if info.get("token_path"):
+                app_root = app_dir.resolve()
+                cand = Path(str(info["token_path"])).resolve()
+                try:
+                    cand.relative_to(app_root)
+                    tok_path = cand
+                except ValueError:
+                    tok_path = None
             return (api_url, tok_path)
     except (OSError, ValueError):
         pass
@@ -80,24 +100,31 @@ class TruePOVClient:
         env_url = os.environ.get("TRUEPOV_API_URL", "").strip()
         self.base_url = (base_url or env_url or discovered_url or DEFAULT_API_URL).rstrip("/")
 
+        try:
+            host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
+        except ValueError:
+            host = ""
+        is_loopback = host in ("127.0.0.1", "localhost", "::1")
+
         if token is not None:
             self.token = token.strip()
         else:
             env_tok = os.environ.get("TRUEPOV_API_TOKEN", "").strip()
             if env_tok:
                 self.token = env_tok
-            else:
+            elif is_loopback:
                 tok_path = discovered_token_path or (root / "api_token")
                 try:
                     self.token = tok_path.read_text(encoding="utf-8").strip() if tok_path.is_file() else ""
                 except OSError:
                     self.token = ""
+            else:
+                self.token = ""
 
         self.timeout = float(timeout)
-        host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
         self._opener = (
             urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            if host in ("127.0.0.1", "localhost", "::1")
+            if is_loopback
             else urllib.request.build_opener()
         )
 
@@ -189,7 +216,13 @@ class TruePOVClient:
         minimize: bool = False,
         focus: bool = True,
     ) -> dict:
-        params: dict[str, object] = {"demo": str(demo), "watch": bool(watch), "minimize": bool(minimize), "focus": bool(focus)}
+        demo_path = str(Path(demo).expanduser().resolve())
+        params: dict[str, object] = {
+            "demo": demo_path,
+            "watch": bool(watch),
+            "minimize": bool(minimize),
+            "focus": bool(focus),
+        }
         if lock_player:
             params["lock_player"] = lock_player
         return self.control("load", **params)
@@ -318,8 +351,6 @@ class TruePOVClient:
                     elif line.startswith("data:"):
                         val = line[5:]
                         data_lines.append(val[1:] if val.startswith(" ") else val)
-                if data_lines:
-                    yield (ev_id, ev_name, _parse_event_data(data_lines))
         except urllib.error.HTTPError as e:
             _raise_http_error(e)
 
@@ -416,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except TruePOVError as e:
         print(f"Error ({e.status}): {e.message}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print(f"Connection error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 0

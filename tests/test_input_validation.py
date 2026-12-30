@@ -48,6 +48,37 @@ class InputValidationTests(unittest.TestCase):
         self.assertIsNone(config._steamid64_to_accountid(12345))  # type: ignore[arg-type]
         self.assertIsNone(config._steamid64_to_accountid(None))  # type: ignore[arg-type]
 
+        # Out-of-range numeric values must be rejected in API validation (not silently clamped)
+        for bad_update in (
+            {"web_overlay_port": 80},
+            {"web_overlay_port": 70000},
+            {"web_overlay_port": 8767.5},
+            {"radar_scale": 0.1},
+            {"radar_scale": 1.5},
+            {"player_lock_delay": -1},
+            {"player_lock_delay": 11},
+            {"player_lock_round_lead": -1},
+            {"player_lock_round_lead": 25},
+            {"player_lock_round_lead": 3.5},
+        ):
+            clean_oob, errs_oob = config.validate_overlay_cfg_updates(bad_update)
+            self.assertEqual(clean_oob, {}, f"Expected rejection for {bad_update}")
+            self.assertTrue(errs_oob, f"Expected error message for {bad_update}")
+
+        # normalize_overlay_cfg handles string booleans safely without truthy coercion of "false"
+        norm_bool = config.normalize_overlay_cfg({"rotate": "false", "square": "true", "radar_enabled": "0"})
+        self.assertFalse(norm_bool["rotate"])
+        self.assertTrue(norm_bool["square"])
+        self.assertFalse(norm_bool["radar_enabled"])
+
+        # _resolve_safe_map_asset ignores directories and prevents fallback traversal
+        maps_root = config.MAPS_DIR.resolve()
+        self.assertEqual(config._resolve_safe_map_asset("maps", "de_mirage.json"), maps_root / "de_mirage.json")
+        self.assertEqual(
+            config._resolve_safe_map_asset(None, "../outside.json").resolve().parent,
+            maps_root,
+        )
+
     def test_single_key_hotkey_collision_rejected_but_swap_allowed(self):
         cur = dict(config.DEFAULT_OVERLAY_CFG)  # F7 / F8
         _, errs_single = config.validate_overlay_cfg_updates({"key_enemies": "F8"}, current_cfg=cur)

@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab 不能用作全局快捷键",
   "settings.shortcuts.win_blocked": "不支持 Windows 键组合",
   "settings.shortcuts.unsupported": "不支持此按键作为全局快捷键",
-  "settings.shortcuts.need_modifier": "字母、数字或输入键需配合 Ctrl/Alt/Shift",
+  "settings.shortcuts.need_modifier": "字母、数字或输入键需配合 Ctrl/Alt",
   "settings.shortcuts.in_use": "已被其他程序占用：{items}",
   "settings.card.web_overlay": "网页叠加层",
   "settings.web.copy_url": "复制链接",

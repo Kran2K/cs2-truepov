@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab kann nicht als globales Kürzel genutzt werden",
   "settings.shortcuts.win_blocked": "Windows-Tastenkürzel werden nicht unterstützt",
   "settings.shortcuts.unsupported": "Taste für globales Kürzel nicht unterstützt",
-  "settings.shortcuts.need_modifier": "Strg/Alt/Umschalt für Buchstaben & Zahlen nutzen",
+  "settings.shortcuts.need_modifier": "Strg/Alt für Buchstaben & Zahlen nutzen",
   "settings.shortcuts.in_use": "Belegt durch andere App: {items}",
   "settings.card.web_overlay": "Web-Overlay",
   "settings.web.copy_url": "URL kopieren",

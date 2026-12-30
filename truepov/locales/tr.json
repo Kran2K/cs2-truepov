@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab genel kısayol olarak kullanılamaz",
   "settings.shortcuts.win_blocked": "Windows tuşu kısayolları desteklenmiyor",
   "settings.shortcuts.unsupported": "Genel kısayol için desteklenmeyen tuş",
-  "settings.shortcuts.need_modifier": "Harf veya rakamlar için Ctrl/Alt/Shift ekleyin",
+  "settings.shortcuts.need_modifier": "Harf veya rakamlar için Ctrl/Alt ekleyin",
   "settings.shortcuts.in_use": "Başka uygulama kullanıyor: {items}",
   "settings.card.web_overlay": "Web Katmanı",
   "settings.web.copy_url": "URL Kopyala",

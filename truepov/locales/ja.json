@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab はグローバルショートカットに使えません",
   "settings.shortcuts.win_blocked": "Windows キーの組み合わせは非対応です",
   "settings.shortcuts.unsupported": "このキーはショートカット非対応です",
-  "settings.shortcuts.need_modifier": "文字・数字キーは Ctrl/Alt/Shift と組み合わせてください",
+  "settings.shortcuts.need_modifier": "文字・数字キーは Ctrl/Alt と組み合わせてください",
   "settings.shortcuts.in_use": "他のアプリが使用中: {items}",
   "settings.card.web_overlay": "Web オーバーレイ",
   "settings.web.copy_url": "URL コピー",

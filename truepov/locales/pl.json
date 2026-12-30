@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab nie może być skrótem globalnym",
   "settings.shortcuts.win_blocked": "Skróty z klawiszem Windows nie są obsługiwane",
   "settings.shortcuts.unsupported": "Nieobsługiwany klawisz skrótu globalnego",
-  "settings.shortcuts.need_modifier": "Dodaj Ctrl/Alt/Shift dla liter i cyfr",
+  "settings.shortcuts.need_modifier": "Dodaj Ctrl/Alt dla liter i cyfr",
   "settings.shortcuts.in_use": "Używane przez inną aplikację: {items}",
   "settings.card.web_overlay": "Nakładka Web",
   "settings.web.copy_url": "Kopiuj URL",

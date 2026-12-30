@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab 無法作為全域快速鍵",
   "settings.shortcuts.win_blocked": "不支援 Windows 鍵組合",
   "settings.shortcuts.unsupported": "不支援此按鍵作為全域快速鍵",
-  "settings.shortcuts.need_modifier": "字母、數字或輸入鍵需搭配 Ctrl/Alt/Shift",
+  "settings.shortcuts.need_modifier": "字母、數字或輸入鍵需搭配 Ctrl/Alt",
   "settings.shortcuts.in_use": "已被其他應用程式佔用：{items}",
   "settings.card.web_overlay": "網頁疊加層",
   "settings.web.copy_url": "複製連結",

@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import sys
 import threading
-from functools import lru_cache
 from pathlib import Path
-from typing import Callable
+from types import MappingProxyType
+from typing import Callable, Mapping
 
 DEFAULT_LANGUAGE = "en"
 
@@ -83,6 +83,8 @@ _LOCALE_HUD_FONTS: dict[str, tuple[str, ...]] = {
 _lang_lock = threading.RLock()
 _current_language: str = DEFAULT_LANGUAGE
 _listeners: list[Callable[[str], None]] = []
+_catalog_cache: dict[str, Mapping[str, str]] = {}
+_EMPTY_CATALOG: Mapping[str, str] = MappingProxyType({})
 
 
 def _locales_dirs() -> tuple[Path, ...]:
@@ -136,19 +138,30 @@ def hud_font_families(lang: str | None = None) -> list[str]:
     return list(_LOCALE_HUD_FONTS.get(code, _DEFAULT_HUD_FONTS))
 
 
-@lru_cache(maxsize=32)
-def load_catalog(lang: str) -> dict[str, str]:
+def load_catalog(lang: str) -> Mapping[str, str]:
     code = normalize_language(lang)
+    with _lang_lock:
+        cached = _catalog_cache.get(code)
+    if cached is not None:
+        return cached
     for base in _locales_dirs():
         path = base / f"{code}.json"
         if path.is_file():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    return {str(k): str(v) for k, v in raw.items()}
+                    frozen = MappingProxyType({str(k): str(v) for k, v in raw.items()})
+                    with _lang_lock:
+                        _catalog_cache[code] = frozen
+                    return frozen
             except (OSError, ValueError):
                 pass
-    return {}
+    return _EMPTY_CATALOG
+
+
+def clear_catalog_cache() -> None:
+    with _lang_lock:
+        _catalog_cache.clear()
 
 
 def get_language() -> str:
@@ -215,10 +228,10 @@ def t(key: str, /, lang: str | None = None, **kwargs: object) -> str:
     if kwargs:
         try:
             return text.format(**kwargs)
-        except (KeyError, ValueError, IndexError):
+        except (KeyError, ValueError, IndexError, AttributeError, TypeError):
             fallback = load_catalog(DEFAULT_LANGUAGE).get(key, key)
             try:
                 return fallback.format(**kwargs)
-            except (KeyError, ValueError, IndexError):
+            except (KeyError, ValueError, IndexError, AttributeError, TypeError):
                 return fallback
     return text

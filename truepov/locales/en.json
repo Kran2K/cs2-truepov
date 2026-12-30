@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab cannot be used as a global shortcut",
   "settings.shortcuts.win_blocked": "Windows key shortcuts are not supported",
   "settings.shortcuts.unsupported": "Unsupported key for global shortcut",
-  "settings.shortcuts.need_modifier": "Add Ctrl/Alt/Shift for letter, number, or typing keys",
+  "settings.shortcuts.need_modifier": "Add Ctrl/Alt for letter, number, or typing keys",
   "settings.shortcuts.in_use": "In use by another app: {items}",
   "settings.card.web_overlay": "Web Overlay",
   "settings.web.copy_url": "Copy URL",

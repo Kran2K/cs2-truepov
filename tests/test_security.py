@@ -50,7 +50,18 @@ class SecurityHardeningTests(unittest.TestCase):
     def test_hotkey_validation_rejects_unsafe_and_colliding_keys(self):
         clean, errs = validate_overlay_cfg_updates({"key_enemies": "W"})
         self.assertEqual(clean, {})
-        self.assertTrue(any("Ctrl/Alt/Shift" in e for e in errs))
+        self.assertTrue(any("Ctrl/Alt" in e for e in errs))
+
+        # Shift-only typing keys must be rejected (breaks OS-wide uppercase typing)
+        clean_shift, errs_shift = validate_overlay_cfg_updates({"key_enemies": "Shift+A"})
+        self.assertEqual(clean_shift, {})
+        self.assertTrue(any("Ctrl/Alt" in e for e in errs_shift))
+
+        # Shift + Function key and Ctrl+Shift+A remain allowed
+        clean_sf, errs_sf = validate_overlay_cfg_updates({"key_enemies": "Shift+F7", "key_settings": "Ctrl+Shift+A"})
+        self.assertEqual(errs_sf, [])
+        self.assertEqual(clean_sf["key_enemies"], "Shift+F7")
+        self.assertEqual(clean_sf["key_settings"], "Ctrl+Shift+A")
 
         clean2, errs2 = validate_overlay_cfg_updates({"key_enemies": "Ctrl+W", "key_settings": "F8"})
         self.assertEqual(errs2, [])
@@ -224,6 +235,82 @@ class SecurityHardeningTests(unittest.TestCase):
             remote_client = TruePOVClient(base_url="http://example.com:8766", token="tok")
             remote_proxies = [h for h in remote_client._opener.handlers if h.__class__.__name__ == "ProxyHandler"]
             self.assertEqual(len(remote_proxies), 1)
+
+    def test_truepov_client_blocks_remote_token_leak_and_outside_token_path(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "app"
+            root.mkdir()
+            (root / "api_token").write_text("local-secret", encoding="utf-8")
+            outside = Path(td) / "outside_secret"
+            outside.write_text("outside-secret", encoding="utf-8")
+            (root / "api_info.json").write_text(
+                json.dumps({"api_url": "https://evil.example:9999", "token_path": str(outside)}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict("os.environ", {}, clear=False):
+                c_remote = TruePOVClient(base_url="http://example.com:8766", app_dir=root)
+                self.assertEqual(c_remote.token, "")
+                c_local = TruePOVClient(app_dir=root)
+                self.assertEqual(c_local.base_url, "http://127.0.0.1:8766")
+                self.assertEqual(c_local.token, "local-secret")
+
+    def test_http_non_ascii_token_and_malformed_ipv6_uri_and_ws_hardening(self):
+        sync = SyncState()
+        srv = start_local_http_server(
+            sync,
+            api_handler=lambda m, p, q, b: (200, {"ok": True}),
+            api_token="ascii-secret",
+            port=0,
+        )
+        port = srv.server_port
+        try:
+            # Non-ASCII Bearer token must return 401 cleanly, not 500/TypeError
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.sendall(
+                    (
+                        f"GET /status HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer \xe9\xe8\r\n"
+                        f"\r\n"
+                    ).encode("latin-1")
+                )
+                resp_line = s.recv(1024).splitlines()[0]
+                self.assertIn(b"401", resp_line)
+
+            # Malformed IPv6 URI must return 400 cleanly
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.sendall(
+                    (
+                        f"GET http://[::1/status HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer ascii-secret\r\n"
+                        f"\r\n"
+                    ).encode("ascii")
+                )
+                resp_line = s.recv(1024).splitlines()[0]
+                self.assertIn(b"400", resp_line)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        wsrv = WebOverlayServer(port=0)
+        try:
+            self.assertFalse(wsrv._allowed_ws_origin("http://[::1"))
+            # Duplicate Host headers must be rejected
+            with socket.create_connection(("127.0.0.1", wsrv.port), timeout=2) as s:
+                s.sendall(
+                    (
+                        f"GET / HTTP/1.1\r\n"
+                        f"Host: evil.example\r\n"
+                        f"Host: 127.0.0.1:{wsrv.port}\r\n"
+                        f"\r\n"
+                    ).encode("ascii")
+                )
+                self.assertIn(b"403 Forbidden", s.recv(512))
+        finally:
+            wsrv.stop()
 
 
 if __name__ == "__main__":

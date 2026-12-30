@@ -19,8 +19,20 @@ from truepov.config import (
 from truepov.models import SyncState
 
 
+_MAX_HTTP_CONCURRENT_CONNS = 64
+_MAX_SSE_SUBSCRIBERS = 32
+_SSE_KEEPALIVE_SEC = 15.0
+
+
 def _reject_json_constant(token: str):
     raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+
+
+def _safe_urlsplit(raw_path: str) -> urllib.parse.SplitResult | None:
+    try:
+        return urllib.parse.urlsplit(raw_path)
+    except ValueError:
+        return None
 
 
 class EventBroadcaster:
@@ -68,9 +80,25 @@ class EventBroadcaster:
             self._subscribers += 1
             self._ever_subscribed = True
 
+    def try_add_subscriber(self, max_subscribers: int = _MAX_SSE_SUBSCRIBERS) -> bool:
+        with self._cond:
+            if self._subscribers >= max_subscribers:
+                return False
+            self._subscribers += 1
+            self._ever_subscribed = True
+            return True
+
     def remove_subscriber(self) -> None:
         with self._cond:
             self._subscribers = max(0, self._subscribers - 1)
+
+    def has_history_gap(self, last_seq: int) -> bool:
+        with self._cond:
+            if last_seq >= self._seq:
+                return False
+            if not self._history:
+                return True
+            return self._history[0][0] > last_seq + 1
 
     def wait_next(self, last_seq: int, timeout: float = 15.0) -> tuple[list[tuple[int, str, bytes]], bool]:
         deadline = time.monotonic() + timeout
@@ -101,7 +129,11 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
         super().setup()
 
     def _send_json(self, status: int, data: dict):
-        body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        try:
+            body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError):
+            status = 500
+            body = b'{"ok": false, "error": "Failed to serialize response"}'
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -130,7 +162,10 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
                 provided = auth[7:].strip()
             else:
                 provided = (self.headers.get("X-TruePOV-Token") or "").strip()
-            if not provided or not hmac.compare_digest(provided, self.api_token):
+            if not provided or not hmac.compare_digest(
+                provided.encode("utf-8"),
+                self.api_token.encode("utf-8"),
+            ):
                 return (401, {"ok": False, "error": "Unauthorized"})
         return None
 
@@ -169,7 +204,10 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
         if sec_err is not None:
             self._send_json(sec_err[0], sec_err[1])
             return
-        parsed = urllib.parse.urlsplit(self.path)
+        parsed = _safe_urlsplit(self.path)
+        if parsed is None:
+            self._send_json(400, {"ok": False, "error": "Malformed request URI"})
+            return
         query = {k: v[-1] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(parsed.query).items()}
         payload: dict = {}
         if method in ("POST", "PATCH", "PUT"):
@@ -207,7 +245,10 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
         if sec_err is not None:
             self._send_json(sec_err[0], sec_err[1])
             return
-        parsed = urllib.parse.urlsplit(self.path)
+        parsed = _safe_urlsplit(self.path)
+        if parsed is None:
+            self._send_json(400, {"ok": False, "error": "Malformed request URI"})
+            return
         query = urllib.parse.parse_qs(parsed.query)
         raw_filters = query.get("filter")
         event_filter: set[str] | None = None
@@ -224,7 +265,9 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 replay_from = None
 
-        self.event_broadcaster.add_subscriber()
+        if not self.event_broadcaster.try_add_subscriber():
+            self._send_json(503, {"ok": False, "error": "Too many active event subscribers"})
+            return
         try:
             cur_seq = self.event_broadcaster.current_seq()
             try:
@@ -244,7 +287,12 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-            if replay_from is not None and 0 <= replay_from <= cur_seq:
+            can_replay = (
+                replay_from is not None
+                and 0 <= replay_from <= cur_seq
+                and not self.event_broadcaster.has_history_gap(replay_from)
+            )
+            if can_replay:
                 last_seq = replay_from
             else:
                 last_seq = cur_seq
@@ -263,21 +311,28 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
                     except Exception:
                         pass
 
+            last_write_ts = time.monotonic()
             while True:
-                events, closed = self.event_broadcaster.wait_next(last_seq, timeout=15.0)
+                wait_timeout = max(0.05, _SSE_KEEPALIVE_SEC - (time.monotonic() - last_write_ts))
+                events, closed = self.event_broadcaster.wait_next(last_seq, timeout=wait_timeout)
+                wrote_any = False
                 if events:
                     try:
                         for seq, ev_name, raw in events:
                             last_seq = seq
                             if event_filter is None or ev_name in event_filter:
                                 self.wfile.write(raw)
-                        self.wfile.flush()
+                                wrote_any = True
+                        if wrote_any:
+                            self.wfile.flush()
+                            last_write_ts = time.monotonic()
                     except OSError:
                         break
-                elif not closed:
+                if not wrote_any and not closed and (time.monotonic() - last_write_ts) >= _SSE_KEEPALIVE_SEC:
                     try:
                         self.wfile.write(b": keepalive\n\n")
                         self.wfile.flush()
+                        last_write_ts = time.monotonic()
                     except OSError:
                         break
                 if closed:
@@ -313,7 +368,11 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(403, {"ok": False, "error": "Preflight not allowed"})
 
     def do_GET(self):
-        req_path = urllib.parse.urlsplit(self.path).path
+        parsed = _safe_urlsplit(self.path)
+        if parsed is None:
+            self._send_json(400, {"ok": False, "error": "Malformed request URI"})
+            return
+        req_path = parsed.path
         if req_path == "/events":
             self._handle_sse()
             return
@@ -407,7 +466,11 @@ class LocalHttpHandler(http.server.BaseHTTPRequestHandler):
                 pose_map[sid_s] = pose
 
     def do_POST(self):
-        parsed_path = urllib.parse.urlsplit(self.path).path
+        parsed = _safe_urlsplit(self.path)
+        if parsed is None:
+            self._send_json(400, {"ok": False, "error": "Malformed request URI"})
+            return
+        parsed_path = parsed.path
         if parsed_path != "/" and self.api_handler is not None:
             self._handle_api("POST")
             return
@@ -526,6 +589,37 @@ def start_local_http_server(
         daemon_threads = True
         allow_reuse_address = False
         request_queue_size = 64
+
+        def __init__(self, server_address, RequestHandlerClass):
+            self._conn_sem = threading.BoundedSemaphore(_MAX_HTTP_CONCURRENT_CONNS)
+            super().__init__(server_address, RequestHandlerClass)
+
+        def process_request(self, request, client_address):
+            if not self._conn_sem.acquire(blocking=False):
+                try:
+                    request.settimeout(0.2)
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Type: application/json; charset=utf-8\r\n"
+                        b"Content-Length: 35\r\n"
+                        b"Connection: close\r\n\r\n"
+                        b'{"ok": false, "error": "Busy"}'
+                    )
+                except OSError:
+                    pass
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                self._conn_sem.release()
+                self.shutdown_request(request)
+
+        def process_request_thread(self, request, client_address):
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._conn_sem.release()
 
     BoundHandler.sync_state = sync_state
     BoundHandler.api_handler = staticmethod(api_handler) if api_handler else None

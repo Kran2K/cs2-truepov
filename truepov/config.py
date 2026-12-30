@@ -484,11 +484,16 @@ def _resolve_safe_map_asset(rel_path: object, fallback_name: str) -> Path:
         cand = (BASE_DIR / rel_path).resolve()
         try:
             cand.relative_to(maps_root)
-            if cand.exists():
+            if cand.is_file():
                 return cand
         except ValueError:
             pass
-    return MAPS_DIR / fallback_name
+    fb_cand = (MAPS_DIR / str(fallback_name)).resolve()
+    try:
+        fb_cand.relative_to(maps_root)
+        return fb_cand
+    except ValueError:
+        return MAPS_DIR / Path(str(fallback_name)).name
 
 
 def _steamid64_to_accountid(sid: str) -> int | None:
@@ -519,7 +524,7 @@ def _hotkeys_equal(a: object, b: object) -> bool:
 
 
 def _is_safe_global_hotkey(mods: int, vk: int) -> bool:
-    if mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT):
+    if mods & (MOD_CONTROL | MOD_ALT):
         return True
     if 0x70 <= vk <= 0x87:  # F1-F24
         return True
@@ -528,6 +533,21 @@ def _is_safe_global_hotkey(mods: int, vk: int) -> bool:
     if 0x60 <= vk <= 0x69:  # Numpad 0-9
         return True
     return False
+
+
+def _coerce_bool(val: object, default: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+        return default
+    if isinstance(val, int) and val in (0, 1):
+        return bool(val)
+    return default
 
 
 def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
@@ -561,7 +581,7 @@ def normalize_overlay_cfg(raw: dict | None = None) -> dict[str, object]:
         except (ValueError, TypeError, OverflowError):
             cfg[k] = int(DEFAULT_OVERLAY_CFG[k])
     for k in _OVERLAY_BOOL_KEYS:
-        cfg[k] = bool(cfg.get(k, DEFAULT_OVERLAY_CFG[k]))
+        cfg[k] = _coerce_bool(cfg.get(k, DEFAULT_OVERLAY_CFG[k]), bool(DEFAULT_OVERLAY_CFG[k]))
     for k, valid in _OVERLAY_STR_ENUMS.items():
         if cfg.get(k) not in valid:
             cfg[k] = DEFAULT_OVERLAY_CFG[k]
@@ -676,14 +696,20 @@ def validate_overlay_cfg_updates(
                 errors.append(f"'{k}' must be a finite number.")
                 continue
             lo, hi, dec = _OVERLAY_FLOAT_BOUNDS[k]
-            f = max(lo, min(hi, float(val)))
+            f = float(val)
+            if f < lo or f > hi:
+                errors.append(f"'{k}' must be between {lo} and {hi}.")
+                continue
             clean[k] = round(f, dec) if dec is not None else f
         elif k in _OVERLAY_INT_BOUNDS:
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
-                errors.append(f"'{k}' must be a finite integer.")
+            if isinstance(val, bool) or not isinstance(val, int):
+                errors.append(f"'{k}' must be an integer.")
                 continue
             lo, hi = _OVERLAY_INT_BOUNDS[k]
-            clean[k] = max(lo, min(hi, int(round(float(val)))))
+            if val < lo or val > hi:
+                errors.append(f"'{k}' must be between {lo} and {hi}.")
+                continue
+            clean[k] = val
         elif k in _OVERLAY_STR_ENUMS:
             valid = _OVERLAY_STR_ENUMS[k]
             if not isinstance(val, str) or val not in valid:
@@ -701,11 +727,12 @@ def validate_overlay_cfg_updates(
         elif k == "player_lock_round_lead":
             if isinstance(val, str) and val.strip().lower() == PLAYER_LOCK_ROUND_LEAD_AUTO:
                 clean[k] = PLAYER_LOCK_ROUND_LEAD_AUTO
-            elif not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val)):
-                clean[k] = max(
-                    PLAYER_LOCK_ROUND_LEAD_MIN,
-                    min(PLAYER_LOCK_ROUND_LEAD_MAX, int(round(float(val)))),
-                )
+            elif (
+                not isinstance(val, bool)
+                and isinstance(val, int)
+                and PLAYER_LOCK_ROUND_LEAD_MIN <= val <= PLAYER_LOCK_ROUND_LEAD_MAX
+            ):
+                clean[k] = val
             else:
                 errors.append(
                     f"'player_lock_round_lead' must be 'auto' or an integer between {PLAYER_LOCK_ROUND_LEAD_MIN} and {PLAYER_LOCK_ROUND_LEAD_MAX}."
@@ -719,7 +746,7 @@ def validate_overlay_cfg_updates(
                 errors.append(f"'{k}' is not a valid hotkey: {val}")
                 continue
             if not _is_safe_global_hotkey(*parsed):
-                errors.append(f"'{k}' must use Ctrl/Alt/Shift for typing keys: {val}")
+                errors.append(f"'{k}' must use Ctrl/Alt for typing keys: {val}")
                 continue
             clean[k] = format_hotkey(*parsed) or val.strip()
     if "key_enemies" in clean or "key_settings" in clean:

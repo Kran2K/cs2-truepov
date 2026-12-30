@@ -85,23 +85,44 @@ class NetconWorker(threading.Thread):
         self._connected_event.wait(timeout)
         return self.is_connected()
 
+    def _invalidate_socket(self, sock: socket.socket | None = None) -> None:
+        to_close: socket.socket | None = None
+        cleared = False
+        with self._send_lock:
+            target = self._sock if sock is None else sock
+            if target is not None and self._sock is target:
+                self._sock = None
+                self._connected_event.clear()
+                cleared = True
+            to_close = target
+        if cleared:
+            with self.sync_state.lock:
+                self.sync_state.netcon_connected = False
+        if to_close is not None:
+            try:
+                to_close.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                to_close.close()
+            except OSError:
+                pass
+
     def send_cmd(self, cmd: str) -> bool:
         cleaned = str(cmd or "").strip()
         if not cleaned:
             return False
-        failed = False
+        failed_sock: socket.socket | None = None
         with self._send_lock:
-            if self._sock:
+            sock = self._sock
+            if sock:
                 try:
-                    self._sock.sendall((cleaned + "\n").encode("utf-8"))
+                    sock.sendall((cleaned + "\n").encode("utf-8"))
                     return True
                 except OSError:
-                    self._sock = None
-                    self._connected_event.clear()
-                    failed = True
-        if failed:
-            with self.sync_state.lock:
-                self.sync_state.netcon_connected = False
+                    failed_sock = sock
+        if failed_sock is not None:
+            self._invalidate_socket(failed_sock)
         return False
 
     def mark_radar_hidden(self):
@@ -130,14 +151,18 @@ class NetconWorker(threading.Thread):
         return sent
 
     def restore_radar(self) -> bool:
+        failed_sock: socket.socket | None = None
         with self._send_lock:
-            if self._radar_hidden and self._sock:
+            sock = self._sock
+            if self._radar_hidden and sock:
                 try:
-                    self._sock.sendall(b"cl_drawhud_force_radar 0\n")
+                    sock.sendall(b"cl_drawhud_force_radar 0\n")
                     self._radar_hidden = False
                     return True
                 except OSError:
-                    pass
+                    failed_sock = sock
+        if failed_sock is not None:
+            self._invalidate_socket(failed_sock)
         return False
 
     def set_voice_indices(self, lo: int, hi: int) -> bool:
@@ -150,14 +175,18 @@ class NetconWorker(threading.Thread):
         return sent
 
     def restore_voice(self) -> bool:
+        failed_sock: socket.socket | None = None
         with self._send_lock:
-            if self._voice_modified and self._sock:
+            sock = self._sock
+            if self._voice_modified and sock:
                 try:
-                    self._sock.sendall(b"tv_listen_voice_indices 0; tv_listen_voice_indices_h 0\n")
+                    sock.sendall(b"tv_listen_voice_indices 0; tv_listen_voice_indices_h 0\n")
                     self._voice_modified = False
                     return True
                 except OSError:
-                    pass
+                    failed_sock = sock
+        if failed_sock is not None:
+            self._invalidate_socket(failed_sock)
         return False
 
     def stop_and_restore(self):
@@ -167,6 +196,7 @@ class NetconWorker(threading.Thread):
         self._wake_event.set()
         if restored_r or restored_v:
             time.sleep(0.05)
+        self._invalidate_socket()
 
     def run(self):
         while not self.stop_flag:
@@ -174,24 +204,34 @@ class NetconWorker(threading.Thread):
             sock = None
             try:
                 sock = socket.create_connection((NETCON_HOST, NETCON_PORT), timeout=0.5)
+                if self.stop_flag:
+                    break
                 sock.settimeout(0.5)
                 with self._send_lock:
+                    if self.stop_flag:
+                        break
                     self._sock = sock
                     self._connected_event.set()
                 with self.sync_state.lock:
                     self.sync_state.netcon_connected = True
+                    in_menu = self.sync_state.activity == "menu"
 
                 if self.auto_cvars:
                     with self._send_lock:
                         hide_r = self.auto_hide_radar
-                    radar_cvar = "cl_drawhud_force_radar -1" if hide_r else "cl_drawhud_force_radar 0"
-                    if (
-                        self.send_cmd(f"{radar_cvar}; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0")
-                        and hide_r
-                    ):
-                        self.mark_radar_hidden()
+                    if hide_r and not in_menu:
+                        init_cmd = "cl_drawhud_force_radar -1; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0"
+                        if self.send_cmd(init_cmd):
+                            self.mark_radar_hidden()
+                    elif not hide_r:
+                        self.send_cmd("cl_drawhud_force_radar 0; cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0")
+                    else:
+                        self.send_cmd("cl_demo_predict 1; spec_show_xray 0; cl_spec_show_bindings 0")
 
                 while not self.stop_flag:
+                    with self._send_lock:
+                        if self._sock is not sock:
+                            break
                     try:
                         chunk = sock.recv(4096)
                         if not chunk:
@@ -199,16 +239,7 @@ class NetconWorker(threading.Thread):
                     except socket.timeout:
                         continue
             except OSError:
-                self._wake_event.wait(1.5)
+                if not self.stop_flag:
+                    self._wake_event.wait(1.5)
             finally:
-                with self._send_lock:
-                    if self._sock is sock:
-                        self._sock = None
-                        self._connected_event.clear()
-                with self.sync_state.lock:
-                    self.sync_state.netcon_connected = False
-                if sock:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
+                self._invalidate_socket(sock)

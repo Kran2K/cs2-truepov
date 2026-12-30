@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab ne peut pas servir de raccourci global",
   "settings.shortcuts.win_blocked": "Les raccourcis avec la touche Windows ne sont pas pris en charge",
   "settings.shortcuts.unsupported": "Touche non prise en charge pour un raccourci global",
-  "settings.shortcuts.need_modifier": "Ajoutez Ctrl/Alt/Maj pour les lettres et chiffres",
+  "settings.shortcuts.need_modifier": "Ajoutez Ctrl/Alt pour les lettres et chiffres",
   "settings.shortcuts.in_use": "Déjà utilisé par une autre app : {items}",
   "settings.card.web_overlay": "Overlay Web",
   "settings.web.copy_url": "Copier URL",

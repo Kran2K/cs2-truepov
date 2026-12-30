@@ -27,15 +27,24 @@ kernel32 = ctypes.WinDLL("kernel32")
 _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 MONITOR_DEFAULTTONEAREST = 2
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
 
 
-class _MONITORINFO(ctypes.Structure):
+class _MONITORINFOEXW(ctypes.Structure):
     _fields_ = [
         ("cbSize", wintypes.DWORD),
         ("rcMonitor", wintypes.RECT),
         ("rcWork", wintypes.RECT),
         ("dwFlags", wintypes.DWORD),
+        ("szDevice", wintypes.WCHAR * 32),
     ]
+
+
+_MONITORINFO = _MONITORINFOEXW
 
 
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -68,8 +77,18 @@ user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HMONITOR
-user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFOEXW)]
 user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = [
+    wintypes.HWND,
+    wintypes.HWND,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.UINT,
+]
+user32.SetWindowPos.restype = wintypes.BOOL
 
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -227,6 +246,15 @@ def _apply_win32_overlay_styles(hwnd: int, click_through: bool, no_activate: boo
     else:
         ex &= ~WS_EX_NOACTIVATE
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
+    user32.SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
 
 
 def _is_cs2_pid(pid: int) -> bool:
@@ -248,32 +276,40 @@ def _win32_rect_to_qt_logical(hwnd: int, px: int, py: int, pw: int, ph: int) -> 
     if not screens:
         return (px, py, pw, ph)
     ml = mt = mr = mb = 0
+    mon_device = ""
     have_mon = False
     try:
         hmon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
         if hmon:
-            mi = _MONITORINFO()
-            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            mi = _MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(_MONITORINFOEXW)
             if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
                 ml, mt, mr, mb = mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom
+                mon_device = str(mi.szDevice or "").strip().lower()
                 have_mon = True
     except Exception:
         pass
     if have_mon:
-        mon_w = mr - ml
-        mon_h = mb - mt
         best_scr = None
-        best_dist = None
-        for scr in screens:
-            g = scr.geometry()
-            dpr = max(0.5, float(scr.devicePixelRatio()))
-            sw_p = int(round(g.width() * dpr))
-            sh_p = int(round(g.height() * dpr))
-            if abs(sw_p - mon_w) <= 2 and abs(sh_p - mon_h) <= 2:
-                dist = abs(g.left() - ml) + abs(g.top() - mt)
-                if best_dist is None or dist < best_dist:
-                    best_dist = dist
+        if mon_device:
+            for scr in screens:
+                if (scr.name() or "").strip().lower() == mon_device:
                     best_scr = scr
+                    break
+        if best_scr is None:
+            mon_w = mr - ml
+            mon_h = mb - mt
+            best_dist = None
+            for scr in screens:
+                g = scr.geometry()
+                dpr = max(0.5, float(scr.devicePixelRatio()))
+                sw_p = int(round(g.width() * dpr))
+                sh_p = int(round(g.height() * dpr))
+                if abs(sw_p - mon_w) <= 2 and abs(sh_p - mon_h) <= 2:
+                    dist = abs(g.left() - ml) + abs(g.top() - mt)
+                    if best_dist is None or dist < best_dist:
+                        best_dist = dist
+                        best_scr = scr
         if best_scr is not None:
             g = best_scr.geometry()
             dpr = max(0.5, float(best_scr.devicePixelRatio()))
@@ -311,7 +347,8 @@ def _client_rect_on_screen(hwnd: int, min_w: int = 0, min_h: int = 0) -> tuple[i
     if w < min_w or h < min_h:
         return None
     pt = wintypes.POINT(rect.left, rect.top)
-    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    if not user32.ClientToScreen(hwnd, ctypes.byref(pt)):
+        return None
     lx, ly, lw, lh = _win32_rect_to_qt_logical(hwnd, pt.x, pt.y, w, h)
     return (lx, ly, lw, lh, user32.GetForegroundWindow() == hwnd)
 
@@ -322,9 +359,12 @@ def find_cs2_client_rect() -> tuple[int, int, int, int, bool] | None:
     hwnd = _cached_cs2_hwnd
     if hwnd:
         if user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
-            info = _client_rect_on_screen(hwnd, _MIN_CS2_CLIENT_W, _MIN_CS2_CLIENT_H)
-            if info is not None:
-                return info
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value and _is_cs2_pid(pid.value):
+                info = _client_rect_on_screen(hwnd, _MIN_CS2_CLIENT_W, _MIN_CS2_CLIENT_H)
+                if info is not None:
+                    return info
         _cached_cs2_hwnd = None
 
     now = time.monotonic()

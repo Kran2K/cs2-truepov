@@ -126,7 +126,7 @@
   "settings.shortcuts.tab_blocked": "Tab нельзя назначить глобальной клавишей",
   "settings.shortcuts.win_blocked": "Комбинации с клавишей Win не поддерживаются",
   "settings.shortcuts.unsupported": "Клавиша не поддерживается",
-  "settings.shortcuts.need_modifier": "Добавьте Ctrl/Alt/Shift для букв и цифр",
+  "settings.shortcuts.need_modifier": "Добавьте Ctrl/Alt для букв и цифр",
   "settings.shortcuts.in_use": "Занято другим приложением: {items}",
   "settings.card.web_overlay": "Веб-оверлей",
   "settings.web.copy_url": "Копировать URL",

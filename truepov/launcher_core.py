@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import http.client
 import json
+import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -24,9 +29,10 @@ from truepov.i18n import LANGUAGE_CODES, is_supported_language
 
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Kran2K/cs2-truepov/releases/latest"
 UPDATE_DOWNLOAD_URL = "https://truepov.app/"
-_VERSION_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$")
+_VERSION_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$", re.ASCII)
 _PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,64}$")
 _DEMO_SUFFIXES = (".dem", ".dem.zst", ".zip")
+_MAX_RELEASE_RESPONSE_BYTES = 256 * 1024
 
 GSI_CFG_CONTENT = f""""CS2 TruePOV Radar Integration"
 {{
@@ -82,7 +88,9 @@ def _is_demo_filename(name: str) -> bool:
 
 
 def _validate_preset_name(raw) -> str | None:
-    name = str(raw or "").strip()
+    if not isinstance(raw, str):
+        return None
+    name = raw.strip()
     if not name or not _PRESET_NAME_RE.match(name) or name in (".", ".."):
         return None
     return name
@@ -199,7 +207,7 @@ def get_app_version_fast() -> str | None:
 
 
 def _parse_version(ver: str | None) -> tuple[tuple[int, int, int], int, tuple] | None:
-    if not ver:
+    if not isinstance(ver, str) or not ver:
         return None
     m = _VERSION_RE.match(ver.strip())
     if not m:
@@ -214,7 +222,7 @@ def _parse_version(ver: str | None) -> tuple[tuple[int, int, int], int, tuple] |
     else:
         is_stable = 0
         pre_key = tuple(
-            (0, int(part)) if part.isdigit() else (1, part.lower())
+            (0, int(part)) if (part.isascii() and part.isdigit()) else (1, part.lower())
             for part in re.split(r"[.-]", pre_raw)
             if part
         )
@@ -239,14 +247,17 @@ def _fetch_latest_release_tag(current_version: str | None, timeout: float = 4.0)
             },
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            raw_bytes = resp.read(_MAX_RELEASE_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > _MAX_RELEASE_RESPONSE_BYTES:
+                return None
+            data = json.loads(raw_bytes.decode("utf-8"))
         if not isinstance(data, dict):
             return None
         if data.get("draft") or data.get("prerelease"):
             return None
         tag = str(data.get("tag_name") or "").strip()
         return tag or None
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None
 
 
@@ -341,7 +352,16 @@ def stage_demo_for_cs2(raw_dem: Path, cs2_dir: Path) -> str:
     for name in candidates:
         dst = replays_dir / name
         try:
+            if dst.exists():
+                try:
+                    os.chmod(dst, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
             shutil.copy2(raw_dem, dst)
+            try:
+                os.chmod(dst, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
             return f"replays/{name}"
         except PermissionError as e:
             last_perm_err = e
@@ -361,6 +381,52 @@ def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _is_loopback_http_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            h = kernel32.OpenProcess(0x1000, 0, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            try:
+                code = ctypes.c_uint32(0)
+                if not kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(h)
+        except OSError:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def _send_control_request(api_url: str, token: str, payload: dict) -> tuple[bool, int | None, str]:
     req = urllib.request.Request(
         f"{api_url.rstrip('/')}/control",
@@ -368,9 +434,10 @@ def _send_control_request(api_url: str, token: str, payload: dict) -> tuple[bool
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
         method="POST",
     )
+    timeout = 10.0 if payload.get("action") in ("load", "watch") else 2.0
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=0.8) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return (resp.status == 200, int(resp.status), "")
     except urllib.error.HTTPError as e:
         err_msg = f"HTTP {e.code}"
@@ -411,8 +478,13 @@ def forward_to_running_instance(
     try:
         if info_path.is_file():
             info = json.loads(info_path.read_text(encoding="utf-8"))
-            if isinstance(info, dict) and info.get("api_url"):
-                api_url = str(info["api_url"])
+            if isinstance(info, dict):
+                raw_pid = info.get("pid")
+                if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and not _is_pid_alive(raw_pid):
+                    return False
+                cand_url = str(info["api_url"]).strip() if info.get("api_url") else ""
+                if cand_url and _is_loopback_http_url(cand_url):
+                    api_url = cand_url
     except (OSError, ValueError):
         pass
 
@@ -450,6 +522,8 @@ def forward_to_running_instance(
         ok, status, err = send_fn(api_url, token, act)
         if status is None:
             return any_reached
+        if not any_reached and status in (401, 403):
+            return False
         any_reached = True
         if not ok:
             print(f"TruePOV control request failed ({act.get('action')}): {err}", file=sys.stderr)

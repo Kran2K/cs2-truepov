@@ -201,7 +201,12 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
 
         self.assertIsNone(launcher_core._validate_preset_name(".."))
         self.assertIsNone(launcher_core._validate_preset_name("bad/name"))
+        self.assertIsNone(launcher_core._validate_preset_name(123))
+        self.assertIsNone(launcher_core._validate_preset_name(["a"]))
         self.assertEqual(launcher_core._validate_preset_name("  My Preset 1.0 "), "My Preset 1.0")
+        self.assertIsNone(launcher_core._parse_version("v²"))
+        self.assertEqual(launcher_core._parse_version("v1.0.0-²"), ((1, 0, 0), 0, ((1, "²"),)))
+        self.assertIsNotNone(launcher_core._parse_version("v1.0.0-beta.2"))
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -267,6 +272,49 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
                 rel2 = launcher_core.stage_demo_for_cs2(src_dem, root)
             self.assertEqual(rel2, "replays/truepov_active_2.dem")
 
+            # Read-only source demos must not lock staging slots on subsequent writes
+            import stat
+
+            ro_a = root / "ro_a.dem"
+            ro_b = root / "ro_b.dem"
+            ro_a.write_bytes(b"READONLY_A")
+            ro_b.write_bytes(b"READONLY_B_NEW")
+            os.chmod(ro_a, stat.S_IREAD)
+            os.chmod(ro_b, stat.S_IREAD)
+            try:
+                slot_a = launcher_core.stage_demo_for_cs2(ro_a, root)
+                slot_b = launcher_core.stage_demo_for_cs2(ro_b, root)
+                self.assertEqual(slot_a, "replays/truepov_active.dem")
+                self.assertEqual(slot_b, "replays/truepov_active.dem")
+                self.assertEqual((root / "game" / "csgo" / slot_b).read_bytes(), b"READONLY_B_NEW")
+            finally:
+                os.chmod(ro_a, stat.S_IWRITE | stat.S_IREAD)
+                os.chmod(ro_b, stat.S_IWRITE | stat.S_IREAD)
+
+            # forward_to_running_instance ignores dead PID and rejects 401 from foreign server
+            tok_p = root / "api_token"
+            info_p = root / "api_info.json"
+            tok_p.write_text("tok", encoding="utf-8")
+            info_p.write_text(json.dumps({"pid": 999999, "api_url": "http://127.0.0.1:8766"}), encoding="utf-8")
+            with mock.patch.object(launcher_core, "_is_pid_alive", return_value=False):
+                self.assertFalse(
+                    launcher_core.forward_to_running_instance(
+                        None,
+                        token_path=tok_p,
+                        info_path=info_p,
+                        send_fn=lambda *a: (True, 200, ""),
+                    )
+                )
+            with mock.patch.object(launcher_core, "_is_pid_alive", return_value=True):
+                self.assertFalse(
+                    launcher_core.forward_to_running_instance(
+                        None,
+                        token_path=tok_p,
+                        info_path=info_p,
+                        send_fn=lambda *a: (False, 401, "Unauthorized"),
+                    )
+                )
+
     def test_headless_voice_mask_sync_interpolation_and_atomic_write_retry(self):
         eng = _HeadlessEngine()
         eng.cfg = dict(config.DEFAULT_OVERLAY_CFG)
@@ -314,9 +362,37 @@ class HeadlessEnginesAndClientTests(unittest.TestCase):
         eng.cfg["voice_mode"] = "off"
         self.assertEqual(eng._compute_voice_mask(), (0, 0))
 
-        # NetconWorker rejects empty/whitespace command cleanly
-        worker = netcon.NetconWorker(models.SyncState(), auto_cvars=False)
+        # NetconWorker rejects empty/whitespace command cleanly and closes socket on send OSError
+        sync_nc = models.SyncState()
+        worker = netcon.NetconWorker(sync_nc, auto_cvars=False)
         self.assertFalse(worker.send_cmd("   "))
+        fake_sock = mock.Mock()
+        fake_sock.sendall.side_effect = OSError("timeout")
+        worker._sock = fake_sock
+        worker._connected_event.set()
+        sync_nc.netcon_connected = True
+        self.assertFalse(worker.send_cmd("demo_pause"))
+        self.assertIsNone(worker._sock)
+        self.assertFalse(sync_nc.netcon_connected)
+        fake_sock.close.assert_called_once()
+
+        # EventBroadcaster history gap detection
+        small_bus = http_server.EventBroadcaster(maxlen=2)
+        small_bus.publish("e", {"n": 1})
+        small_bus.publish("e", {"n": 2})
+        small_bus.publish("e", {"n": 3})
+        small_bus.publish("e", {"n": 4})
+        self.assertTrue(small_bus.has_history_gap(1))
+        self.assertFalse(small_bus.has_history_gap(2))
+        self.assertFalse(small_bus.has_history_gap(4))
+
+        # i18n catalog is read-only and t() tolerates bad format attribute access
+        from truepov import i18n as _i18n
+
+        cat = _i18n.load_catalog("en")
+        with self.assertRaises(TypeError):
+            cat["__mutate__"] = "x"  # type: ignore[index]
+        self.assertIsInstance(_i18n.t("launcher.update_available", lang="en", tag=object()), str)
 
         # atomic_write_text retries transient PermissionError then succeeds
         with tempfile.TemporaryDirectory() as td:
