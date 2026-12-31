@@ -221,7 +221,7 @@ Build portable release:
 
 If you use this tool in videos or streams, linking [truepov.app](https://truepov.app/) is appreciated.
 
-If you find TruePOV useful, you can support development on [Ko-fi](https://ko-fi.com/kran2k).
+If you find TruePOV useful, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/kran2k).
 
 ## License
 
