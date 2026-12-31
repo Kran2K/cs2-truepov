@@ -8,17 +8,17 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QFocusEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 import truepov_launcher as tl
 from tools import web_overlay_server as wos
-from truepov.config import DEFAULT_OVERLAY_CFG, load_overlay_cfg_file
+from truepov.config import DEFAULT_OVERLAY_CFG, STRAFE_WIDTH_MAX, load_overlay_cfg_file
 from truepov.i18n import get_language, set_language, t
 from truepov.models import SyncState
 from truepov.overlay import TruePovOverlay, load_preview_overlay_assets
-from truepov.ui_theme import DarkCheckBox
+from truepov.ui_theme import ConfirmActionButton, DarkCheckBox
 
 
 def _ensure_qapp() -> QApplication:
@@ -137,13 +137,30 @@ class UiBehaviorTests(unittest.TestCase):
                 self.assertFalse(rp._round_lead_auto)
                 self.assertEqual(rp.sld_round_lead.property("muted"), "false")
 
-                # Hotkey status label hides when empty, shows on warning
+                # Hotkey status label hides when empty, shows on warning, and retranslates on language switch
                 sw.set_hotkey_status("")
                 self.assertFalse(sw.lbl_hotkey_status.isVisible())
-                sw.set_hotkey_status("Conflict", "#e5a95c")
+                sw.set_hotkey_status(t("settings.shortcuts.tab_blocked"), "#e5a95c", key="settings.shortcuts.tab_blocked")
                 self.assertFalse(sw.lbl_hotkey_status.isHidden())
+                set_language("ko")
+                sw.retranslate_ui()
+                self.assertEqual(sw.lbl_hotkey_status.text(), t("settings.shortcuts.tab_blocked", lang="ko"))
+                set_language("en")
+                sw.retranslate_ui()
 
-                # Voice Off disables both Mute and Solo buttons
+                # ConfirmActionButton wired to quit_btn and btn_reset_layout
+                self.assertIsInstance(sw.quit_btn, ConfirmActionButton)
+                self.assertIsInstance(sw.btn_reset_layout, ConfirmActionButton)
+                sw.btn_reset_layout.click()
+                self.assertTrue(sw.btn_reset_layout.armed)
+                sw._set_left_tab(0)
+                self.assertFalse(sw.btn_reset_layout.armed)
+
+                # SkipBannerOverlay shrinks cleanly to 0.50 scale
+                ov.cfg["skip_banner_scale"] = 0.50
+                self.assertAlmostEqual(ov.skip_banner_overlay._effective_scale(), 0.50, places=2)
+
+                # Voice Off disables both Mute and Solo buttons; All mode sets disabled tooltip on Kill Reaction
                 players = [
                     {"idx": 0, "name": "p1", "steamid": "76561198000000001", "init_team": 3, "voice_slot": 0},
                 ]
@@ -151,11 +168,24 @@ class UiBehaviorTests(unittest.TestCase):
                 ov.players = players
                 ov.sid_to_idx = {p["steamid"]: p["idx"] for p in players}
                 sw.populate_players(players)
+                ov.cfg["voice_mode"] = "all"
+                sw.refresh_voice_ui()
+                self.assertFalse(sw.voice_panel.chk_voice_reaction.isEnabled())
+                self.assertEqual(
+                    sw.voice_panel.chk_voice_reaction.toolTip(),
+                    t("voice.kill_reaction_disabled_tooltip"),
+                )
                 ov.cfg["voice_mode"] = "off"
                 sw.refresh_voice_ui()
                 _, _, _, btn_m, btn_s = sw.voice_panel._mixer_rows[0]
                 self.assertFalse(btn_m.isEnabled())
                 self.assertFalse(btn_s.isEnabled())
+
+                # FocusOut on invalid web port resets to active port instead of clamping to 1024
+                sw.spn_web_port.lineEdit().setText("80")
+                sw.eventFilter(sw.spn_web_port.lineEdit(), QFocusEvent(QEvent.FocusOut))
+                self.assertEqual(sw.spn_web_port.value(), 8767)
+                self.assertFalse(sw.btn_apply_web_port.isEnabled())
 
                 # Setup button opens /setup
                 with mock.patch("truepov.settings_window.webbrowser.open") as m_open:
@@ -171,6 +201,8 @@ class UiBehaviorTests(unittest.TestCase):
         self.assertIn("syncActivePreset", html)
         self.assertIn('id="empty-hint"', html)
         self.assertIn('id="lang-select"', html)
+        self.assertIn('data-preset="keys,strafe,utility_hit,voice,skip_banner,utility_chat"', html)
+        self.assertIn('initLayersParam', html)
         self.assertIn('copied: "Copied"', html)
         self.assertIn("copyBtn.textContent = I18N.copied", html)
         self.assertNotIn("Copied!", html)
@@ -237,7 +269,7 @@ class UiBehaviorTests(unittest.TestCase):
                     self.assertTrue(sw.lbl_strafe_time_val.text().endswith(t("unit.sec_suffix", lang="ko")))
                     self.assertEqual(sw.voice_panel.card_mixer.title_label.text(), t("voice.card.mixer", lang="ko"))
                     self.assertEqual(sw.voice_panel.lbl_pl_col.text(), t("voice.col.player", lang="ko"))
-                    self.assertEqual(win.status_lbl.text(), "준비 됨")
+                    self.assertEqual(win.status_lbl.text(), "준비됨")
                     self.assertEqual(sw.card_sync.title_label.text(), t("settings.card.sync", lang="ko"))
                     self.assertEqual(sw.card_r_opts.title_label.text(), "레이더 옵션")
                     self.assertIn("cl_radar_rotate", sw.chk_rotate.toolTip())
@@ -246,12 +278,12 @@ class UiBehaviorTests(unittest.TestCase):
                     self.assertEqual(sw.remote_panel.card_jump_point.title_label.text(), t("remote.card.jump_point", lang="ko"))
                     self.assertEqual(sw.remote_panel.btn_prev_death.text(), t("remote.prev_death", lang="ko"))
                     self.assertEqual(sw.remote_panel.btn_next_death.text(), t("remote.next_death", lang="ko"))
-                    self.assertEqual(sw.remote_panel.sld_kill_lead.toolTip(), "킬 발생 3초 전으로 도착")
-                    self.assertEqual(sw.remote_panel.sld_death_lead.toolTip(), "데스 발생 3초 전으로 도착")
+                    self.assertEqual(sw.remote_panel.sld_kill_lead.toolTip(), "킬 발생 3초 전으로 이동")
+                    self.assertEqual(sw.remote_panel.sld_death_lead.toolTip(), "데스 발생 3초 전으로 이동")
                     sw.remote_panel.sld_kill_lead.setValue(5)
                     sw.remote_panel.sld_death_lead.setValue(2)
-                    self.assertEqual(sw.remote_panel.sld_kill_lead.toolTip(), "킬 발생 5초 전으로 도착")
-                    self.assertEqual(sw.remote_panel.sld_death_lead.toolTip(), "데스 발생 2초 전으로 도착")
+                    self.assertEqual(sw.remote_panel.sld_kill_lead.toolTip(), "킬 발생 5초 전으로 이동")
+                    self.assertEqual(sw.remote_panel.sld_death_lead.toolTip(), "데스 발생 2초 전으로 이동")
                     self.assertEqual(ov.cfg["player_lock_kill_lead"], 5)
                     self.assertEqual(ov.cfg["player_lock_death_lead"], 2)
                     self.assertEqual(sw.mode_btn.toolTip(), "")
@@ -343,8 +375,8 @@ class UiBehaviorTests(unittest.TestCase):
 
                     # VoiceOverlay clamps horizontally and vertically inside cs2_rect
                     vo = ov.voice_overlay
-                    ov.cfg["voice_x"] = 0.99
-                    ov.cfg["voice_y"] = 0.99
+                    ov.cfg["voice_rel_x"] = 0.99
+                    ov.cfg["voice_rel_y"] = 0.99
                     vo.update_placement((100, 100, 800, 600, True))
                     self.assertLessEqual(vo.x() + vo.width(), 900)
                     self.assertLessEqual(vo.y() + vo.height(), 700)
@@ -353,16 +385,17 @@ class UiBehaviorTests(unittest.TestCase):
 
                     # StrafeOverlay left-edge drag clamps width without sliding the right edge
                     so = ov.strafe_overlay
+                    ov.edit_mode = True
                     ov.cfg["strafe_scale"] = 1.0
                     ov.cfg["strafe_width"] = 300
-                    ov.cfg["strafe_x"] = 0.5
-                    ov.cfg["strafe_y"] = 0.5
+                    ov.cfg["strafe_rel_x"] = 0.5
+                    ov.cfg["strafe_rel_y"] = 0.5
                     so.update_placement((0, 0, 1920, 1080, True))
                     orig_right = so.x() + so.width()
-                    so._resizing_edge = "left"
-                    so._resize_start_gx = so.x()
-                    so._resize_start_width = so.width()
-                    so._resize_start_x = so.x()
+                    so._drag_ref_rect = (0, 0, 1920, 1080)
+                    so._drag_mode = "resize_w_left"
+                    so._resize_start_pos = QPoint(so.x(), 10)
+                    so._resize_start_w_log = so._logical_width()
                     so._resize_start_right = orig_right
                     move_ev = QMouseEvent(
                         QEvent.MouseMove,
@@ -373,7 +406,9 @@ class UiBehaviorTests(unittest.TestCase):
                         Qt.NoModifier,
                     )
                     so.mouseMoveEvent(move_ev)
+                    self.assertEqual(ov.cfg["strafe_width"], STRAFE_WIDTH_MAX)
                     self.assertEqual(so.x() + so.width(), orig_right)
+                    ov.edit_mode = False
                 finally:
                     ov.quit_overlay()
                     win._cleanup_resources()

@@ -157,14 +157,24 @@ class WatchControllerMixin:
                     return
                 ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": str(lock_q)})
                 if not ok_lock:
-                    self._set_status(err_lock, _WARN_COLOR)
+                    self._set_lock_error_status(err_lock)
                     return
             self._start_watch()
         elif pending_lock:
             if self._ensure_overlay_for_ready_demo():
                 ok_lock, err_lock = self._apply_remote_lock({"enabled": True, "player": pending_lock})
                 if not ok_lock:
-                    self._set_status(err_lock, _WARN_COLOR)
+                    self._set_lock_error_status(err_lock)
+
+    def _set_lock_error_status(self, err_lock: str):
+        if err_lock.startswith("Player not found: "):
+            self._set_status_key(
+                "launcher.status.player_not_found",
+                _WARN_COLOR,
+                player=err_lock[len("Player not found: ") :],
+            )
+        else:
+            self._set_status(err_lock, _WARN_COLOR)
 
     def _create_overlay(self, data: dict, pixmap: QPixmap, lower_pixmap: QPixmap | None) -> TruePovOverlay:
         return TruePovOverlay(
@@ -265,6 +275,10 @@ class WatchControllerMixin:
         if not ok:
             if detail == _CS2_RUNNING_WITHOUT_TRUEPOV_MSG:
                 self._set_status_key("launcher.status.close_cs2_first", _WARN_COLOR)
+            elif detail == "Watch cancelled":
+                self._set_status_key("launcher.status.watch_cancelled", _WARN_COLOR)
+            elif detail.startswith("Launch failed: cs2.exe not found"):
+                self._set_status_key("launcher.status.cs2_not_found", _WARN_COLOR)
             elif detail.startswith("Launch failed: "):
                 self._set_status_key("launcher.status.launch_failed", _WARN_COLOR, error=detail[len("Launch failed: "):])
             else:

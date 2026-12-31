@@ -388,6 +388,11 @@ class VoicePanel(QWidget):
         with block_signals(self.chk_voice_reaction):
             self.chk_voice_reaction.setChecked(reaction_on)
         self.chk_voice_reaction.setEnabled(reaction_avail)
+        self.chk_voice_reaction.setToolTip(
+            t("voice.kill_reaction_tooltip")
+            if reaction_avail
+            else t("voice.kill_reaction_disabled_tooltip")
+        )
 
         if self.spn_voice_reaction_sec.value() != reaction_sec:
             with block_signals(self.spn_voice_reaction_sec):

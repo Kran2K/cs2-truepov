@@ -335,6 +335,48 @@ class LockAndSyncTests(unittest.TestCase):
         self.assertIsNone(ov._last_voice_mask)
         ov._sync_voice_cvars.assert_called_once()
 
+    def test_spectate_player_preserves_lock_when_netcon_fails(self):
+        ov = _make_stub_overlay(netcon_ok=True)
+        ov.set_player_lock(True, ov.players[0]["steamid"], death_delay_sec=3.0, round_lead=3)
+        ov.netcon.send_cmd.return_value = False
+
+        pl, err = ov.spectate_player("Bob")
+        self.assertIsNone(pl)
+        self.assertEqual(err, "disconnected")
+        self.assertTrue(ov._lock_enabled)
+        self.assertEqual(ov._lock_target_sid, ov.players[0]["steamid"])
+
+    def test_final_round_pause_grace_prevents_self_cancel(self):
+        ov = _make_stub_overlay(netcon_ok=True)
+        # Add final-round frame at tick 1650 where locked player (idx=0) is dead
+        ov.frames.append([1650, 0, [[0, 1650.0, 0.0, 0.0, 0.0, 3, 0, "blue", 0, []], [1, 500.0, 500.0, 0.0, 90.0, 2, 1, "red", 0, []]]])
+        ov._frame_ticks = [f[0] for f in ov.frames]
+        ov.exact_frame = float(len(ov.frames) - 1)
+        ov._exact_tick = 1650.0
+        ov.set_player_lock(True, ov.players[0]["steamid"], death_delay_sec=3.0, round_lead=3)
+        ov._lock_final_paused = False
+        ov._lock_final_paused_ts = 0.0
+        ov._is_playing = True
+
+        # Trigger final-round pause via skip_death_wait_now
+        ov._active_skip = FinalRoundPause(1, 1600, 1.0, 0.0, 3.0, "Pausing Demo", 1.0)
+        self.assertTrue(ov.skip_death_wait_now())
+        self.assertTrue(ov._lock_final_paused)
+        self.assertFalse(ov._is_playing)
+        self.assertGreater(ov._lock_final_paused_ts, 0.0)
+
+        # Simulated trailing playing frame within 0.6s grace window must NOT cancel pause
+        ov._is_playing = True
+        ov._update_player_lock(time.monotonic(), True, "playing", ov.players[0]["steamid"], {}, {})
+        self.assertTrue(ov._lock_final_paused)
+        self.assertFalse(ov._lock_final_pause_cancelled)
+
+        # After grace window elapses, genuine playback resumption cancels pause
+        ov._lock_final_paused_ts = time.monotonic() - 1.0
+        ov._update_player_lock(time.monotonic(), True, "playing", ov.players[0]["steamid"], {}, {})
+        self.assertFalse(ov._lock_final_paused)
+        self.assertTrue(ov._lock_final_pause_cancelled)
+
 
 if __name__ == "__main__":
     unittest.main()

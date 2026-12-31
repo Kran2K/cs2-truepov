@@ -137,7 +137,9 @@ class _HotkeyButton(QPushButton):
         self._set_capturing_style(True)
         self.settings_win.overlay._unregister_hotkeys()
         self.setText(t("settings.shortcuts.press_key"))
-        self.settings_win.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2")
+        self.settings_win.set_hotkey_status(
+            t("settings.shortcuts.press_hint"), "#9aa4b2", key="settings.shortcuts.press_hint"
+        )
         self.settings_win.activateWindow()
         self.setFocus(Qt.MouseFocusReason)
 
@@ -151,7 +153,9 @@ class _HotkeyButton(QPushButton):
 
     def event(self, ev):
         if self._capturing and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab):
-            self.settings_win.set_hotkey_status(t("settings.shortcuts.tab_blocked"), "#e5a95c")
+            self.settings_win.set_hotkey_status(
+                t("settings.shortcuts.tab_blocked"), "#e5a95c", key="settings.shortcuts.tab_blocked"
+            )
             self._end_capture(clear_status=False)
             return True
         return super().event(ev)
@@ -168,7 +172,9 @@ class _HotkeyButton(QPushButton):
             return
         qmods = event.modifiers()
         if qmods & Qt.MetaModifier:
-            self.settings_win.set_hotkey_status(t("settings.shortcuts.win_blocked"), "#e5a95c")
+            self.settings_win.set_hotkey_status(
+                t("settings.shortcuts.win_blocked"), "#e5a95c", key="settings.shortcuts.win_blocked"
+            )
             self._end_capture(clear_status=False)
             return
         vk = int(event.nativeVirtualKey()) or _QT_KEY_TO_VK.get(int(qt_key), 0)
@@ -181,11 +187,15 @@ class _HotkeyButton(QPushButton):
             mods |= MOD_SHIFT
         spec = format_hotkey(mods, vk)
         if spec is None:
-            self.settings_win.set_hotkey_status(t("settings.shortcuts.unsupported"), "#e5a95c")
+            self.settings_win.set_hotkey_status(
+                t("settings.shortcuts.unsupported"), "#e5a95c", key="settings.shortcuts.unsupported"
+            )
             self._end_capture(clear_status=False)
             return
         if not _is_safe_global_hotkey(mods, vk):
-            self.settings_win.set_hotkey_status(t("settings.shortcuts.need_modifier"), "#e5a95c")
+            self.settings_win.set_hotkey_status(
+                t("settings.shortcuts.need_modifier"), "#e5a95c", key="settings.shortcuts.need_modifier"
+            )
             self._end_capture(clear_status=False)
             return
         self._capturing = False

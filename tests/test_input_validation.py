@@ -409,6 +409,112 @@ ov.close()
         )
         self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
 
+    def test_hardened_http_ws_extractor_i18n_and_launcher_edges(self):
+        from truepov import i18n
+
+        # 1. Oversized digit strings rejected cleanly without ValueError
+        huge = "9" * 5000
+        self.assertIsNone(config._steamid64_to_accountid(huge))
+        self.assertIsNone(tl.LauncherWindow._parse_strict_int(huge))
+
+        # 2. _ctl_timescale rejects out-of-range values with 400
+        fake_win = types.SimpleNamespace(netcon=mock.Mock())
+        for bad_ts in (0.05, 10.5, float("nan"), True):
+            code, _ = tl.LauncherWindow._ctl_timescale(fake_win, "timescale", {"value": bad_ts})
+            self.assertEqual(code, 400)
+        fake_win.netcon.send_cmd.assert_not_called()
+
+        # 3. 3-subtag BCP 47 normalization & null catalog entry skipping
+        self.assertEqual(i18n.normalize_language("zh-Hant-TW"), "zh-TW")
+        self.assertEqual(i18n.normalize_language("zh_Hant_HK"), "zh-TW")
+        self.assertEqual(i18n.normalize_language("zh-Hans-CN"), "zh-CN")
+
+        # 4. demo_extractor NA handling: string "NaN"/"inf" preserved; round_freeze_end None/NaN & inventory None safe
+        self.assertFalse(de._is_na("NaN"))
+        self.assertFalse(de._is_na("inf"))
+        self.assertTrue(de._is_na(float("nan")))
+        self.assertTrue(de._is_na(None))
+        rounds, _, freeze_ticks, _, _ = de._extract_rounds_and_bombs(
+            {
+                "round_freeze_end": {"tick": [None, float("nan"), 300]},
+                "round_end": {"tick": [1000]},
+            }
+        )
+        self.assertEqual(freeze_ticks, [300])
+        self.assertEqual(len(rounds), 1)
+        ov_meta = de._parse_overview_txt('"pos_x" "bad" "scale" "0" "pos_y" "nan"', "de_test")
+        self.assertEqual(ov_meta["scale"], 5.5)
+        self.assertEqual(ov_meta["pos_x"], -2000.0)
+
+        # 5. Truncated POST body returns 400 & single-player GSI preserves existing observer slots/names
+        sync = models.SyncState()
+        sync.gsi_observer_slots = {"76561198000000002": 2}
+        sync.gsi_player_names = {"76561198000000002": "Bob"}
+        srv = http_server.start_local_http_server(
+            sync,
+            api_handler=lambda m, p, q, b: (200, {"ok": True}),
+            api_token="tok",
+            port=0,
+        )
+        port = srv.server_port
+        try:
+            # Truncated body -> 400
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
+                req = (
+                    f"POST /settings HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    f"Authorization: Bearer tok\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: 50\r\n"
+                    f"Connection: close\r\n\r\n"
+                    f"{{\"a\":1"
+                ).encode("utf-8")
+                s.sendall(req)
+                s.shutdown(socket.SHUT_WR)
+                resp_raw = s.recv(1024)
+            self.assertIn(b"400", resp_raw.split(b"\r\n", 1)[0])
+
+            # Single-player GSI packet without allplayers merges instead of wiping
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            gsi_body = json.dumps(
+                {
+                    "player": {
+                        "activity": "playing",
+                        "steamid": "76561198000000001",
+                        "name": "Alice",
+                        "observer_slot": 1,
+                    }
+                }
+            )
+            conn.request("POST", "/", body=gsi_body)
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            conn.close()
+            import time as _time
+            deadline = _time.monotonic() + 1.0
+            while _time.monotonic() < deadline:
+                with sync.lock:
+                    if "76561198000000001" in sync.gsi_observer_slots:
+                        break
+                _time.sleep(0.01)
+            with sync.lock:
+                self.assertEqual(sync.gsi_observer_slots["76561198000000001"], 1)
+                self.assertEqual(sync.gsi_observer_slots["76561198000000002"], 2)
+                self.assertEqual(sync.gsi_player_names["76561198000000002"], "Bob")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 6. WebOverlayServer closes socket cleanly on bind OSError (no ResourceWarning)
+        busy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        busy_sock.bind(("127.0.0.1", 0))
+        busy_sock.listen(1)
+        busy_port = busy_sock.getsockname()[1]
+        try:
+            self.assertIsNone(start_web_overlay_server(port=busy_port))
+        finally:
+            busy_sock.close()
+
 
 if __name__ == "__main__":
     unittest.main()

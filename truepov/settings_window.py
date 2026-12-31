@@ -67,6 +67,8 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         self._positioned_once = False
         self._drag_origin = None
         self._last_conn_sig: tuple | None = None
+        self._hotkey_status_key: str | None = None
+        self._hotkey_status_color: str = "#8c96a6"
         self._slider_labels: list[QLabel] = []
         self.setObjectName("settingsRoot")
         self.setFocusPolicy(Qt.ClickFocus)
@@ -335,10 +337,16 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             lbl.setText(t(key))
         if self.btn_key_enemies._capturing:
             self.btn_key_enemies.setText(t("settings.shortcuts.press_key"))
-            self.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2")
+            self.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2", key="settings.shortcuts.press_hint")
         elif self.btn_key_settings._capturing:
             self.btn_key_settings.setText(t("settings.shortcuts.press_key"))
-            self.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2")
+            self.set_hotkey_status(t("settings.shortcuts.press_hint"), "#9aa4b2", key="settings.shortcuts.press_hint")
+        elif self._hotkey_status_key:
+            self.set_hotkey_status(
+                t(self._hotkey_status_key),
+                self._hotkey_status_color,
+                key=self._hotkey_status_key,
+            )
         else:
             self.refresh_hotkey_status()
 
@@ -574,7 +582,9 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
             self._last_trueview_text = txt
             self.lbl_trueview_val.setText(txt)
 
-    def set_hotkey_status(self, text: str, color: str = "#8c96a6"):
+    def set_hotkey_status(self, text: str, color: str = "#8c96a6", *, key: str | None = None):
+        self._hotkey_status_key = key if text else None
+        self._hotkey_status_color = color
         if hasattr(self, "lbl_hotkey_status"):
             self.lbl_hotkey_status.setText(text)
             self.lbl_hotkey_status.setStyleSheet(f"font-size: 10.5px; color: {color};")
