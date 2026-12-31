@@ -10,6 +10,7 @@ info:
     - **Session token:** on startup, TruePOV writes a random token to `api_token` in the app folder (removed on clean exit). Pass it on every endpoint except `POST /` via `Authorization: Bearer <token>` or `X-TruePOV-Token: <token>`.
     - **Content-Type:** non-empty request bodies must send `Content-Type: application/json` (`415` otherwise).
     - **Raw console gate:** the `netcon` `/control` action is disabled by default (`403`). Manually set `"allow_raw_netcon": true` in `launcher_config.json` and restart to enable (cannot be changed via API).
+    - **Launch arguments gate:** updating `extra_args` via API is disabled by default (`403`). Manually set `"allow_extra_args": true` in `launcher_config.json` and restart to enable (cannot be changed via API).
     - **Cache header:** all API responses include `Cache-Control: no-store`.
 
     ### Web Overlay (Browser Source)
@@ -22,10 +23,10 @@ info:
     | `0` | POV Radar | `0`, `radar` |
     | `1` | Keystrokes | `1`, `keys`, `keystrokes` |
     | `2` | Velocity / Strafe | `2`, `strafe`, `velocity` |
-    | `3` | Utility Hit (Flash / HE / Molotov) | `3`, `flash`, `utility_hit` |
+    | `3` | Utility Hit (Flash / HE / Molotov) | `3`, `utility_hit` |
     | `4` | Voice Comms HUD | `4`, `voice` |
-    | `5` | Next Round / Auto-Skip banner | `5`, `next_round`, `skip` |
-    | `6` | Utility Chat | `6`, `nade_chat`, `utility_chat` |
+    | `5` | Skip Banner | `5`, `skip_banner`, `skip` |
+    | `6` | Utility Chat | `6`, `utility_chat` |
 
     ### Discovery, Python Client & CLI Flags
     - **`api_info.json`:** written next to `api_token` on startup with `pid`, `version`, `api_url`, `api_port`, `web_overlay_url`, `web_overlay_setup_url`, and `token_path` (removed on clean exit).
@@ -37,8 +38,8 @@ servers:
   - url: "http://127.0.0.1:8766"
     description: "Local TruePOV launcher loopback server"
 security:
-  - BearerAuth: "[]"
-  - TokenHeaderAuth: "[]"
+  - BearerAuth: []
+  - TokenHeaderAuth: []
 paths:
   /status:
     get:
@@ -84,7 +85,7 @@ paths:
         | `skip_ended` | Auto-skip countdown ends or is cancelled | `{previous_mode}` |
         | `match_ended` | Match reaches end or CS2 returns to menu | `{tick, round, total_rounds, returned_to_menu_after_watch}` |
         | `web_overlay_clients` | Web Overlay WebSocket client count changes | `{running, url, clients}` |
-        | `settings_changed` | Settings updated or reset via HTTP API | `{launcher, overlay}` |
+        | `settings_changed` | Settings updated, reset, preset applied, or UI language changed | `{launcher, overlay}` |
       parameters:
         - name: filter
           in: query
@@ -106,11 +107,15 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
         "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
           "$ref": "#/components/responses/ErrorResponse"
   /settings:
     get:
@@ -133,7 +138,7 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
     post:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -172,7 +177,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -181,7 +192,7 @@ paths:
       operationId: postSettings
     patch:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -220,7 +231,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -229,7 +246,7 @@ paths:
       operationId: patchSettings
     put:
       summary: "Update launcher and/or overlay settings"
-      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure` and `extra_args` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values are clamped and persisted immediately. Wrong types, unknown keys, invalid enums, or read-only/file-only keys (`last_demo_dir`, `allow_raw_netcon`) return `400` with both `error` and `errors`."
+      description: "Accepts either nested `{launcher, overlay}` objects or flat top-level keys (`insecure`, `extra_args`, and `language` route to `launcher`; all other keys route to `overlay`). Out-of-range numeric values, wrong types, unknown keys, invalid enums, or file-only keys (`last_demo_dir`, `allow_raw_netcon`, `allow_extra_args`) return `400` with both `error` and `errors`. Modifying `extra_args` returns `403` unless `\"allow_extra_args\": true` is set manually in `launcher_config.json`."
       requestBody:
         required: true
         content:
@@ -268,7 +285,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -279,7 +302,7 @@ paths:
     post:
       summary: "Reset HUD layout to defaults"
       operationId: resetLayout
-      description: "Resets layout keys: `rel_x`, `rel_y`, `rel_size`, `keys_rel_x`, `keys_rel_y`, `keys_scale`, `strafe_rel_x`, `strafe_rel_y`, `strafe_scale`, `strafe_width`, `flash_rel_x`, `flash_rel_y`, `flash_scale`, `next_round_rel_x`, `next_round_rel_y`, `next_round_scale`, `nade_chat_rel_x`, `nade_chat_rel_y`, `nade_chat_scale`, `voice_rel_x`, `voice_rel_y`, `voice_scale`."
+      description: "Resets layout keys: `rel_x`, `rel_y`, `rel_size`, `keys_rel_x`, `keys_rel_y`, `keys_scale`, `strafe_rel_x`, `strafe_rel_y`, `strafe_scale`, `strafe_width`, `utility_hit_rel_x`, `utility_hit_rel_y`, `utility_hit_scale`, `skip_banner_rel_x`, `skip_banner_rel_y`, `skip_banner_scale`, `utility_chat_rel_x`, `utility_chat_rel_y`, `utility_chat_scale`, `voice_rel_x`, `voice_rel_y`, `voice_scale`."
       responses:
         "200":
           description: "Settings after layout reset"
@@ -287,9 +310,19 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/SettingsResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
+          "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -309,7 +342,7 @@ paths:
                 launcher:
                   type: boolean
                   default: false
-                  description: "When true, also reset `insecure` to `true` and `extra_args` to `\"\"` (`last_demo_dir` and `allow_raw_netcon` are preserved)."
+                  description: "When true, also reset `insecure` to `true` (and `extra_args` to `\"\"` only when `allow_extra_args` is enabled; `language`, `last_demo_dir`, `allow_raw_netcon`, and `allow_extra_args` are preserved)."
       responses:
         "200":
           description: "Settings after reset"
@@ -323,7 +356,13 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
           "$ref": "#/components/responses/ErrorResponse"
         "503":
           "$ref": "#/components/responses/ErrorResponse"
@@ -404,6 +443,10 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
     post:
       summary: "Save or overwrite a named settings preset"
       operationId: savePreset
@@ -439,7 +482,17 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
         "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
           "$ref": "#/components/responses/ErrorResponse"
   "/presets/{name}/apply":
     post:
@@ -457,12 +510,26 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/SettingsResponse"
+                "$ref": "#/components/schemas/PresetApplyResponse"
+        "400":
+          "$ref": "#/components/responses/ErrorResponse"
         "401":
           "$ref": "#/components/responses/ErrorResponse"
         "403":
           "$ref": "#/components/responses/ErrorResponse"
         "404":
+          "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
+          "$ref": "#/components/responses/ErrorResponse"
+        "415":
+          "$ref": "#/components/responses/ErrorResponse"
+        "500":
+          "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
           "$ref": "#/components/responses/ErrorResponse"
   "/presets/{name}":
     delete:
@@ -497,6 +564,10 @@ paths:
           "$ref": "#/components/responses/ErrorResponse"
         "404":
           "$ref": "#/components/responses/ErrorResponse"
+        "503":
+          "$ref": "#/components/responses/ErrorResponse"
+        "504":
+          "$ref": "#/components/responses/ErrorResponse"
   /openapi.yaml:
     get:
       summary: "Serve this OpenAPI specification"
@@ -522,24 +593,25 @@ paths:
         Execute a launcher, demo playback, player-lock, voice, or CS2 action.
 
         Player queries (`lock_player`, `spec_player`, `voice`) resolve in order: exact SteamID64, exact case-insensitive name, or unique case-insensitive substring (`404` if unmatched or ambiguous).
-        Actions `spec_player`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, and `netcon` require an active CS2 `-netconport` connection (`409` if disconnected).
+        Actions `spec_player`, `jump_round`, `jump_kill`, `jump_death`, `jump_tick`, `pause`, `resume`, `timescale`, `disconnect`, `quit_cs2`, `netcon`, and `skip_now` (when a skip is active) require an active CS2 `-netconport` connection (`409` if disconnected).
 
         | Action | Parameters | Response (`200 OK`) |
         | --- | --- | --- |
         | `load` | `demo` (required), `watch`, `lock_player`, `minimize`, `focus` | `{ok, action, demo, queued_watch}` |
         | `watch` | `lock_player`, `minimize` | `{ok, action, queued}` or `{ok, action, mode}` |
-        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`, `round_lead`, `save_skip`, `enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
+        | `lock_player` | `enabled`, `player`/`steamid`, `death_delay`/`player_lock_delay`, `round_lead`/`player_lock_round_lead`, `kill_lead`/`player_lock_kill_lead`, `death_lead`/`player_lock_death_lead`, `save_skip`/`player_lock_save_skip`, `enemy_save_skip`/`player_lock_enemy_save_skip`, `halftime_skip` | `{ok, player_lock}` |
         | `spec_player` | `player`/`steamid` (disables Player Lock if active) | `{ok, action, player}` |
         | `jump_round` | `round` (1-based, clamped) or `delta` | `{ok, round, total_rounds}` |
         | `jump_kill` | `kill` (1-based, clamped) or `delta` | `{ok, kill, total_kills}` |
+        | `jump_death` | `death` (1-based, clamped) or `delta` | `{ok, death, total_deaths}` |
         | `jump_tick` | `tick` (`>= 1`) | `{ok, tick}` |
         | `pause` / `resume` | — | `{ok, action, tick, round}` |
         | `timescale` | `value` (`0.1`–`10.0`, clamped) | `{ok, value}` |
         | `set_enemies` / `toggle_enemies` | `visible` (`bool`, for `set_enemies`) | `{ok, enemies_visible}` |
-        | `set_calib` / `toggle_calib` | `enabled` (`bool`, for `set_calib`) | `{ok, calib_mode}` |
+        | `set_edit_mode` / `toggle_edit_mode` | `enabled` (`bool`, for `set_edit_mode`) | `{ok, edit_mode}` |
         | `voice` | `mode`, `hud_enabled`, `enemy_reaction`, `enemy_reaction_sec`, `mute`, `unmute`, `solo`, `unsolo`, `clear_mixer` | `{ok, voice}` |
-        | `cancel_skip` | — | `{ok, cancelled}` |
-        | `skip_now` | — | `{ok}` |
+        | `cancel_skip` | — | `{ok, cancelled}` (`cancelled`: `boolean`) |
+        | `skip_now` | — | `{ok, skipped}` |
         | `reset_layout` | — | `SettingsResponse` |
         | `reset_settings` | `launcher` (`bool`, optional) | `SettingsResponse` |
         | `apply_preset` | `name` (`string`, required) | `{ok, name, launcher, overlay}` |
@@ -605,6 +677,10 @@ paths:
         "404":
           "$ref": "#/components/responses/ErrorResponse"
         "409":
+          "$ref": "#/components/responses/ErrorResponse"
+        "411":
+          "$ref": "#/components/responses/ErrorResponse"
+        "413":
           "$ref": "#/components/responses/ErrorResponse"
         "415":
           "$ref": "#/components/responses/ErrorResponse"
@@ -856,7 +932,7 @@ components:
           nullable: true
         enemies_visible:
           type: boolean
-        calib_mode:
+        edit_mode:
           type: boolean
         active_skip:
           allOf:
@@ -885,6 +961,14 @@ components:
             - type: integer
               minimum: 0
               maximum: 20
+        kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
         save_skip:
           type: boolean
         enemy_save_skip:
@@ -895,6 +979,11 @@ components:
           type: integer
           nullable: true
         kill_total:
+          type: integer
+        death_current:
+          type: integer
+          nullable: true
+        death_total:
           type: integer
     ActiveSpeaker:
       type: object
@@ -961,7 +1050,25 @@ components:
         extra_args:
           type: string
           default: ""
-          description: "Extra CS2 launch arguments."
+          description: "Extra CS2 launch arguments (modifying via API requires `\"allow_extra_args\": true` in `launcher_config.json`)."
+        language:
+          type: string
+          enum:
+            - en
+            - ko
+            - ru
+            - zh-CN
+            - pt-BR
+            - pl
+            - tr
+            - es
+            - de
+            - fr
+            - uk
+            - zh-TW
+            - ja
+          default: en
+          description: "Display language code for launcher, settings, HUD overlays, and web overlay setup."
         last_demo_dir:
           type: string
           readOnly: true
@@ -1030,55 +1137,55 @@ components:
           maximum: 800
           default: 248
           description: "Velocity/strafe widget width in pixels."
-        flash_rel_x:
+        utility_hit_rel_x:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.45
           description: "Utility hit X position as fraction of CS2 client width."
-        flash_rel_y:
+        utility_hit_rel_y:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.695
           description: "Utility hit Y position as fraction of CS2 client height."
-        flash_scale:
+        utility_hit_scale:
           type: number
           minimum: 0.5
           maximum: 1.8
           default: 1.0
           description: "Utility hit widget scale multiplier."
-        next_round_rel_x:
+        skip_banner_rel_x:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.83
-          description: "Next round banner X position as fraction of CS2 client width."
-        next_round_rel_y:
+          description: "Skip banner X position as fraction of CS2 client width."
+        skip_banner_rel_y:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.875
-          description: "Next round banner Y position as fraction of CS2 client height."
-        next_round_scale:
+          description: "Skip banner Y position as fraction of CS2 client height."
+        skip_banner_scale:
           type: number
           minimum: 0.5
           maximum: 1.8
           default: 1.0
-          description: "Next round banner scale multiplier."
-        nade_chat_rel_x:
+          description: "Skip banner scale multiplier."
+        utility_chat_rel_x:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.014
           description: "Utility chat X position as fraction of CS2 client width."
-        nade_chat_rel_y:
+        utility_chat_rel_y:
           type: number
           minimum: -0.5
           maximum: 1.5
           default: 0.835
           description: "Utility chat Y position as fraction of CS2 client height."
-        nade_chat_scale:
+        utility_chat_scale:
           type: number
           minimum: 0.5
           maximum: 1.8
@@ -1149,7 +1256,13 @@ components:
         trueview_sync:
           type: boolean
           default: true
-          description: "Sync radar with CS2 TrueView lead compensation."
+          description: "Sync overlay POV data with CS2 TrueView lead compensation."
+        web_overlay_port:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+          default: 8767
+          description: "Local TCP port for the browser-source web overlay server."
         key_enemies:
           type: string
           default: F7
@@ -1204,15 +1317,15 @@ components:
           type: boolean
           default: false
           description: "Show elevation indicator arrows on radar icons."
-        flash_enabled:
+        utility_hit_enabled:
           type: boolean
           default: true
           description: "Show enemy utility hit indicator."
-        next_round_enabled:
+        skip_banner_enabled:
           type: boolean
           default: true
           description: "Show auto-skip / next round countdown banner."
-        nade_chat_enabled:
+        utility_chat_enabled:
           type: boolean
           default: true
           description: "Show simulated team utility radio chat."
@@ -1272,6 +1385,18 @@ components:
               maximum: 20
           default: auto
           description: "Seconds before round start to jump to ('auto' jumps 1s before first voice comm, else 3s)."
+        player_lock_kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: "Seconds before kill to jump to when using Prev/Next Kill."
+        player_lock_death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: "Seconds before death to jump to when using Prev/Next Death."
         player_lock_save_skip:
           type: boolean
           default: true
@@ -1310,6 +1435,22 @@ components:
               type: boolean
             extra_args:
               type: string
+            language:
+              type: string
+              enum:
+                - en
+                - ko
+                - ru
+                - zh-CN
+                - pt-BR
+                - pl
+                - tr
+                - es
+                - de
+                - fr
+                - uk
+                - zh-TW
+                - ja
         overlay:
           "$ref": "#/components/schemas/OverlaySettings"
       additionalProperties: true
@@ -1418,6 +1559,22 @@ components:
               type: boolean
             extra_args:
               type: string
+            language:
+              type: string
+              enum:
+                - en
+                - ko
+                - ru
+                - zh-CN
+                - pt-BR
+                - pl
+                - tr
+                - es
+                - de
+                - fr
+                - uk
+                - zh-TW
+                - ja
         overlay:
           "$ref": "#/components/schemas/OverlaySettings"
     PresetsResponse:
@@ -1443,6 +1600,24 @@ components:
           type: string
         settings:
           "$ref": "#/components/schemas/SettingsUpdateRequest"
+    PresetApplyResponse:
+      type: object
+      required:
+        - ok
+        - name
+        - launcher
+        - overlay
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        name:
+          type: string
+        launcher:
+          "$ref": "#/components/schemas/LauncherSettings"
+        overlay:
+          "$ref": "#/components/schemas/OverlaySettings"
     ControlRequest:
       type: object
       required:
@@ -1457,14 +1632,15 @@ components:
             - spec_player
             - jump_round
             - jump_kill
+            - jump_death
             - jump_tick
             - pause
             - resume
             - timescale
             - set_enemies
             - toggle_enemies
-            - set_calib
-            - toggle_calib
+            - set_edit_mode
+            - toggle_edit_mode
             - voice
             - cancel_skip
             - skip_now
@@ -1494,9 +1670,61 @@ components:
           type: string
         steamid:
           type: string
+        death_delay:
+          type: integer
+          minimum: 0
+          maximum: 10
+        player_lock_delay:
+          type: integer
+          minimum: 0
+          maximum: 10
+        round_lead:
+          oneOf:
+            - type: string
+              enum:
+                - auto
+            - type: integer
+              minimum: 0
+              maximum: 20
+        player_lock_round_lead:
+          oneOf:
+            - type: string
+              enum:
+                - auto
+            - type: integer
+              minimum: 0
+              maximum: 20
+        kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        player_lock_kill_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        player_lock_death_lead:
+          type: integer
+          minimum: 0
+          maximum: 10
+        save_skip:
+          type: boolean
+        player_lock_save_skip:
+          type: boolean
+        enemy_save_skip:
+          type: boolean
+        player_lock_enemy_save_skip:
+          type: boolean
+        halftime_skip:
+          type: boolean
         round:
           type: integer
         kill:
+          type: integer
+        death:
           type: integer
         delta:
           type: integer
@@ -1508,6 +1736,46 @@ components:
           minimum: 0.1
           maximum: 10.0
         visible:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - "off"
+            - team
+            - all
+        hud_enabled:
+          type: boolean
+        enemy_reaction:
+          type: boolean
+        enemy_reaction_sec:
+          type: integer
+          minimum: 1
+          maximum: 15
+        mute:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        unmute:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        solo:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        unsolo:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        clear_mixer:
           type: boolean
         launcher:
           type: boolean
