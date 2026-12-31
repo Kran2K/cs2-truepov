@@ -83,16 +83,18 @@ class DemoRemotePanel(QWidget):
         self.hdr.setFixedHeight(22)
         self.hdr.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr_row.addWidget(self.hdr)
-        self.info_lbl = QLabel("")
-        self.info_lbl.setProperty("class", "statusPill")
-        self.info_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.info_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.info_lbl.setFixedHeight(20)
-        hdr_row.addWidget(self.info_lbl, 1)
+        hdr_row.addStretch(1)
         root.addLayout(hdr_row)
 
         # Card 1: Navigation
         self.card_nav, cnav_l = _make_settings_card(t("remote.card.navigation"))
+        self.info_lbl = QLabel("")
+        self.info_lbl.setProperty("class", "statusPill")
+        self.info_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.info_lbl.setAlignment(Qt.AlignCenter)
+        self.info_lbl.setFixedHeight(20)
+        cnav_l.addWidget(self.info_lbl)
+
         nav_grid = QGridLayout()
         nav_grid.setContentsMargins(0, 0, 0, 0)
         nav_grid.setHorizontalSpacing(6)
@@ -111,25 +113,21 @@ class DemoRemotePanel(QWidget):
         self.btn_prev_kill = QPushButton(t("remote.prev_kill"))
         self.btn_prev_kill.setProperty("class", "navBtn")
         self.btn_prev_kill.setCursor(Qt.PointingHandCursor)
-        self.btn_prev_kill.setToolTip(t("remote.prev_kill_tooltip"))
         self.btn_prev_kill.clicked.connect(lambda: self._on_remote_kill(-1))
 
         self.btn_next_kill = QPushButton(t("remote.next_kill"))
         self.btn_next_kill.setProperty("class", "navBtn")
         self.btn_next_kill.setCursor(Qt.PointingHandCursor)
-        self.btn_next_kill.setToolTip(t("remote.next_kill_tooltip"))
         self.btn_next_kill.clicked.connect(lambda: self._on_remote_kill(1))
 
         self.btn_prev_death = QPushButton(t("remote.prev_death"))
         self.btn_prev_death.setProperty("class", "navBtn")
         self.btn_prev_death.setCursor(Qt.PointingHandCursor)
-        self.btn_prev_death.setToolTip(t("remote.prev_death_tooltip"))
         self.btn_prev_death.clicked.connect(lambda: self._on_remote_death(-1))
 
         self.btn_next_death = QPushButton(t("remote.next_death"))
         self.btn_next_death.setProperty("class", "navBtn")
         self.btn_next_death.setCursor(Qt.PointingHandCursor)
-        self.btn_next_death.setToolTip(t("remote.next_death_tooltip"))
         self.btn_next_death.clicked.connect(lambda: self._on_remote_death(1))
 
         nav_grid.addWidget(self.btn_prev_round, 0, 0)
@@ -567,47 +565,21 @@ class DemoRemotePanel(QWidget):
         rounds_ok = has_rounds and netcon_ok
         self.btn_prev_round.setEnabled(rounds_ok)
         self.btn_next_round.setEnabled(rounds_ok)
-        self.btn_prev_round.setToolTip(
-            t("remote.prev_round_tooltip")
-            if rounds_ok
-            else (t("remote.connect_to_jump") if has_rounds else t("remote.no_rounds_loaded"))
-        )
-        self.btn_next_round.setToolTip(
-            t("remote.next_round_tooltip")
-            if rounds_ok
-            else (t("remote.connect_to_jump") if has_rounds else t("remote.no_rounds_loaded"))
-        )
+        self.btn_prev_round.setToolTip(t("remote.prev_round_tooltip") if rounds_ok else "")
+        self.btn_next_round.setToolTip(t("remote.next_round_tooltip") if rounds_ok else "")
         lock_active = bool(self.chk_player_lock.isChecked() and self.cmb_lock_player.currentData())
         has_kills = lock_active and self.overlay.locked_kill_count() > 0
         kills_ok = has_kills and netcon_ok
         self.btn_prev_kill.setEnabled(kills_ok)
         self.btn_next_kill.setEnabled(kills_ok)
-        if not lock_active:
-            k_tip_prev = k_tip_next = t("remote.enable_lock_for_kills")
-        elif not has_kills:
-            k_tip_prev = k_tip_next = t("remote.no_kills_for_player")
-        elif not netcon_ok:
-            k_tip_prev = k_tip_next = t("remote.connect_to_jump")
-        else:
-            k_tip_prev = t("remote.prev_kill_tooltip")
-            k_tip_next = t("remote.next_kill_tooltip")
-        self.btn_prev_kill.setToolTip(k_tip_prev)
-        self.btn_next_kill.setToolTip(k_tip_next)
+        self.btn_prev_kill.setToolTip(t("remote.prev_kill_tooltip") if kills_ok else "")
+        self.btn_next_kill.setToolTip(t("remote.next_kill_tooltip") if kills_ok else "")
         has_deaths = lock_active and self.overlay.locked_death_count() > 0
         deaths_ok = has_deaths and netcon_ok
         self.btn_prev_death.setEnabled(deaths_ok)
         self.btn_next_death.setEnabled(deaths_ok)
-        if not lock_active:
-            d_tip_prev = d_tip_next = t("remote.enable_lock_for_deaths")
-        elif not has_deaths:
-            d_tip_prev = d_tip_next = t("remote.no_deaths_for_player")
-        elif not netcon_ok:
-            d_tip_prev = d_tip_next = t("remote.connect_to_jump")
-        else:
-            d_tip_prev = t("remote.prev_death_tooltip")
-            d_tip_next = t("remote.next_death_tooltip")
-        self.btn_prev_death.setToolTip(d_tip_prev)
-        self.btn_next_death.setToolTip(d_tip_next)
+        self.btn_prev_death.setToolTip(t("remote.prev_death_tooltip") if deaths_ok else "")
+        self.btn_next_death.setToolTip(t("remote.next_death_tooltip") if deaths_ok else "")
         for w in (
             self.lbl_lock_delay,
             self.sld_lock_delay,
@@ -678,10 +650,34 @@ class DemoRemotePanel(QWidget):
             self._last_info_kind = kind
             self.info_lbl.setVisible(kind != "hidden")
             set_dynamic_prop(self.info_lbl, "kind", kind)
-            avail = max(80, self.info_lbl.width() - 16) if self.info_lbl.width() > 24 else 200
-            elided = QFontMetrics(self.info_lbl.font()).elidedText(text, Qt.ElideRight, avail)
-            self.info_lbl.setText(elided)
-            self.info_lbl.setToolTip(text if elided != text else "")
+            self._apply_info_text()
+
+    def _apply_info_text(self):
+        text = self._last_info_text or ""
+        if not text:
+            self.info_lbl.setText("")
+            self.info_lbl.setToolTip("")
+            return
+        pill_font = QFont(self.info_lbl.font())
+        pill_font.setPixelSize(11)
+        pill_font.setWeight(QFont.DemiBold)
+        inner_w = self.info_lbl.contentsRect().width()
+        avail = inner_w if inner_w > 24 else max(120, self.width() - 38)
+        elided = QFontMetrics(pill_font).elidedText(text, Qt.ElideRight, avail)
+        is_elided = elided != text
+        self.info_lbl.setAlignment((Qt.AlignLeft | Qt.AlignVCenter) if is_elided else Qt.AlignCenter)
+        self.info_lbl.setText(elided)
+        self.info_lbl.setToolTip(text if is_elided else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._last_info_text:
+            self._apply_info_text()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._last_info_text:
+            self._apply_info_text()
 
     def refresh_state(self):
         lock_sid = str(getattr(self.overlay, "_lock_target_sid", "") or "")

@@ -15,13 +15,11 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
-    QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
-    QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -175,7 +173,6 @@ class DemoDropBanner(QWidget):
         self._copy_reset_timer.setInterval(1500)
         self._copy_reset_timer.timeout.connect(self._clear_copied_hint)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip(t("launcher.drop_idle_tooltip"))
 
     def _is_idle(self) -> bool:
         return bool(self._idle and not self._parsing and not self._is_error)
@@ -184,7 +181,6 @@ class DemoDropBanner(QWidget):
         if self._is_idle():
             self._title = t("launcher.drop_idle_title")
             self._subtitle = t("launcher.drop_idle_subtitle")
-            self.setToolTip(t("launcher.drop_idle_tooltip"))
         elif self._is_error:
             self.setToolTip(f"{self._title}\n{t('launcher.error_copy_hint')}")
         self.update()
@@ -265,6 +261,11 @@ class DemoDropBanner(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
+            win = self.window()
+            if win is not None:
+                fw = win.focusWidget()
+                if fw is not None and fw is not win:
+                    win.setFocus(Qt.MouseFocusReason)
             if self._is_error and self._raw_error:
                 cb = QApplication.clipboard()
                 if cb is not None:
@@ -397,6 +398,7 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
             app.setStyle(FastTooltipStyle(app.style()))
 
         self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.ClickFocus)
         self.setWindowTitle("TruePOV")
         enable_dark_titlebar(int(self.winId()))
         icon = app.windowIcon() if app is not None and not app.windowIcon().isNull() else _load_app_icon()
@@ -499,14 +501,12 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         banner_row.addStretch(1)
         self.dl_btn = QPushButton(t("launcher.download"))
         self.dl_btn.setObjectName("updateDownloadBtn")
-        self.dl_btn.setAutoDefault(True)
         self.dl_btn.setCursor(Qt.PointingHandCursor)
         self.dl_btn.setToolTip(t("launcher.download_tooltip"))
         self.dl_btn.clicked.connect(lambda: webbrowser.open(UPDATE_DOWNLOAD_URL))
         banner_row.addWidget(self.dl_btn)
         self.dismiss_btn = QPushButton("×")
         self.dismiss_btn.setObjectName("updateDismissBtn")
-        self.dismiss_btn.setAutoDefault(True)
         self.dismiss_btn.setFixedSize(20, 20)
         self.dismiss_btn.setCursor(Qt.PointingHandCursor)
         self.dismiss_btn.setToolTip(t("launcher.dismiss"))
@@ -523,27 +523,20 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         btn_row.setSpacing(6)
         self.pick_btn = QPushButton(t("launcher.open_demo"))
         self.pick_btn.setProperty("class", "sec")
-        self.pick_btn.setAutoDefault(True)
         self.pick_btn.setCursor(Qt.PointingHandCursor)
-        self.pick_btn.setToolTip(t("launcher.open_demo_tooltip"))
         self.pick_btn.clicked.connect(self._pick_file)
         btn_row.addWidget(self.pick_btn)
 
         self.watch_btn = QPushButton(t("launcher.watch"))
-        self.watch_btn.setAutoDefault(True)
         self.watch_btn.setCursor(Qt.PointingHandCursor)
-        self.watch_btn.setToolTip(t("launcher.watch_tooltip"))
         self.watch_btn.setEnabled(False)
-        self.watch_btn.installEventFilter(self)
         _sync_interactive_cursor(self.watch_btn)
         self.watch_btn.clicked.connect(self._on_watch_clicked)
         btn_row.addWidget(self.watch_btn)
 
         self.settings_btn = QPushButton(t("launcher.settings"))
         self.settings_btn.setProperty("class", "sec")
-        self.settings_btn.setAutoDefault(True)
         self.settings_btn.setCursor(Qt.PointingHandCursor)
-        self.settings_btn.setToolTip(t("launcher.settings_tooltip"))
         self.settings_btn.setEnabled(True)
         self.settings_btn.clicked.connect(self._toggle_overlay_settings)
         btn_row.addWidget(self.settings_btn)
@@ -556,6 +549,18 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self.chk_insecure.setToolTip(t("launcher.insecure_tooltip"))
         self.chk_insecure.toggled.connect(lambda v: self._save_launcher_cfg("insecure", bool(v)))
         opt_row.addWidget(self.chk_insecure)
+
+        self._click_blur_widgets = (
+            self.dl_btn,
+            self.dismiss_btn,
+            self.pick_btn,
+            self.watch_btn,
+            self.settings_btn,
+            self.chk_insecure,
+        )
+        for w in self._click_blur_widgets:
+            w.setFocusPolicy(Qt.TabFocus)
+            w.installEventFilter(self)
 
         opt_row.addSpacing(4)
         self.lbl_args = QLabel(t("launcher.args_label"))
@@ -582,7 +587,6 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self.lang_combo = StyledComboBox()
         self.lang_combo.setObjectName("langCombo")
         self.lang_combo.setSizeAdjustPolicy(StyledComboBox.AdjustToContents)
-        self.lang_combo.setToolTip(t("launcher.language_tooltip"))
         for code, native_name in SUPPORTED_LANGUAGES:
             self.lang_combo.addItem(native_name, code)
         lang_idx = self.lang_combo.findData(get_language())
@@ -596,9 +600,6 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self.status_lbl.setStyleSheet(f"color: {_STATUS_COLOR}; font-size: 11px;")
         footer_row.addWidget(self.status_lbl, 1)
         root.addLayout(footer_row)
-
-        QShortcut(QKeySequence("Ctrl+O"), self, activated=self._pick_file)
-        QShortcut(QKeySequence("Ctrl+,"), self, activated=self._toggle_overlay_settings)
 
         self.demo_parsed.connect(self._on_demo_ready)
         self.parse_progress.connect(self._on_parse_progress)
@@ -759,18 +760,14 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         if lang_idx >= 0 and self.lang_combo.currentIndex() != lang_idx:
             with block_signals(self.lang_combo):
                 self.lang_combo.setCurrentIndex(lang_idx)
-        self.lang_combo.setToolTip(t("launcher.language_tooltip"))
         self.dl_btn.setText(t("launcher.download"))
         self.dl_btn.setToolTip(t("launcher.download_tooltip"))
         self.dismiss_btn.setToolTip(t("launcher.dismiss"))
         if self._latest_update_tag:
             self.update_lbl.setText(t("launcher.update_available", tag=self._latest_update_tag))
         self.pick_btn.setText(t("launcher.open_demo"))
-        self.pick_btn.setToolTip(t("launcher.open_demo_tooltip"))
         self.watch_btn.setText(t("launcher.watch"))
-        self.watch_btn.setToolTip(t("launcher.watch_tooltip"))
         self.settings_btn.setText(t("launcher.settings"))
-        self.settings_btn.setToolTip(t("launcher.settings_tooltip"))
         self.chk_insecure.setToolTip(t("launcher.insecure_tooltip"))
         self.lbl_args.setText(t("launcher.args_label"))
         self.args_edit.setToolTip(t("launcher.args_tooltip"))
@@ -806,7 +803,6 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self._last_status_pair = pair
         self._status_full_text = text
         self.status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
-        self.status_lbl.setToolTip(text)
         self._refresh_status_elision()
 
     def _set_status_key(self, key: str, color: str = _STATUS_COLOR, **kwargs: object):
@@ -814,12 +810,26 @@ class LauncherWindow(WatchControllerMixin, LauncherApiMixin, QWidget):
         self._set_status(t(key, **kwargs), color, keep_spec=True)
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.EnabledChange and watched is getattr(self, "watch_btn", None):
+        et = event.type()
+        if et == QEvent.EnabledChange and watched is getattr(self, "watch_btn", None):
             try:
                 _sync_interactive_cursor(self.watch_btn)
             except RuntimeError:
                 pass
+        elif et == QEvent.MouseButtonPress and watched in getattr(self, "_click_blur_widgets", ()):
+            try:
+                fw = self.focusWidget()
+                if fw is not None and fw is not self:
+                    self.setFocus(Qt.MouseFocusReason)
+            except RuntimeError:
+                pass
         return super().eventFilter(watched, event)
+
+    def mousePressEvent(self, event):
+        fw = self.focusWidget()
+        if fw is not None and fw is not self:
+            self.setFocus(Qt.MouseFocusReason)
+        super().mousePressEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

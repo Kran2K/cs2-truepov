@@ -954,6 +954,7 @@ class OverlaySettingsWindow(SettingsTabsMixin, QWidget):
         in_header = self._header_bar.rect().contains(self._header_bar.mapFrom(self, pt))
         in_close = self._btn_header_close.rect().contains(self._btn_header_close.mapFrom(self, pt))
         if event.button() == Qt.LeftButton and in_header and not in_close:
+            self.setFocus(Qt.MouseFocusReason)
             self._drag_origin = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
             return

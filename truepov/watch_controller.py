@@ -5,7 +5,6 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 
 from tools.demo_extractor import (
@@ -132,8 +131,6 @@ class WatchControllerMixin:
         )
         self.watch_btn.setEnabled(True)
         self.settings_btn.setEnabled(True)
-        if self.isActiveWindow():
-            self.watch_btn.setFocus(Qt.OtherFocusReason)
         if self.overlay is not None and (
             self._watch_state != "watching"
             or bool(getattr(self.overlay, "_is_preview", False))

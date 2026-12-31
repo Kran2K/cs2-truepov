@@ -89,6 +89,36 @@ class UiBehaviorTests(unittest.TestCase):
             try:
                 self.assertIsInstance(win.chk_insecure, DarkCheckBox)
                 self.assertEqual(win.status_lbl.text(), "Ready")
+                self.assertEqual(win.status_lbl.toolTip(), "")
+                win._set_status_key("launcher.status.cs2_closed")
+                self.assertEqual(win.status_lbl.toolTip(), "")
+
+                self.assertEqual(win.focusPolicy(), Qt.ClickFocus)
+                for btn in (win.pick_btn, win.watch_btn, win.settings_btn, win.chk_insecure):
+                    self.assertEqual(btn.focusPolicy(), Qt.TabFocus)
+
+                win.show()
+                press = QMouseEvent(
+                    QEvent.MouseButtonPress,
+                    QPointF(4, 4),
+                    QPointF(4, 4),
+                    Qt.LeftButton,
+                    Qt.LeftButton,
+                    Qt.NoModifier,
+                )
+                win.args_edit.setFocus()
+                win.eventFilter(win.pick_btn, press)
+                self.assertFalse(win.args_edit.hasFocus())
+                self.assertFalse(win.pick_btn.hasFocus())
+
+                win.pick_btn.setFocus()
+                win.mousePressEvent(press)
+                self.assertFalse(win.pick_btn.hasFocus())
+
+                win.drop_banner.set_state("demo.dem", "de_mirage")
+                win.settings_btn.setFocus()
+                win.drop_banner.mousePressEvent(press)
+                self.assertFalse(win.settings_btn.hasFocus())
             finally:
                 win._cleanup_resources()
                 win.close()
@@ -120,6 +150,33 @@ class UiBehaviorTests(unittest.TestCase):
                 # Preview mode hides redundant Preview Mode badge on Demo Remote
                 sw.refresh_state()
                 self.assertFalse(sw.remote_panel.info_lbl.isVisible())
+                self.assertIs(sw.remote_panel.info_lbl.parent(), sw.remote_panel.card_nav)
+
+                # Disabled Demo Remote nav buttons have no redundant disabled tooltips
+                rp = sw.remote_panel
+                for nav_btn in (
+                    rp.btn_prev_round,
+                    rp.btn_next_round,
+                    rp.btn_prev_kill,
+                    rp.btn_next_kill,
+                    rp.btn_prev_death,
+                    rp.btn_next_death,
+                ):
+                    self.assertFalse(nav_btn.isEnabled())
+                    self.assertEqual(nav_btn.toolTip(), "")
+
+                # Large Round/Kill/Death counters never left-clip in the Navigation card pill
+                sw.show()
+                with (
+                    mock.patch.object(ov, "current_round_info", return_value=(31, 31)),
+                    mock.patch.object(ov, "current_locked_kill_info", return_value=(45, 45)),
+                    mock.patch.object(ov, "current_locked_death_info", return_value=(18, 19)),
+                ):
+                    rp.refresh_info()
+                self.assertTrue(rp.info_lbl.isVisible())
+                self.assertTrue(rp.info_lbl.text().startswith("Round 31/31"))
+                self.assertFalse(bool(rp.info_lbl.alignment() & Qt.AlignRight))
+                sw.hide()
 
                 # TrueView Sync remains interactive when Radar is disabled
                 ov.cfg["radar_enabled"] = False
@@ -129,7 +186,6 @@ class UiBehaviorTests(unittest.TestCase):
                 self.assertTrue(sw.chk_trueview_sync.isEnabled())
 
                 # Round Start slider stays interactive in Auto mode and leaves Auto on press
-                rp = sw.remote_panel
                 self.assertTrue(rp._round_lead_auto)
                 self.assertTrue(rp.sld_round_lead.isEnabled())
                 self.assertEqual(rp.sld_round_lead.property("muted"), "true")
@@ -288,6 +344,11 @@ class UiBehaviorTests(unittest.TestCase):
                     self.assertEqual(ov.cfg["player_lock_death_lead"], 2)
                     self.assertEqual(sw.mode_btn.toolTip(), "")
                     self.assertEqual(sw.remote_panel.chk_player_lock.toolTip(), "")
+                    from PySide6.QtGui import QShortcut
+
+                    self.assertEqual(win.findChildren(QShortcut), [])
+                    for w in (win.drop_banner, win.lang_combo, win.pick_btn, win.watch_btn, win.settings_btn):
+                        self.assertEqual(w.toolTip(), "")
                     self.assertEqual(sw.remote_panel.btn_round_lead_auto.text(), t("remote.auto", lang="ko"))
                     # Clicking the round value button toggles Auto <-> Manual ("3초")
                     sw.remote_panel.btn_round_lead_auto.click()

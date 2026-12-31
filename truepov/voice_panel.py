@@ -42,6 +42,7 @@ class VoicePanel(QWidget):
         self._mixer_rows: dict[int, tuple[QLabel, QLabel, str, QPushButton, QPushButton]] = {}
         self._last_voice_ui_sig: tuple | None = None
 
+        self._last_status_full = ""
         self.setObjectName("voiceRoot")
         self.setStyleSheet(
             """
@@ -414,11 +415,9 @@ class VoicePanel(QWidget):
         if reaction_map:
             status_parts.append(t("voice.status.reaction", count=len(reaction_map)))
         status_full = " · ".join(status_parts)
-        avail_w = max(72, self.voice_status_lbl.width() - 16) if self.voice_status_lbl.width() > 24 else 140
-        elided_st = QFontMetrics(self.voice_status_lbl.font()).elidedText(status_full, Qt.ElideRight, avail_w)
-        self.voice_status_lbl.setText(elided_st)
-        self.voice_status_lbl.setToolTip(status_full if elided_st != status_full else "")
+        self._last_status_full = status_full
         self.voice_status_lbl.setVisible(bool(status_parts))
+        self._apply_status_text()
 
         init_teams = {int(p["idx"]): int(p.get("init_team", 0)) for p in self.overlay.players}
         for p_idx, (dot_lbl, name_lbl, _, btn_m, btn_s) in self._mixer_rows.items():
@@ -459,3 +458,30 @@ class VoicePanel(QWidget):
             set_dynamic_prop(btn_s, "soloActive", "true" if p_idx in solo else "false")
             _sync_interactive_cursor(btn_m)
             _sync_interactive_cursor(btn_s)
+
+    def _apply_status_text(self):
+        status_full = getattr(self, "_last_status_full", "")
+        if not status_full:
+            self.voice_status_lbl.setText("")
+            self.voice_status_lbl.setToolTip("")
+            return
+        pill_font = QFont(self.voice_status_lbl.font())
+        pill_font.setPixelSize(11)
+        pill_font.setWeight(QFont.DemiBold)
+        inner_w = self.voice_status_lbl.contentsRect().width()
+        avail_w = inner_w if inner_w > 24 else 140
+        elided_st = QFontMetrics(pill_font).elidedText(status_full, Qt.ElideRight, avail_w)
+        is_elided = elided_st != status_full
+        self.voice_status_lbl.setAlignment((Qt.AlignLeft | Qt.AlignVCenter) if is_elided else Qt.AlignCenter)
+        self.voice_status_lbl.setText(elided_st)
+        self.voice_status_lbl.setToolTip(status_full if is_elided else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "_last_status_full", ""):
+            self._apply_status_text()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_last_status_full", ""):
+            self._apply_status_text()
